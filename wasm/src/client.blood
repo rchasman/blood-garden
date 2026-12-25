@@ -31,9 +31,6 @@ pub fn bg_set_viewport(mut state: [u8], css_w: f32, css_h: f32, phys_w: u32, phy
     viewport(mut state, css_w, css_h, phys_w, phys_h, dpr)
 }
 
-@export("bg_set_time_of_day")
-pub fn bg_set_time_of_day(mut state: [u8], t: f32) { set(mut state, DAY, unit(t)) }
-
 @export("bg_set_tool")
 pub fn bg_set_tool(mut state: [u8], tool: u32) {
     if tool > 2 { return }
@@ -111,11 +108,5 @@ pub fn bg_pointer_up(mut state: [u8], css_x: f32, css_y: f32, mut hit_out: [f32]
 @export("bg_tick")
 pub fn bg_tick(mut state: [u8], dt: f32, now_s: f32, mut frame_out: [u8],
                mut placement_out: [f32], mut event_out: [f32]) -> u32 {
-    let signals = step_frame(mut state, dt, now_s, mut frame_out, mut placement_out)
-    if (signals & 1) != 0 {
-        event_out[0] = get(state, FB_END_X)
-        event_out[1] = get(state, FB_END_Y)
-        event_out[2] = get(state, FB_RADIUS)
-    }
-    signals
+    step_frame(mut state, dt, now_s, mut frame_out, mut placement_out, mut event_out)
 }

@@ -846,7 +846,7 @@ fn bakePixel(id: vec3u) {
     let task = pixelJob(id,s);
     if (task.z >= min(atomicLoad(&jobs.missCount),frame.bakeCap)) { return; }
     let slot = jobs.misses[task.z];
-    let g = genome(slot);
+    let g = activeGenomes[slot];
     let dna = plantDNA(g,slot);
     let pixel = 128./f32(s);
     let h = Habit(dna,slot,phaseAt(slot),0.88+0.23*dna01(dna,5u),max(0.58,0.47*pixel));

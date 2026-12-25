@@ -44,11 +44,12 @@ async function boot() {
     return ptr;
   }
   const bytes = (ptr, size) => new Uint8Array(wasm.memory.buffer, ptr, size);
-  const floats = ptr => new Float32Array(wasm.memory.buffer, ptr, 3);
+  const floats = (ptr, size) => new Float32Array(wasm.memory.buffer, ptr, size);
   const words = (ptr, size) => new Uint32Array(wasm.memory.buffer, ptr, size);
   const stateLen = wasm.bg_state_size(), frameLen = wasm.bg_frame_size();
   const state = [alloc(stateLen), stateLen], frameOut = alloc(frameLen), placementOut = alloc(16);
-  const eventOut = alloc(12), hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
+  const eventLen = 25, eventOut = alloc(eventLen * 4);
+  const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
   const fireState = alloc(COUNT * 4), pioneerSlots = alloc(COUNT * 4), pioneerGenomes = alloc(COUNT * 16);
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
@@ -400,7 +401,7 @@ async function boot() {
     canvas.classList.remove('dragging');
     const action = wasm.bg_pointer_up(...state, x, y, hitOut, 3);
     if (action === 1) {
-      const [u, v] = floats(hitOut);
+      const [u, v] = floats(hitOut, 3);
       inspect(u, v).catch(error => message(error.message));
     }
   }
@@ -429,9 +430,6 @@ async function boot() {
     tools[next].focus();
   };
   selectTool(0);
-  const daylight = $('time-of-day');
-  daylight.oninput = () => wasm.bg_set_time_of_day(...state, daylight.valueAsNumber);
-  daylight.oninput();
   $('grow').onclick = () => { field(false); grow(); };
   $('ecology-toggle').onclick = () => field(ecology.hidden);
   ecology.querySelector('.close').onclick = () => { field(false); $('ecology-toggle').focus(); };
@@ -493,13 +491,19 @@ async function boot() {
     if (upload) stageChunk();
     const dt = (time - (previous ?? time)) / 1000;
     previous = time;
-    const flags = wasm.bg_tick(...state, dt, time / 1000, frameOut, frameLen, placementOut, 4, eventOut, 3);
+    const flags = wasm.bg_tick(...state, dt, time / 1000, frameOut, frameLen, placementOut, 4, eventOut, eventLen);
     draw();
     if (flags & 8) {
       wave?.resolve();
       wave = null;
     }
-    if (flags & 1) ignite(...floats(eventOut));
+    if (flags & 1) {
+      const impacts = floats(eventOut, eventLen);
+      for (let i = 0; i < impacts[0]; i++) {
+        const at = 1 + i * 3;
+        ignite(impacts[at], impacts[at + 1], impacts[at + 2]);
+      }
+    }
     request = requestAnimationFrame(tick);
   }
   device.lost.then(info => {

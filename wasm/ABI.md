@@ -17,12 +17,11 @@ relative to the canvas, and seconds for all times. `S` means `!B[512]`.
 | `bg_frame_size()` | 304 bytes |
 | `bg_init(S, !F[128], !U[32], !U[4096])` | Reset state. Write sRGB RGBA (512 bytes), ramps (128 bytes), thresholds (16384 bytes). Upload ramps at byte 512 in `Inks`. |
 | `bg_set_viewport(S, cssW:f, cssH:f, physicalW, physicalH, dpr:f)` | Supply actual canvas dimensions after device limits. Ignore zero sizes. |
-| `bg_tick(S, dt:f, now:f, !B[304], !F[4], !F[3])` | Write Frame, Placement, impact event. Return signal mask below. Use a monotonic clock. |
+| `bg_tick(S, dt:f, now:f, !B[304], !F[4], !F[25])` | Write Frame, Placement and impacts. Return signal mask below. Use a monotonic clock. |
 | `bg_wheel(S, deltaY:f, deltaMode, x:f, y:f)` | Zoom around cursor. Modes 0 pixels, 1 lines, 2 pages. |
 | `bg_pointer_down(S, x:f, y:f)` | Begin primary pointer gesture. |
 | `bg_pointer_move(S, x:f, y:f)` | 1 while panning after 5 CSS pixels, else 0. Also tracks lantern. |
-| `bg_pointer_up(S, x:f, y:f, !F[3])` | 0 no action, 1 pick virtual `[u,v]`, 2 launched `[worldX,worldY,radius]`. One orb in flight at a time. |
-| `bg_set_time_of_day(S, t:f)` | Clamp to 0..1. |
+| `bg_pointer_up(S, x:f, y:f, !F[3])` | 0 no action, 1 pick virtual `[u,v]`, 2 launched `[worldX,worldY,radius]`. Up to eight in flight. A full pool accepts another throw after the oldest impact. |
 | `bg_set_tool(S, tool)` | 0 inspect, 1 lantern, 2 fireball. |
 | `bg_set_wind(S, speed:f)` | Clamp to -3..3. |
 | `bg_set_turnover(S, mode)` | 0 natural, 1 wave, 2 snap. Cancel current wave timer. |
@@ -35,10 +34,10 @@ relative to the canvas, and seconds for all times. `S` means `!B[512]`.
 | `bg_format_specimen(B[16], epoch, !B[capacity])` | UTF-8 byte count for `#plate` inner HTML, no NUL. Use 4096 bytes. Zero on invalid genome or insufficient capacity. |
 
 Setters and initialization return void. The tick mask combines `1` impact
-(POST `/api/fire/ignite` once with the three event floats), `2` rung changed,
-`4` upload transitioned to complete, `8` wave reached its span. Read event data
-only on bit 0. Simulation dt is capped at 0.25 s, growth at 1/30 s. The orb
-uses elapsed time. Treat state as opaque except for the read-only little-endian
+(POST `/api/fire/ignite` once per impact), `2` rung changed,
+`4` upload transitioned to complete, `8` wave reached its span. The event buffer starts with a count (0..8)
+followed by that many `[worldX, worldY, radius]` triples. Simulation dt is capped at 0.25 s, growth at 1/30 s. Orbs
+use elapsed time. Treat state as opaque except for the read-only little-endian
 revision counter at byte 248, which changes on selection or publication.
 
 ## Uniform offsets in bytes
@@ -48,18 +47,18 @@ Frame uses little-endian f32 unless suffixed `u` or `i`.
 ```
   0 cameraPx.xy       8 pitch        12 season
  16 time             20 dt           24 mortalityRate   28 windPx
- 32 rung:u           36 uploading:u  40 plateSlot:i     44 gallery:u
- 48 lanternOn:u      52 custom:u     56 timeOfDay       60 plateCount:u
- 64 pointer.xy       72 anchor.xy    80 plates[10][16 bytes]
-240 preview[16 bytes]
+ 32 rung:u           36 uploading:u  40 plateSlot:i     44 fireballCount:u
+ 48 lanternOn:u      52 padding[12 bytes]
+ 64 pointer.xy       72 anchor.xy    80 fireballs[8][16 bytes]
+208 padding[48 bytes]
 256 growthDt        260 waveAge     264 waveSpan       268 waveShare
 272 turnover:u      276 waveId:u    280 bakeCap:u      284 packed:u
-288 fireball.x      292 fireball.y  296 visualRadius   300 intensity
+288 padding[16 bytes]
 ```
 
 Packed bits 0..5 and 8..13 are lattice phases, 16..19 cohort, 20 burning.
-Gallery and custom flags are zero. The first five plates match the renderer
-fixtures. Placement is 16 bytes: f32 left, top, scale, contain (0 for cover).
+The first `fireballCount` vectors contain `[worldX, worldY, visualRadius, intensity]`
+for flying and fading orbs. Placement is 16 bytes: f32 left, top, scale, contain (0 for cover).
 
 ## Fire packets and specimens
 

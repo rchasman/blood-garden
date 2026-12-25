@@ -9,7 +9,7 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(WebAssembly.Module.imports(module)).toEqual([]);
   const wasm = instance.exports;
   for (const name of ['state_size', 'frame_size', 'init', 'set_viewport', 'tick', 'wheel', 'pointer_down',
-    'pointer_move', 'pointer_up', 'set_time_of_day', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
+    'pointer_move', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
     'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'format_specimen']) {
     expect(typeof wasm[`bg_${name}`]).toBe('function');
   }
@@ -28,12 +28,12 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(new Float32Array(wasm.memory.buffer, rgba, 4)[3]).toBe(1);
   expect(new Set(words(noise, 4096)).size).toBeGreaterThan(1);
   expect(words(ramps, 32).some(Boolean)).toBe(true);
-  const frame = alloc(304), placement = alloc(16), event = alloc(12);
+  const frame = alloc(304), placement = alloc(16), event = alloc(25 * 4);
   wasm.bg_set_viewport(...state, 1280, 720, 1280, 720, 1);
   wasm.bg_set_uploading(...state, 1);
   wasm.bg_set_uploading(...state, 0);
   wasm.bg_play_wave(...state, 200, 0.01, 1);
-  expect(wasm.bg_tick(...state, 1 / 60, 1, frame, 304, placement, 4, event, 3) & 12).toBe(12);
+  expect(wasm.bg_tick(...state, 1 / 60, 1, frame, 304, placement, 4, event, 25) & 12).toBe(12);
   expect(words(frame + 276, 1)[0]).toBe(200);
   expect(new Float32Array(wasm.memory.buffer, placement, 4)[2]).toBe(1);
 

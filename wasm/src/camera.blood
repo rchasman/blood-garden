@@ -58,7 +58,6 @@ const CY: u64 = 164
 const COHORT: u64 = 168
 const RUNG: u64 = 172
 
-const DAY: u64 = 176
 const LANTERN: u64 = 180
 const TOOL: u64 = 184
 const POINTER_X: u64 = 188
@@ -83,29 +82,18 @@ const SIGNALS: u64 = 256
 const BURNING: u64 = 260
 const TIME: u64 = 264
 
-const FB_ACTIVE: u64 = 268
-const FB_T: u64 = 272
-const FB_DUR: u64 = 276
-const FB_START_X: u64 = 280
-const FB_START_Y: u64 = 284
-const FB_END_X: u64 = 288
-const FB_END_Y: u64 = 292
-const FB_CUR_X: u64 = 296
-const FB_CUR_Y: u64 = 300
-const FB_RADIUS: u64 = 304
-const FB_INTENSITY: u64 = 308
-const FB_PITCH: u64 = 312
-const FB_SIZE: u64 = 316
+const ORBS: u64 = 268
+const ORB_COUNT: u64 = 8
+const ORB_BYTES: u64 = 20
+const AGE: u64 = 0
+const END_X: u64 = 4
+const END_Y: u64 = 8
+const RADIUS: u64 = 12
+const LAUNCH_PITCH: u64 = 16
+const FLIGHT_TIME: f32 = 0.26
 
 const OVERVIEW: f32 = 0.16992500144
 const NONE: u32 = 0xffffffff
-const PLATES: [u8; 80] = [
-    2,4,5,6,16, 1,4,8,0,4,13,1,9,8,7,1,
-    1,3,6,7,34, 3,2,1,0,0,5,1,3,10,9,1,
-    2,3,6,6,20, 4,5,5,1,4,1,4,10,7,6,1,
-    2,4,5,6,33, 4,7,3,5,1,3,5,6,9,10,1,
-    2,4,6,7,50, 6,9,12,10,1,0,0,12,8,8,1
-]
 
 fn init_camera(mut s: [u8]) {
     for i in 0..STATE_BYTES { s[i] = 0 }
@@ -117,7 +105,6 @@ fn init_camera(mut s: [u8]) {
     set(mut s, GRID_AX, 512.0)
     set(mut s, GRID_AY, 256.0)
     set(mut s, PITCH, 1.40625)
-    set(mut s, DAY, 0.48)
     set(mut s, POINTER_X, 0.5)
     set(mut s, POINTER_Y, 0.45)
     set(mut s, WIND, 1.0)
@@ -330,49 +317,75 @@ fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
         hit[1] = uv.1.to_f32()
         return 1
     }
-    if tool != 2 || (word(s, FB_ACTIVE) != 0 && get(s, FB_T) < get(s, FB_DUR)) { return 0 }
+    if tool != 2 { return 0 }
+    let slot = available_orb(s)
+    if slot == STATE_BYTES { return 0 }
     let world = screen_to_world(s, x, y)
-    let pitch = get(s, PITCH)
     let radius = nearest(14.0 - get(s, Z) * 8.0 / 6.0)
-    put(mut s, FB_ACTIVE, 1)
-    set(mut s, FB_T, 0.0)
-    set(mut s, FB_DUR, 0.26)
-    set(mut s, FB_PITCH, pitch)
-    set(mut s, FB_START_X, world.0 - 230.0 / pitch)
-    set(mut s, FB_START_Y, world.1 - 180.0 / pitch)
-    set(mut s, FB_END_X, world.0)
-    set(mut s, FB_END_Y, world.1)
-    set(mut s, FB_RADIUS, radius)
+    let pitch = get(s, PITCH)
+    set(mut s, slot + AGE, 0.0)
+    set(mut s, slot + END_X, world.0)
+    set(mut s, slot + END_Y, world.1)
+    set(mut s, slot + RADIUS, radius)
+    set(mut s, slot + LAUNCH_PITCH, pitch)
     hit[0] = world.0
     hit[1] = world.1
     hit[2] = radius
     2
 }
 
-priv fn orb(mut s: [u8], dt: f32) -> u32 {
-    if word(s, FB_ACTIVE) == 0 { return 0 }
-    let previous = get(s, FB_T)
-    let age = previous + dt
-    let duration = get(s, FB_DUR)
-    let pitch = get(s, FB_PITCH)
-    let t = unit(age / duration)
-    let fade = unit(1.0 - (age - duration) / 0.15)
-    let flash = if t == 1.0 { fade * fade } else { 0.0f32 }
-    let x = get(s, FB_START_X) * (1.0 - t) + get(s, FB_END_X) * t
-    let y = get(s, FB_START_Y) * (1.0 - t) + get(s, FB_END_Y) * t - 330.0 * t * (1.0 - t) / pitch
-    let size = std.num.clamp(0.35f32 * pitch, 10.0f32, 28.0f32) / pitch
-    set(mut s, FB_T, age)
-    set(mut s, FB_CUR_X, x)
-    set(mut s, FB_CUR_Y, y)
-    set(mut s, FB_SIZE, size * (1.0 + 1.8 * flash))
-    set(mut s, FB_INTENSITY, fade * (0.95 + 0.09 * (age * 120.0).sin() + flash))
-    if fade == 0.0 {
-        put(mut s, FB_ACTIVE, 0)
-        set(mut s, FB_CUR_X, 0.0)
-        set(mut s, FB_CUR_Y, 0.0)
-        set(mut s, FB_SIZE, 0.0)
+priv fn available_orb(s: [u8]) -> u64 {
+    let oldest = STATE_BYTES
+    let oldest_age = FLIGHT_TIME
+    for i in 0..ORB_COUNT {
+        let slot = ORBS + i * ORB_BYTES
+        if get(s, slot + LAUNCH_PITCH) == 0.0 { return slot }
+        let age = get(s, slot + AGE)
+        if age >= oldest_age {
+            oldest = slot
+            oldest_age = age
+        }
     }
-    if previous < duration && age >= duration { 1 } else { 0 }
+    oldest
+}
+
+priv fn step_orbs(mut s: [u8], dt: f32, mut frame: [u8], mut events: [f32]) -> u32 {
+    let impacts = 0u64
+    let visible = 0u64
+    for i in 0..ORB_COUNT {
+        let slot = ORBS + i * ORB_BYTES
+        let pitch = get(s, slot + LAUNCH_PITCH)
+        if pitch == 0.0 { continue }
+        let previous = get(s, slot + AGE)
+        let age = previous + dt
+        let x = get(s, slot + END_X)
+        let y = get(s, slot + END_Y)
+        if previous < FLIGHT_TIME && age >= FLIGHT_TIME {
+            events[1 + 3 * impacts] = x
+            events[2 + 3 * impacts] = y
+            events[3 + 3 * impacts] = get(s, slot + RADIUS)
+            impacts += 1
+        }
+        let fade = unit(1.0 - (age - FLIGHT_TIME) / 0.15)
+        if fade == 0.0 {
+            set(mut s, slot + LAUNCH_PITCH, 0.0)
+            continue
+        }
+        set(mut s, slot + AGE, age)
+        let t = unit(age / FLIGHT_TIME)
+        let flash = if t == 1.0 { fade * fade } else { 0.0f32 }
+        let size = std.num.clamp(0.35f32 * pitch, 10.0f32, 28.0f32) / pitch
+        let at = 80 + visible * 16
+        set(mut frame, at, x - 230.0 * (1.0 - t) / pitch)
+        set(mut frame, at + 4, y - (180.0 + 330.0 * t) * (1.0 - t) / pitch)
+        set(mut frame, at + 8, size * (1.0 + 1.8 * flash))
+        set(mut frame, at + 12, fade * (0.95 + 0.09 * (age * 120.0).sin() + flash))
+        visible += 1
+    }
+    put(mut frame, 44, visible.to_u32())
+    for i in (80 + visible * 16)..256 { frame[i] = 0 }
+    events[0] = impacts.to_f32()
+    if impacts > 0 { 1 } else { 0 }
 }
 
 // Transport the old lattice at its old pitch before zooming around the new pivot.
@@ -407,14 +420,14 @@ priv fn lattice(mut s: [u8], mut placement: [f32]) -> u32 {
     phase_x | (phase_y << 8) | (cohort << 16) | (word(s, BURNING) << 20)
 }
 
-fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placement: [f32]) -> u32 {
+fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placement: [f32], mut events: [f32]) -> u32 {
     let dt = std.num.clamp(elapsed, 0.0f32, 0.25f32)
     let time = get(s, TIME) + dt
     set(mut s, TIME, time)
     motion(mut s, dt, now)
     let signals = word(s, SIGNALS)
     put(mut s, SIGNALS, 0)
-    signals |= orb(mut s, std.num.max(0.0f32, elapsed))
+    signals |= step_orbs(mut s, std.num.max(0.0f32, elapsed), mut frame, mut events)
     if word(s, WAVE_ACTIVE) != 0 {
         let age = get(s, WAVE_AGE) + dt
         set(mut s, WAVE_AGE, age)
@@ -440,17 +453,14 @@ fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placemen
     put(mut frame, 32, rung)
     put(mut frame, 36, word(s, UPLOADING))
     put(mut frame, 40, word(s, SLOT))
-    put(mut frame, 44, 0)
     put(mut frame, 48, word(s, LANTERN))
     put(mut frame, 52, 0)
-    set(mut frame, 56, get(s, DAY))
-    put(mut frame, 60, 5)
+    put(mut frame, 56, 0)
+    put(mut frame, 60, 0)
     set(mut frame, 64, get(s, POINTER_X))
     set(mut frame, 68, get(s, POINTER_Y))
     set(mut frame, 72, get(s, AX))
     set(mut frame, 76, get(s, AY))
-    for i in 0..80 { frame[80 + i] = PLATES[i] }
-    for i in 160..256 { frame[i] = 0 }
     set(mut frame, 256, std.num.min(dt, 1.0f32 / 30.0))
     set(mut frame, 260, get(s, WAVE_AGE))
     set(mut frame, 264, get(s, WAVE_SPAN))
@@ -459,9 +469,6 @@ fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placemen
     put(mut frame, 276, word(s, WAVE_ID))
     put(mut frame, 280, 1048576 / (side * side))
     put(mut frame, 284, packed)
-    set(mut frame, 288, get(s, FB_CUR_X))
-    set(mut frame, 292, get(s, FB_CUR_Y))
-    set(mut frame, 296, get(s, FB_SIZE))
-    set(mut frame, 300, get(s, FB_INTENSITY))
+    for i in 288..304 { frame[i] = 0 }
     signals
 }

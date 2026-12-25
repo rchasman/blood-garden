@@ -2,14 +2,12 @@
 struct Frame {
     cameraPx: vec2f, pitch: f32, season: f32,
     time: f32, dt: f32, mortalityRate: f32, windPx: f32,
-    rung: u32, uploading: u32, plateSlot: i32, plateGalleryMode: u32,
-    lanternOn: u32, custom: u32, timeOfDay: f32, plateCount: u32,
+    rung: u32, uploading: u32, plateSlot: i32, fireballCount: u32,
+    @size(16) lanternOn: u32,
     pointer: vec2f, anchor: vec2f,
-    plates: array<vec4u, 10>,
-    preview: vec4u,
+    @size(176) fireballs: array<vec4f, 8>,
     growthDt: f32, waveAge: f32, waveSpan: f32, waveShare: f32,
-    turnover: u32, waveId: u32, bakeCap: u32, packed: u32,
-    fireball: vec4f,
+    turnover: u32, waveId: u32, bakeCap: u32, @size(20) packed: u32,
 }
 struct PlantState { age: f32, growth: f32, seed: u32, flags: u32 }
 struct View { origin: vec2i, tile: u32, growth: f32, pose: vec4u }
@@ -47,12 +45,7 @@ fn token(g: vec4u, pos: u32) -> u32 {
     return (g[pos >> 2u] >> ((pos & 3u) * 8u)) & 255u;
 }
 fn focused(slot: u32) -> bool {
-    return frame.plateGalleryMode != 0u || i32(slot) == frame.plateSlot;
-}
-fn genome(slot: u32) -> vec4u {
-    if (frame.plateGalleryMode != 0u) { return frame.plates[slot]; }
-    if (frame.custom != 0u && focused(slot)) { return frame.preview; }
-    return activeGenomes[slot];
+    return i32(slot) == frame.plateSlot;
 }
 fn openness(g: vec4u, slot: u32) -> f32 {
     if (focused(slot)) { return 1.; }

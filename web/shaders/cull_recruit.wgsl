@@ -7,7 +7,7 @@ fn newer(next: u32, old: u32) -> bool {
 fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let slot = id.x;
     var state = plantState[slot];
-    if (fireState[slot] & 0x01000000u)!=0u && frame.plateGalleryMode==0u {
+    if (fireState[slot] & 0x01000000u)!=0u {
         activeGenomes[slot] = vec4u(0u);
         plantState[slot] = PlantState(0.,0.,state.seed,state.flags & ~2u);
         return;
@@ -59,20 +59,10 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     plantState[slot] = state;
-    if (frame.plateGalleryMode != 0u && slot >= frame.plateCount) { return; }
-    let g = genome(slot);
+    let g = activeGenomes[slot];
     if (g.w >> 24u == 0u) { return; }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
-    var center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
-    if (frame.plateGalleryMode != 0u) {
-        if (frame.plateCount <= 5u) {
-            center = screen/2 + vec2i((i32(slot) - i32(frame.plateCount)/2) * 208, 0);
-        } else {
-            let col = i32(slot % 5u);
-            let row = i32(slot / 5u);
-            center = screen/2 + vec2i((col - 2) * 212, (row * 2 - 1) * 145);
-        }
-    }
+    let center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
     let s = u32(drawBox());
     let origin = center - vec2i(i32(s / 2u));
     let pad = vec2i(i32(ceil(abs(frame.windPx))), 0);
@@ -80,9 +70,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let want = bakeRung();
     let wantTile = tileIndex(want,cell);
     let wantTag = TAG_BASE[want] + wantTile;
-    var key = vec2u(slot,state.flags >> 8u);
-    if frame.plateGalleryMode != 0u { key = vec2u(slot | 0x80000u,0u); }
-    else if frame.custom != 0u && focused(slot) { key = vec2u(slot | 0x100000u,frame.custom); }
+    let key = vec2u(slot,state.flags >> 8u);
     var usedRung = want;
     var ready = all(tags[wantTag] == key);
     if !ready {

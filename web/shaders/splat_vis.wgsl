@@ -1,7 +1,7 @@
 fn stamp(slot: u32, pixel: vec2i, layer: u32) {
     if (any(pixel < vec2i(0)) || any(pixel >= screen)) { return; }
     // Invert minima so all four bounds start at zero on a cleared buffer.
-    if (frame.plateGalleryMode == 0u && i32(slot) == frame.plateSlot) {
+    if focused(slot) {
         atomicMax(&jobs.left, u32(screen.x - pixel.x));
         atomicMax(&jobs.top, u32(screen.y - pixel.y));
         atomicMax(&jobs.right, u32(pixel.x));

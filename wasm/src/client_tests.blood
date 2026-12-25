@@ -59,23 +59,23 @@ test "frame and placement follow the shader byte layout" {
     let s = [0u8; 512]
     let frame = [255u8; 304]
     let p = [0.0f32; 4]
+    let event = [0.0f32; 25]
     init_camera(mut s)
     bg_set_viewport(mut s, 800.0, 600.0, 1600, 1200, 2.0)
     bg_set_tool(mut s, 1)
     bg_set_wind(mut s, -2.0)
     bg_set_burning(mut s, 1)
     bg_play_wave(mut s, 71, 2.0, 0.75)
-    assert step_frame(mut s, 0.1, 8.0, mut frame, mut p) == 0
+    assert bg_tick(mut s, 0.1, 8.0, mut frame, mut p, mut event) == 0
     assert get(frame, 0) == 0.0 && get(frame, 4) == 0.0 && get(frame, 8) == 1.40625
     assert get(frame, 12) == 8.0 && get(frame, 16) == 0.1 && get(frame, 20) == 0.1
     assert get(frame, 24) == 1.0 && (get(frame, 28) + 0.1575).abs() < 0.00001
     assert word(frame, 32) == 0 && word(frame, 36) == 0 && word(frame, 40) == 0xffffffff
     assert word(frame, 44) == 0 && word(frame, 48) == 1 && word(frame, 52) == 0
-    assert get(frame, 56) == 0.48 && word(frame, 60) == 5
+    assert word(frame, 56) == 0 && word(frame, 60) == 0
     assert get(frame, 64) == 0.5 && get(frame, 68) == 0.45
     assert get(frame, 72) == 512.0 && get(frame, 76) == 256.0
-    assert frame[80] == 2 && frame[84] == 16 && frame[159] == 1
-    for i in 160..256 { assert frame[i] == 0 }
+    for i in 80..256 { assert frame[i] == 0 }
     assert get(frame, 256) == 1.0f32 / 30.0 && get(frame, 260) == 0.1
     assert get(frame, 264) == 2.0 && get(frame, 268) == 0.75
     assert word(frame, 272) == 1 && word(frame, 276) == 71
@@ -89,12 +89,13 @@ test "glide damps a small wheel delta and caps a page at six octaves per second"
     let s = [0u8; 512]
     let frame = [0u8; 304]
     let p = [0.0f32; 4]
+    let event = [0.0f32; 25]
     init_camera(mut s)
     bg_wheel(mut s, -26.0, 0, 640.0, 360.0)
-    assert step_frame(mut s, 0.07, 0.07, mut frame, mut p) == 0
+    assert bg_tick(mut s, 0.07, 0.07, mut frame, mut p, mut event) == 0
     assert (get(frame, 8) - 1.469236).abs() < 0.0001
     bg_wheel(mut s, -1.0, 2, 840.0, 360.0)
-    assert step_frame(mut s, 0.1, 0.17, mut frame, mut p) == 2
+    assert bg_tick(mut s, 0.1, 0.17, mut frame, mut p, mut event) == 2
     assert word(frame, 32) == 1 && (get(frame, 8) - 2.226985).abs() < 0.001
     assert get(frame, 0) == -200.0 && get(frame, 72) > 640.0
     assert word(frame, 284) == 65536
@@ -120,7 +121,7 @@ test "drag suppresses clicks, inspect uses physical pixel centres and lantern on
 test "fireball arcs then emits one impact and fades" {
     let s = [0u8; 512]
     let hit = [0.0f32; 3]
-    let event = [0.0f32; 3]
+    let event = [0.0f32; 25]
     let frame = [0u8; 304]
     let p = [0.0f32; 4]
     init_camera(mut s)
@@ -129,30 +130,60 @@ test "fireball arcs then emits one impact and fades" {
     assert bg_pointer_up(mut s, 640.0, 360.0, mut hit) == 2
     assert (hit[0] - 512.35556).abs() < 0.0001 && hit[2] == 14.0
     assert bg_tick(mut s, 0.13, 1.0, mut frame, mut p, mut event) == 0
-    assert get(frame, 288) < hit[0] && get(frame, 292) < hit[1] - 120.0
+    assert get(frame, 80) < hit[0] && get(frame, 84) < hit[1] - 120.0
     assert bg_tick(mut s, 0.13, 1.13, mut frame, mut p, mut event) == 1
-    assert event[0] == hit[0] && event[1] == hit[1] && event[2] == 14.0
-    assert get(frame, 288) == hit[0] && get(frame, 292) == hit[1]
-    assert get(frame, 296) > 19.0 && get(frame, 300) > 1.0
+    assert event[0] == 1.0 && event[1] == hit[0] && event[2] == hit[1] && event[3] == 14.0
+    assert get(frame, 80) == hit[0] && get(frame, 84) == hit[1]
+    assert get(frame, 88) > 19.0 && get(frame, 92) > 1.0
     assert bg_tick(mut s, 0.16, 1.29, mut frame, mut p, mut event) == 0
-    assert get(frame, 300) == 0.0
+    assert get(frame, 92) == 0.0
+}
+
+test "three rapid throws arc together and each impacts exactly once" {
+    let s = [0u8; 512]
+    let hit = [0.0f32; 3]
+    let event = [0.0f32; 25]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_set_tool(mut s, 2)
+    for i in 0..3 {
+        let x = 640.0f32 + 90.0 * i.to_f32()
+        bg_pointer_down(mut s, x, 360.0)
+        assert bg_pointer_up(mut s, x, 360.0, mut hit) == 2
+    }
+    assert bg_tick(mut s, 0.13, 1.0, mut frame, mut p, mut event) == 0
+    assert word(frame, 44) == 3 && event[0] == 0.0
+    for i in 0..3 {
+        assert (get(frame, 80 + i * 16) - (430.57778 + 64.0 * i.to_f32())).abs() < 0.001
+        assert get(frame, 92 + i * 16) > 0.0
+    }
+    assert bg_tick(mut s, 0.13, 1.13, mut frame, mut p, mut event) == 1
+    assert event[0] == 3.0
+    for i in 0..3 {
+        assert (event[1 + 3 * i] - (512.35556 + 64.0 * i.to_f32())).abs() < 0.001
+        assert (event[2 + 3 * i] - 256.35556).abs() < 0.001 && event[3 + 3 * i] == 14.0
+    }
+    assert bg_tick(mut s, 0.16, 1.29, mut frame, mut p, mut event) == 0
+    assert event[0] == 0.0 && word(frame, 44) == 0
 }
 
 test "selection returns to overview and lifecycle signals are one-shot" {
     let s = [0u8; 512]
     let frame = [0u8; 304]
     let p = [0.0f32; 4]
+    let event = [0.0f32; 25]
     init_camera(mut s)
     bg_select_slot(mut s, 1025, 1)
     bg_set_uploading(mut s, 1)
     bg_play_wave(mut s, 5, 0.2, 1.0)
-    assert step_frame(mut s, 0.1, 0.25, mut frame, mut p) == 2
+    assert bg_tick(mut s, 0.1, 0.25, mut frame, mut p, mut event) == 2
     assert word(frame, 32) == 5 && word(frame, 36) == 1 && word(frame, 40) == 1025
     bg_set_uploading(mut s, 0)
-    assert step_frame(mut s, 0.1, 0.5, mut frame, mut p) == 12
+    assert bg_tick(mut s, 0.1, 0.5, mut frame, mut p, mut event) == 12
     assert word(frame, 280) == 256 && word(frame, 36) == 0
     bg_select_slot(mut s, -1, 1)
-    assert step_frame(mut s, 0.1, 1.0, mut frame, mut p) == 2
+    assert bg_tick(mut s, 0.1, 1.0, mut frame, mut p, mut event) == 2
     assert word(frame, 40) == 0xffffffff && (get(frame, 8) - 1.40625).abs() < 0.00001
 }
 
@@ -188,10 +219,11 @@ test "a delayed frame still reports the impact on time" {
     let hit = [0.0f32; 3]
     let frame = [0u8; 304]
     let p = [0.0f32; 4]
+    let event = [0.0f32; 25]
     init_camera(mut s)
     bg_set_tool(mut s, 2)
     bg_pointer_down(mut s, 640.0, 360.0)
     assert bg_pointer_up(mut s, 640.0, 360.0, mut hit) == 2
-    assert step_frame(mut s, 0.5, 1.0, mut frame, mut p) == 1
-    assert get(frame, 300) == 0.0 && get(frame, 20) == 0.25
+    assert bg_tick(mut s, 0.5, 1.0, mut frame, mut p, mut event) == 1
+    assert get(frame, 92) == 0.0 && get(frame, 20) == 0.25
 }
