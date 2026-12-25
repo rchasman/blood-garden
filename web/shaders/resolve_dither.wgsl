@@ -103,8 +103,8 @@ fn firefly(p: vec2i) -> f32 {
     return (0.52+0.48*sin(2.1*t))*(1.-smoothstep(0.6,2.5,length(w-pos)*frame.pitch));
 }
 fn lampRadius() -> f32 { return clamp(4.*frame.pitch,72.,240.); }
-fn lampSlope(foot: vec2f) -> vec2f {
-    return (frame.pointer*vec2f(screen)-foot)/max(32.,1.35*drawSide());
+fn lampSlope(foot: vec2f, source: vec2f) -> vec2f {
+    return (source-foot)/max(32.,1.35*drawSide());
 }
 struct Light {
     sunSlope: vec2f, sun: f32, lamp: f32, fog: f32, dew: f32, golden: f32, twilight: f32,
@@ -133,7 +133,7 @@ fn illumination(p: vec2i, key: u32, grain: f32) -> Light {
     if frame.lanternOn != 0u {
         let d = (frame.pointer*vec2f(screen)-vec2f(p))/lampRadius();
         lamp = 1./(1.+dot(d,d));
-        if canCast() && lamp>0.035 { lamp *= 1.-0.91*castShadow(foot,height,skip,lampSlope(foot),grain); }
+        if canCast() && lamp>0.035 { lamp *= 1.-0.91*castShadow(foot,height,skip,lampSlope(foot,frame.pointer*vec2f(screen)),grain); }
     }
     if canCast() {
         if sun>0. {
@@ -243,6 +243,114 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     if (neighbour) { tone *= 0.76; }
     return rampInk(ramp, 1. - tone, threshold);
 }
+fn fireAt(c: vec2i) -> u32 {
+    if any(c<vec2i(0)) || any(c>=vec2i(1024,512)) { return 0u; }
+    return fireState[c.y*1024+c.x];
+}
+fn flameInk(power: f32, grain: f32) -> u32 {
+    let ramp = array<u32,5>(18u,17u,14u,13u,12u);
+    return ramp[u32(clamp(power*4.3+grain,0.,4.))];
+}
+fn ashAt(w: vec2f) -> f32 {
+    let x = w - 0.5;
+    let c = vec2i(floor(x));
+    let f = smoothstep(vec2f(0.), vec2f(1.), fract(x));
+    let a00 = f32((fireAt(c) >> 8u) & 255u);
+    let a10 = f32((fireAt(c + vec2i(1, 0)) >> 8u) & 255u);
+    let a01 = f32((fireAt(c + vec2i(0, 1)) >> 8u) & 255u);
+    let a11 = f32((fireAt(c + vec2i(1, 1)) >> 8u) & 255u);
+    return mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y);
+}
+fn fireInk(p: vec2i, key: u32, base: u32, grain: f32) -> u32 {
+    let w = worldAt(p);
+    let cell = vec2i(floor(w));
+    let local = fireAt(cell);
+    let slot = key & 0x7ffffu;
+    var ink = base;
+    if key==0u {
+        let ash = ashAt(w);
+        let heat = local & 255u;
+        if ash>12. && grain<ash/255. {
+            ink = select(6u,0u,grain>0.48);
+            if grain>0.85 { ink = 1u; }
+            if heat>10u && ash>100. && grain<f32(heat)*0.00038 { ink = select(18u,15u,grain<0.016); }
+        }
+    } else {
+        let scorch = fireState[slot] & 255u;
+        if scorch>20u && grain<smoothstep(20.,160.,f32(scorch)) { ink = select(4u,15u,grain<0.26); }
+    }
+    var strength = 0.;
+    var delta = vec2f(0.);
+    let orb = frame.fireball;
+    if orb.w>0.01 {
+        let q = (w-orb.xy)/orb.z;
+        let d = length(q);
+        if d<5. {
+            let tail = max(0.,-dot(q,vec2f(0.51,0.86)));
+            let eddy = valueNoise(q*2.+frame.time*vec2f(6.,10.));
+            let width = abs(dot(q,vec2f(0.86,-0.51))+(eddy-0.5)*tail*0.42);
+            let plume = select(0.,(1.-tail*0.22)*(0.88+eddy-width*1.8),tail>0.);
+            let power = max(1.14-d+0.24*(eddy-0.5),plume*0.52);
+            if power>0. && grain<min(1.,power*5.)*orb.w { return flameInk(power,grain); }
+            if tail>0. && width<1.4 && grain<0.055*orb.w { return 17u; }
+        }
+        delta = (orb.xy-w)*frame.pitch;
+        strength = orb.w*(1.-smoothstep(0.,10.,d));
+    }
+    if (frame.packed & 0x100000u)!=0u {
+        var flame = 0.;
+        var mist = 0.;
+        for (var y = -2; y<=2; y++) {
+            for (var x = -2; x<=2; x++) {
+                let c = cell+vec2i(x,y);
+                let fire = fireAt(c);
+                if (fire & 0xff00ffu)==0u { continue; }
+                let heat = f32(fire & 255u);
+                let steam = f32((fire >> 16u) & 255u);
+                let offset = w-vec2f(c)-0.5;
+                if heat>60. {
+                    let glow = (heat/255.)*(1.-smoothstep(0.,2.6,length(offset)));
+                    if glow>strength { strength = glow; delta = -offset*frame.pitch; }
+                }
+                let seed = hash(u32(c.x+1024*c.y));
+                let jitter = (vec2f(vec2u(seed,seed >> 8u) & vec2u(255u))/255.-0.5)*0.68;
+                let rise = 0.14+jitter.y-offset.y;
+                if rise< -0.6 || rise>2.3 { continue; }
+                let crosswind = abs(offset.x-jitter.x-0.31*max(0.,rise));
+                let baseFade = 2.6*max(0.,-rise);
+                if heat>45. {
+                    let taper = max(0.,rise)/(0.72+heat*0.005+0.42*jitter.x);
+                    flame = max(flame,0.83-taper-baseFade-crosswind*(1.15+taper)+heat*0.001);
+                }
+                if steam>15. { mist = max(mist,steam/255.-baseFade-rise*0.35-crosswind*0.76); }
+            }
+        }
+        if flame>0. || mist>0. {
+            let flow = w+frame.time*vec2f(-0.53,1.85);
+            let eddy = valueNoise(flow*vec2f(3.6,1.6));
+            let detail = valueNoise(flow*vec2f(9.,4.)+eddy);
+            let power = flame+0.62*(eddy-0.58)+0.31*(detail-0.5);
+            if flame>0. && power>grain*0.38 { return flameInk(power-0.12,grain); }
+            if grain<mist*(0.12+0.84*eddy)*detail {
+                if grain<0.035*mist { return 12u; }
+                return select(7u,24u,grain<0.23*mist);
+            }
+        }
+    }
+    if strength>0.02 {
+        strength *= 0.69+0.46*valueNoise(w*0.7+vec2f(frame.time*8.,0.));
+        if canCast() {
+            var height = 0.;
+            if key!=0u { height = max(0.,rootY(slot)-f32(p.y)); }
+            let foot = vec2f(p)+vec2f(0.,height);
+            let slope = lampSlope(foot,vec2f(p)+delta);
+            strength *= 1.-0.94*castShadow(foot,height,select(0xffffffffu,slot,key!=0u),slope,grain);
+        }
+        let fleck = stipple(worldPx(p),139u);
+        if fleck<strength*0.4 { return select(15u,14u,fleck<strength*0.14); }
+    }
+    return ink;
+}
 fn reticle(p: vec2i) -> bool {
     let left = atomicLoad(&jobs.left);
     if (left == 0u) { return false; }
@@ -264,6 +372,7 @@ fn resolveDither(@builtin(global_invocation_id) id: vec3u) {
     if (key != 0u) {
         ink = plantInk(p, key & 0x7ffffu, paper, light);
     }
+    if !studio() { ink = fireInk(p,winner(p),ink,grain); }
     if (frame.plateSlot >= 0 && frame.plateGalleryMode == 0u && reticle(p)) {
         ink = 12u;
     }

@@ -7,10 +7,16 @@ fn newer(next: u32, old: u32) -> bool {
 fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let slot = id.x;
     var state = plantState[slot];
+    if (fireState[slot] & 0x01000000u)!=0u && frame.plateGalleryMode==0u {
+        activeGenomes[slot] = vec4u(0u);
+        plantState[slot] = PlantState(0.,0.,state.seed,state.flags & ~2u);
+        return;
+    }
     let next = pendingGenomes[slot];
     let current = activeGenomes[slot];
     let old = current.w >> 24u;
     let generation = next.w >> 24u;
+    if old==0u { state.flags &= ~2u; }
     let cell = vec2u(slot & 1023u, slot >> 10u);
     if state.flags == 0u { state = PlantState(0., 0., hash(slot + 1u), 1u); }
     let changed = any(current.xyz != next.xyz) || ((current.w ^ next.w) & 0xffffffu) != 0u;

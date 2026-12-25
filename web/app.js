@@ -73,6 +73,11 @@ function plotLoss() {
   $('sparkline').querySelector('polyline').setAttribute('points', points.join(' '));
 }
 
+function updateTokens(headers) {
+  const total = headers.get('X-Total-Tokens');
+  if (total !== null && Number.isFinite(Number(total))) $('tokens').textContent = `${(Number(total) / 1e6).toFixed(1)}M tok`;
+}
+
 function updateTelemetry(headers, checkpoint) {
   const number = (key, fallback = NaN) => {
     const raw = headers.get(`X-${key}`);
@@ -84,7 +89,7 @@ function updateTelemetry(headers, checkpoint) {
   const loss = number('Loss');
   $('speed').textContent = `${fixed(speed, 1)}M tok/s`;
 
-  $('tokens').textContent = `${fixed(number('Total-Tokens') / 1e6, 1)}M tok`;
+  updateTokens(headers);
   $('count').textContent = `${Number.isFinite(alive) ? format(alive) : '…'} alive`;
 
   trainingStep = number('Step', checkpoint ?? trainingStep);
@@ -113,7 +118,7 @@ async function installGarden({ buffer, headers }, signal, checkpoint) {
     signal.throwIfAborted();
     deferSnap = growing;
   }
-  if (!growing && snap.checked) renderer.setGenomes(buffer, nextEpoch, true);
+  if (!growing && snap.checked) buffer = renderer.setGenomes(buffer, nextEpoch, true);
   if (!latestGenomes) syncControls(headers);
   epoch = nextEpoch;
   latestGenomes = buffer;
@@ -138,6 +143,7 @@ function cancelGrowth() {
   $('training').hidden = true;
   clearTimeout(debounce);
   growthAbort?.abort();
+  fireSession = null;
   deferSnap = false;
   $('turbo').setAttribute('aria-pressed', 'false');
   message('');
@@ -182,6 +188,7 @@ async function showCheckpoint(data, step, signal) {
 function runGrowthFromScratch() {
   return runStream(async signal => {
     pickSerial++;
+    renderer.clearFire();
     if (openPlant) exitFocus();
     // An aborted start can already have reset the server. Do not reuse that model.
     trainingStep = 0;
@@ -212,6 +219,7 @@ function runGrowthFromScratch() {
 function toggleTurbo() {
   if ($('turbo').getAttribute('aria-pressed') === 'true') return cancelGrowth();
   return runStream(async signal => {
+    renderer.clearFire();
     while (!signal.aborted) {
       const data = await garden('/api/burst', signal);
       await installGarden(data, signal);
@@ -225,6 +233,7 @@ function queueEvolution() {
   debounce = setTimeout(() => {
     if (trainingStep < totalSteps) return runGrowthFromScratch();
     runStream(async signal => {
+      renderer.clearFire();
       message('Updating the transect…');
       const data = await garden(`/api/evolve?${ecologyParams()}&retrain=0`, signal);
       await installGarden(data, signal);
@@ -253,7 +262,7 @@ function connectEcology() {
   ecology.onchange = event => {
     if (event.target.name === 'mode') runGrowthFromScratch();
     if (event.target.name === 'pace' && event.target.value === 'snap' && latestGenomes && !deferSnap) {
-      renderer.setGenomes(latestGenomes, epoch, true);
+      latestGenomes = renderer.setGenomes(latestGenomes, epoch, true);
     }
   };
   $('wind').onclick = () => {
@@ -261,6 +270,42 @@ function connectEcology() {
     $('wind').setAttribute('aria-pressed', String(enabled));
     renderer.setState({ windSpeed: enabled ? 1 : 0 });
   };
+}
+
+let fireSession;
+function throwFireball(x, y) {
+  const { x: wx, y: wy } = renderer.canvasToWorld(x, y);
+  const radius = Math.round(14 - renderer.getCamera().zoomOctave * 8 / 6);
+  const shot = {
+    impact: renderer.launchFireball(wx, wy),
+    url: `/api/fire/ignite?x=${wx.toFixed(1)}&y=${wy.toFixed(1)}&radius=${radius}`,
+  };
+  if (fireSession) {
+    fireSession.push(shot);
+    return;
+  }
+  return runStream(async signal => {
+    const shots = [shot];
+    fireSession = shots;
+    let stepAt = Infinity;
+    while (shots.length || Number.isFinite(stepAt)) {
+      const next = Math.min(shots[0]?.impact ?? Infinity, stepAt);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, next - performance.now())));
+      signal.throwIfAborted();
+      const start = performance.now();
+      const ignite = shots[0]?.impact <= stepAt;
+      const url = ignite ? shots.shift().url : '/api/fire/step?dt=0.06&windX=1.1&windY=0.18';
+      const response = await request(url, 'POST', signal);
+      const packet = await response.arrayBuffer();
+      signal.throwIfAborted();
+      const { remainingActive } = renderer.applyFirePacket(packet);
+      updateTokens(response.headers);
+      if (openPlant && latestGenomes && !latestGenome(openPlant.slot)[15]) exitFocus();
+      if (!remainingActive) stepAt = Infinity;
+      else if (!ignite || !Number.isFinite(stepAt)) stepAt = start + 50;
+    }
+    fireSession = null;
+  });
 }
 
 const TOOLS = [
@@ -271,6 +316,10 @@ const TOOLS = [
   {
     name: 'Lantern', key: '2', lantern: true,
     icon: 'M9 6V5a3 3 0 0 1 6 0v1M6 9l3-3h6l3 3H6Zm2 0L6 19h12L16 9M5 21h14m-7-9c-1 2-2 2-2 3a2 2 0 0 0 4 0c0-1-1-2-2-3Z',
+  },
+  {
+    id: 'fireball', name: 'Fireball', key: '3', click: throwFireball,
+    icon: 'M12 22a8 8 0 0 1-8-8c0-3 2-6 4-7 0 2 1 3 2 4 3-3 3-6 2-9 5 3 8 8 8 12a8 8 0 0 1-8 8Zm0 0a3.5 3.5 0 0 1-3-5c2 0 3-2 4-4 4 5 2 9-1 9Z',
   },
 ];
 let activeTool = TOOLS[0];
@@ -292,6 +341,7 @@ function connectTools() {
   const tools = $('tools');
   for (const tool of TOOLS) {
     const button = document.createElement('button');
+    if (tool.id) button.id = tool.id;
     button.title = `${tool.name} (${tool.key})`;
     button.setAttribute('aria-keyshortcuts', tool.key);
     button.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${tool.icon}"/></svg>${tool.name}`;

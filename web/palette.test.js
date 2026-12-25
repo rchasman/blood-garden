@@ -434,6 +434,40 @@ canvasTest('queued checkpoints publish complete rows and support cancellable wav
   await expect(settle).rejects.toHaveProperty('name', 'AbortError');
 });
 
+canvasTest('BGFR burns a plant, paints ash and steam, recruits a pioneer and clears fire', async (renderer, frame, image) => {
+  const slot = worldToCell(512, 256);
+  const records = new Uint8Array(524288 * 16);
+  records.set(testPlates[0].genome, slot * 16);
+  renderer.setState({ zoomOctave: 6, windSpeed: 0 });
+  renderer.setGenomes(records, 1, true);
+  await renderer.ready;
+  const now = performance.now();
+  const packet = new ArrayBuffer(52);
+  const view = new DataView(packet);
+  for (const [i, word] of [0x52464742, 2, 1, 7, slot, 0x0100fffe, slot + 1, 0x00ff0000, slot - 1].entries()) {
+    view.setUint32(i * 4, word, true);
+  }
+  const pioneer = testPlates[3].genome;
+  new Uint8Array(packet, 36).set(pioneer);
+  expect(renderer.applyFirePacket(packet)).toEqual({ fireCount: 2, pioneerCount: 1, remainingActive: 7 });
+  frame(now + 34);
+  const burnt = frameInks(image());
+  for (const ink of [6, 18, 24]) expect(burnt).toContain(ink);
+  expect(renderer.getStats().visiblePlants).toBe(1);
+  expect(renderer.getStats().recruitedTotal).toBe(1);
+  expect(burnt.some(ink => ink >= 8 && ink <= 11)).toBe(false);
+  frame(now + 150);
+  expect((await findPlant(renderer, image(), slot - 1, 530, 400, 120, 110)).genome).toEqual(pioneer);
+  const impact = renderer.launchFireball(512, 256);
+  frame(impact);
+  expect(new Uint32Array(image().buffer)[360 * 1280 + 640]).toBe(rgba[12]);
+  renderer.clearFire();
+  frame(impact + 16);
+  const cleared = frameInks(image());
+  for (const ink of [6, 12, 18, 24]) expect(cleared).not.toContain(ink);
+  expect(cleared.some(ink => ink >= 8 && ink <= 11)).toBe(true);
+});
+
 const shaders = {
   common: [],
   cull_recruit: ['cullRecruit', 'prepareDispatch'],

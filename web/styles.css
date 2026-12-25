@@ -153,6 +153,13 @@ td { padding-left: 8px; text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 850px) {
   #plate { top: auto; bottom: calc(var(--edge) + var(--dock) + 10px); max-height: 36dvh; }
 }
+#tools #fireball[aria-pressed=true] svg { color: #ff9675; }
+@media (max-width: 650px) {
+  #instruments { gap: 12px; padding: 6px 8px 6px 16px; }
+  .daylight { width: clamp(138px, 100vw - 240px, 240px); }
+  #tools { padding-left: 8px; gap: 0; }
+  #tools button { flex-direction: column; gap: 3px; font-size: 10px; min-height: 54px; padding-inline: 7px; border-radius: 18px; }
+}
 @media (max-width: 520px) {
   :root { --dock: 72px; }
   #telemetry { font-size: clamp(9px, 2.65vw, 11px); }
@@ -161,11 +168,13 @@ td { padding-left: 8px; text-align: right; overflow-wrap: anywhere; }
   .actions { padding: 2px; }
   .actions button, #grow { padding-inline: 9px; min-height: 44px; font-size: 11px; }
   #ecology { top: calc(var(--edge) + 94px); max-height: calc(100dvh - 2 * var(--edge) - 104px - var(--dock)); }
-  #instruments { gap: 12px; padding: 6px 8px 6px 16px; }
-  .daylight { width: clamp(146px, 100vw - 198px, 240px); }
   .daylight .line { font-size: clamp(9px, 2.5vw, 10px); }
-  #tools { padding-left: 8px; gap: 0; }
-  #tools button { flex-direction: column; gap: 3px; font-size: 10px; min-height: 54px; padding-inline: 7px; border-radius: 18px; }
+}
+@media (max-width: 380px) {
+  #instruments { gap: 6px; padding-left: 10px; }
+  .daylight { min-width: 0; }
+  .daylight .line span:nth-child(2) { display: none; }
+  #tools button { padding-inline: 4px; }
 }
 @media (max-height: 550px) {
   #plate, #ecology { top: var(--edge); bottom: auto; max-height: calc(100dvh - 2 * var(--edge)); width: min(348px, 45vw); z-index: 1; }

@@ -9,6 +9,7 @@ struct Frame {
     preview: vec4u,
     growthDt: f32, waveAge: f32, waveSpan: f32, waveShare: f32,
     turnover: u32, waveId: u32, bakeCap: u32, packed: u32,
+    fireball: vec4f,
 }
 struct PlantState { age: f32, growth: f32, seed: u32, flags: u32 }
 struct View { origin: vec2i, tile: u32, growth: f32, pose: vec4u }
@@ -33,6 +34,8 @@ struct Jobs {
 struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
 @group(0) @binding(13) var<uniform> inks: Inks;
 @group(0) @binding(14) var resolved: texture_storage_2d<rgba8unorm, write>;
+
+@group(0) @binding(15) var<storage, read> fireState: array<u32>;
 
 const screen = vec2i(1280, 720);
 fn hash(n: u32) -> u32 {

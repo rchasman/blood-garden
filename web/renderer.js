@@ -40,6 +40,8 @@ export function createGardenRenderer(canvas, options = {}) {
   const garden = {
     state, stats, pending: null,
     habitat: new Uint8Array(COUNT * 4),
+    fireState: new Uint32Array(COUNT), fireball: new Float32Array(4),
+    fireStart: COUNT, fireEnd: 0, fireGenomes: new Set(), burning: false,
     plates: (options.testPlates ?? PLATES).map(p => bytes(p.genome ?? p, 16)),
     custom: null, initial: null, dirtyHabitat: true, dirtyGenomes: false,
     revision: 0, previewId: 0, time: 0, destroyed: false, turnover: 0, waveId: 0,
@@ -82,6 +84,77 @@ export function createGardenRenderer(canvas, options = {}) {
       y: frameCoordinate(y * sy, top, scale),
       scaleX: sx / scale, scaleY: sy / scale,
     };
+  }
+
+  function canvasToWorld(x, y) {
+    const point = canvasToFrame(x, y);
+    return {
+      x: grid.anchorX + (grid.cx + Math.floor(point.x) + 0.5 - WIDTH / 2) / grid.pitch,
+      y: grid.anchorY + (grid.cy + Math.floor(point.y) + 0.5 - HEIGHT / 2) / grid.pitch,
+    };
+  }
+
+  const flightMs = 260;
+  let projectile;
+  function launchFireball(x, y) {
+    projectile = { x, y, start: performance.now(), pitch: grid.pitch };
+    return projectile.start + flightMs;
+  }
+  function animateFireball(now) {
+    if (!projectile) return;
+    garden.stateChanged = true;
+    const { x, y, start, pitch } = projectile;
+    const age = Math.max(0, now - start);
+    const t = Math.min(1, age / flightMs);
+    const fade = Math.max(0, 1 - (age - flightMs) / 150);
+    const flash = t === 1 ? fade ** 2 : 0;
+    const radius = clamp(0.35 * pitch, 10, 28) / pitch;
+    garden.fireball.set([x - 230 * (1 - t) / pitch, y - (180 + 330 * t) * (1 - t) / pitch,
+      radius * (1 + 1.8 * flash), Math.min(1, fade) * (0.95 + 0.09 * Math.sin(age * 0.12) + flash)]);
+    if (!fade) projectile = null;
+  }
+  function clearFire() {
+    projectile = null;
+    garden.fireball.fill(0);
+    garden.fireState.fill(0);
+    garden.fireStart = 0;
+    garden.fireEnd = COUNT;
+    garden.burning = false;
+    garden.stateChanged = true;
+  }
+  function applyFirePacket(buffer) {
+    const view = new DataView(buffer);
+    if (view.byteLength < 16 || view.getUint32(0, true) !== 0x52464742) throw new Error('Invalid BGFR header');
+    const fireCount = view.getUint32(4, true), pioneerCount = view.getUint32(8, true);
+    const remainingActive = view.getUint32(12, true);
+    const split = 16 + fireCount * 8;
+    if (split + pioneerCount * 20 !== view.byteLength) throw new Error('Invalid BGFR length');
+    for (let i = 16; i < view.byteLength; i += i < split ? 8 : 20) {
+      if (view.getUint32(i, true) >= COUNT) throw new Error('Invalid BGFR slot');
+    }
+    for (let i = 16; i < view.byteLength; i += i < split ? 8 : 20) {
+      const slot = view.getUint32(i, true);
+      garden.fireStart = Math.min(garden.fireStart, slot);
+      garden.fireEnd = Math.max(garden.fireEnd, slot + 1);
+      if (i < split) {
+        garden.fireState[slot] = view.getUint32(i + 4, true);
+        if (!(garden.fireState[slot] & 0x01000000)) continue;
+      } else {
+        garden.fireState[slot] &= ~0x01000000;
+      }
+      if (!garden.pending) {
+        garden.pending = new Uint8Array(COUNT * 16);
+        garden.dirtyGenomes = true;
+      }
+      const at = slot * 16;
+      if (i < split) garden.pending.fill(0, at, at + 16);
+      else garden.pending.set(new Uint8Array(buffer, i + 4, 16), at);
+      garden.fireGenomes.add(slot);
+    }
+    garden.burning = remainingActive > 0;
+    garden.stateChanged = true;
+    if (garden.fireGenomes.size) garden.revision++;
+    return { fireCount, pioneerCount, remainingActive };
   }
 
   let upload, wave;
@@ -169,11 +242,16 @@ export function createGardenRenderer(canvas, options = {}) {
     const dx = (x - anchorX) * pitch, dy = (y - anchorY) * pitch;
     const cx = Math.round(dx), cy = Math.round(dy);
     const phaseX = (Math.round(grid.x) + cx) & 63, phaseY = (Math.round(grid.y) + cy) & 63;
+    Object.assign(grid, { cx, cy });
+    animateFireball(now);
     place(dx - cx, dy - cy);
     if (garden.publishing || garden.dirtyGenomes) {
       garden.pendingWords = new Uint32Array(garden.pending.buffer, garden.pending.byteOffset, COUNT * 4);
     }
     backend.draw({ dt, pitch, cx, cy, phaseX, phaseY, placement });
+    garden.fireStart = COUNT;
+    garden.fireEnd = 0;
+    garden.fireGenomes.clear();
     drawnRevision = garden.revision;
     garden.stateChanged = false;
     garden.initial = null;
@@ -244,7 +322,8 @@ export function createGardenRenderer(canvas, options = {}) {
   }
 
   return {
-    ready, setState, pickPlant, canvasToFrame, queueGenomes, playWave, settleWave, setTurnover,
+    ready, setState, pickPlant, canvasToFrame, canvasToWorld, queueGenomes, playWave, settleWave, setTurnover,
+    launchFireball, applyFirePacket, clearFire,
     setHabitat(data) {
       garden.revision++;
       garden.habitat = bytes(data, COUNT * 4).slice();
@@ -261,6 +340,7 @@ export function createGardenRenderer(canvas, options = {}) {
         garden.initial = garden.pending;
         garden.custom = null;
       }
+      return garden.pending.buffer;
     },
     getCamera: () => camera(state),
     getStats: () => ({ ...stats }),
@@ -317,8 +397,8 @@ async function webGPU(canvas, context, device, garden) {
   const buffer = (label, size, usage = storage) => device.createBuffer({ label, size, usage });
   const texture = (label, size, format, dimension) => device.createTexture({ label, size,
     format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }).createView({ dimension });
-  // Five header rows, ten gallery genomes, one preview and two lifecycle rows.
-  const params = new ArrayBuffer(288);
+  // Five header rows, ten gallery genomes, one preview, two lifecycle rows and the orb.
+  const params = new ArrayBuffer(304);
   const frame = buffer('Frame', params.byteLength, uniform);
   const active = buffer('activeGenomes', COUNT * 16);
   // Bind the completed upload atomically. Partial and cancelled rows stay invisible.
@@ -330,6 +410,7 @@ async function webGPU(canvas, context, device, garden) {
   const atlas = texture('Material plates', [4096, 2048, 6], 'r32uint', '2d-array');
   const visibility = buffer('Visibility', PIXELS * 4);
   const habitat = buffer('Habitat', COUNT * 4);
+  const fire = buffer('fireState', COUNT * 4);
   const noise = buffer('Stipple', 4096 * 4);
   const inks = buffer('Inks', 640, uniform);
   const resolved = texture('Virtual canvas', [WIDTH, HEIGHT], 'rgba8unorm', '2d');
@@ -338,7 +419,7 @@ async function webGPU(canvas, context, device, garden) {
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
     buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
-    habitat, noise, inks, resolved];
+    habitat, noise, inks, resolved, fire];
   const write = (buffer, data) => device.queue.writeBuffer(buffer, 0, data);
   const colours = new Float32Array(128);
   for (let i = 0; i < 32; i++) colours.set([...RGB.subarray(i * 3, i * 3 + 3), 1], i * 4);
@@ -360,12 +441,12 @@ async function webGPU(canvas, context, device, garden) {
   }
   device.pushErrorScope('validation');
   await Promise.all([
-    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6]),
+    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,15]),
     compute(modules.cull_recruit, 'prepareDispatch', [0,5,7]),
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,15]),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -423,15 +504,27 @@ async function webGPU(canvas, context, device, garden) {
     if (garden.custom) new Uint8Array(params, 240).set(garden.custom);
     new Float32Array(params, 256, 4).set([garden.growthDt, garden.waveAge, garden.waveSpan, garden.waveShare]);
     const side = 2 << Math.max(1, stats.rung);
-    const packed = phaseX | (phaseY << 8) | ((cohort++ & 15) << 16);
+    const packed = phaseX | (phaseY << 8) | ((cohort++ & 15) << 16) | (+garden.burning << 20);
     new Uint32Array(params, 272, 4).set([garden.initial ? 2 : garden.turnover, garden.waveId,
       Math.max(1, Math.floor(1048576 / (side * side))), packed]);
+    new Float32Array(params, 288, 4).set(garden.fireball);
     write(frame, params);
     write(placement, transform);
     if (garden.dirtyHabitat) write(habitat, garden.habitat);
     if (garden.publishing) published ^= 1;
     if (garden.dirtyGenomes) write(checkpoints[published], garden.initial ?? garden.pending);
     const encoder = device.createCommandEncoder();
+    const { fireStart, fireEnd, fireState, fireGenomes, pending } = garden;
+    if (fireStart < fireEnd) device.queue.writeBuffer(fire, fireStart * 4, fireState.subarray(fireStart, fireEnd));
+    if (fireGenomes.size) {
+      let start = COUNT, end = 0;
+      for (const slot of fireGenomes) {
+        start = Math.min(start, slot);
+        end = Math.max(end, slot + 1);
+        if (pending[slot * 16 + 15] || !(fireState[slot] & 0x01000000)) encoder.clearBuffer(active, slot * 16, 16);
+      }
+      device.queue.writeBuffer(checkpoints[published], start * 16, pending.subarray(start * 16, end * 16));
+    }
     encoder.clearBuffer(jobs, 0, 8);
     encoder.clearBuffer(jobs, 12, 16); // Selected bounds, after the cumulative recruit counter.
     function run(label, x, y = 1) {
@@ -529,6 +622,14 @@ function software(canvas, garden) {
       fading.fill(0);
       for (let i = 0; i < COUNT; i++) deaths[i] = 12 + (seedFor(i) & 255) * 48 / 255;
     }
+    for (const slot of garden.fireGenomes) {
+      const at = slot * 16;
+      active.set(garden.pending.subarray(at, at + 16), at);
+      born[slot] = clock;
+      fading[slot] = 0;
+      deaths[slot] = age + 12 + (seedFor(slot) & 255) * 48 / 255;
+      if (active[at + 15]) stats.recruitedTotal++;
+    }
     waiting ||= garden.modeChanged || garden.publishing || (garden.dirtyGenomes && garden.pending !== garden.initial);
     if (!waiting || !garden.pending || garden.publishing) return;
     waiting = false;
@@ -586,6 +687,14 @@ function software(canvas, garden) {
           if (grain < fog * valley * 0.52) ink = grain < fog * valley * 0.045 ? 24 : 7;
           if (grain < twilight * 0.56 && ink !== 7) ink = 0;
           if (grain < 0.085 * lampAt(x,y) ** 2) ink = grain < 0.014 ? 13 : 15;
+        }
+        const fire = garden.fireState[slot];
+        if (fire) {
+          const grain = BLUE_NOISE[((x + phaseX) & 63) + ((y + phaseY) & 63) * 64];
+          const heat = fire & 255, ash = (fire >>> 8) & 255, steam = (fire >>> 16) & 255;
+          if (ash > 12 && grain < ash) ink = grain % 3 ? 6 : 0;
+          if (heat > 45 && grain < heat * 0.8) ink = [18, 17, 14, 13, 12][Math.floor(grain * 6 / heat)];
+          if (steam > 15 && grain < steam * 0.7) ink = grain < 32 ? 12 : 24;
         }
         pixels[y * WIDTH + x] = colour[ink];
       }
@@ -767,6 +876,17 @@ function software(canvas, garden) {
         if (!visibility[i] || BLUE_NOISE[i & 4095] >= twilight * 128) continue;
         if (i < WIDTH || i % WIDTH === WIDTH - 1 || visibility[i - WIDTH + 1] !== visibility[i]) {
           pixels[i] = colour[24];
+        }
+      }
+    }
+    const [wx, wy, radius, intensity] = garden.fireball;
+    if (intensity > 0.01) {
+      const x = 640 + (wx - state.anchorX) * pitch - cx, y = 360 + (wy - state.anchorY) * pitch - cy;
+      const r = radius * pitch * Math.min(1, intensity);
+      for (let py = Math.max(0, Math.floor(y - r)); py < Math.min(HEIGHT, y + r); py++) {
+        for (let px = Math.max(0, Math.floor(x - r)); px < Math.min(WIDTH, x + r); px++) {
+          const d = Math.hypot(px - x, py - y) / r;
+          if (d < 1) pixels[py * WIDTH + px] = colour[[12, 12, 13, 17, 18][Math.floor(5 * d)]];
         }
       }
     }
