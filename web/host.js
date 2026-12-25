@@ -177,10 +177,35 @@ async function boot() {
     ecology.hidden = !open;
     $('ecology-toggle').setAttribute('aria-expanded', String(open));
   }
+  async function pickKey(u, v) {
+    const r = 2, x0 = Math.max(0, u - r), x1 = Math.min(WIDTH - 1, u + r);
+    const y0 = Math.max(0, v - r), y1 = Math.min(HEIGHT - 1, v + r);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    const staging = readback('Plant pick', w * h * 4);
+    try {
+      const encoder = device.createCommandEncoder();
+      for (let row = 0; row < h; row++) {
+        encoder.copyBufferToBuffer(visibility, ((y0 + row) * WIDTH + x0) * 4, staging, row * w * 4, w * 4);
+      }
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const patch = new Uint32Array(staging.getMappedRange().slice(0));
+      let best = 0, bestD = 99;
+      for (let row = 0; row < h; row++) {
+        for (let col = 0; col < w; col++) {
+          const k = patch[row * w + col];
+          if (!k) continue;
+          const d = Math.hypot(x0 + col - u, y0 + row - v);
+          if (d < bestD) { bestD = d; best = k; }
+        }
+      }
+      return best;
+    } finally { staging.destroy(); }
+  }
   async function inspect(u, v) {
     const ticket = ++pick, version = revision();
     const stale = () => ticket !== pick || revision() !== version;
-    const [key] = new Uint32Array(await readAt(visibility, (v * WIDTH + u) * 4, 4));
+    const key = await pickKey(u, v);
     if (stale()) return;
     const slot = key & 0x7ffff;
     if (!key || slot === selected) return closePlate();
