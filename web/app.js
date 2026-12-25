@@ -8,7 +8,7 @@ const canvas = $('garden-canvas');
 const { width: sourceWidth, height: sourceHeight } = canvas;
 const plate = $('plate');
 const ecology = $('ecology');
-const views = [...$('views').children];
+const views = [...$('views').children, $('plates')];
 const lights = [...$('lighting').children];
 const climate = $('climate');
 const canopy = $('canopy');
@@ -24,37 +24,21 @@ const losses = [];
 let renderer, catalog, epoch, latestGenomes, openPlant;
 let decodedTokens = 0;
 let trainingStep = 0;
-let trainingGoal = totalSteps;
 let gallery = false;
 let playing = false;
 let seasonPosition = season.valueAsNumber;
 let previousTime = 0;
-let statsTime = 0;
 
 function message(text) {
   $('message').textContent = text;
   $('message').hidden = !text;
 }
 
-// Align each source pixel to an integer number of physical pixels when possible.
-function sizeSheet() {
-  const { width, height } = $('stage').getBoundingClientRect();
-  const fit = Math.min(width / sourceWidth, height / sourceHeight);
-  const k = Math.floor(fit * devicePixelRatio);
-  const scale = k >= 1 ? k / devicePixelRatio : fit;
-  $('sheet').style.setProperty('--canvas-width', `${sourceWidth * scale}px`);
-}
-
 function toggleControls() {
   const hidden = document.body.classList.toggle('expanded');
-  setEcology(false);
-  const button = $('expand');
-  button.title = hidden ? 'Show field controls' : 'Hide field controls';
-  button.setAttribute('aria-label', button.title);
-  button.setAttribute('aria-pressed', String(hidden));
+  $('show').hidden = !hidden;
+  (hidden ? canvas : $('expand')).focus({ preventScroll: true });
 }
-new ResizeObserver(sizeSheet).observe($('stage'));
-window.addEventListener('resize', sizeSheet);
 
 async function request(url, method = 'GET', signal = lifecycle.signal) {
   const response = await fetch(url, { method, signal, cache: 'no-store' });
@@ -100,10 +84,6 @@ function syncControls(headers) {
   updateEcologyLabels();
 }
 
-function fill(id, fraction) {
-  $(id).style.width = `${clamp(fraction, 0, 1) * 100}%`;
-}
-
 function plotLoss() {
   const high = Math.max(...losses), low = Math.min(...losses);
   const points = losses.map((value, index) => {
@@ -120,42 +100,26 @@ function updateTelemetry(headers, liveRecords, checkpoint) {
     return raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
   };
   const alive = number('Alive-Plants', liveRecords);
-  trainingGoal = number('Total-Steps', totalSteps);
   const fixed = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : '…';
   const speed = number('Tok-Per-Sec') / 1e6;
-  const trainMs = number('Train-Ms');
   const loss = number('Loss');
-  const params = number('Params');
-  if (Number.isFinite(params)) $('params').textContent = `${format(params)} params`;
-  $('epoch').textContent = `Epoch #${epoch}`;
-  $('train').textContent = trainMs === 0 ? 'Train: reused' : `Train: ${fixed(trainMs, 0)} ms`;
-  $('speed').textContent = `${fixed(speed, 1)} M tok/s`;
-  $('decode').textContent = `${fixed(number('Decode-Ms'), 0)} ms / 524k plants`;
-  fill('speed-bar', (speed || 0) / 200);
+  $('speed').textContent = `${fixed(speed, 1)}M tok/s`;
 
   // Server totals include waves that completed after a client cancelled a POST.
   // On older responses count 15 tokens per record, excluding the generation.
   decodedTokens = number('Total-Tokens', decodedTokens + plantCount * 15);
-  const waves = Math.floor(decodedTokens / (plantCount * 15));
-  $('tokens').textContent = format(decodedTokens);
-  $('waves').textContent = `${format(waves)} ${waves === 1 ? 'wave' : 'waves'}`;
-  fill('token-bar', ((waves - 1) % checkpoints.length + 1) / checkpoints.length);
-  $('count').textContent = format(alive);
-  $('coverage').textContent = `${(100 * alive / plantCount).toFixed(1)}%`;
-  fill('flora-bar', alive / plantCount);
+  $('tokens').textContent = `${(decodedTokens / 1e6).toFixed(1)}M tok`;
+  $('count').textContent = `${format(alive)} alive`;
+  $('flora-bar').style.transform = `scaleX(${clamp(alive / plantCount, 0, 1)})`;
 
   trainingStep = number('Step', checkpoint ?? trainingStep);
   if (checkpoint !== undefined) {
     if (Number.isFinite(loss)) losses.push(loss);
     plotLoss();
   }
-  $('step').textContent = format(trainingStep);
-  $('total-steps').textContent = format(trainingGoal);
-  fill('training-bar', trainingStep / trainingGoal);
-  $('loss').textContent = `Loss ${fixed(loss, 3)}`;
-  const unmasked = fixed(number('Unmasked-Legal-Pct'), 1);
-  const masked = fixed(number('Masked-Legal-Pct'), 1).replace(/\.0$/, '');
-  $('legal').textContent = `Legal ${unmasked}% / ${masked}% masked`;
+  const legal = fixed(number('Unmasked-Legal-Pct'), 1);
+  $('training').textContent = `step ${format(trainingStep)} / ${format(totalSteps)} · loss ${fixed(loss, 2)} · ${legal}% legal`;
+  $('training').hidden = checkpoint === undefined || trainingStep >= totalSteps;
 }
 
 function latestGenome(slot) {
@@ -169,18 +133,15 @@ function installGarden({ buffer, headers }, immediate = false, checkpoint) {
   latestGenomes = buffer;
   const { habitat, alive } = extractHabitat(buffer);
   renderer.setHabitat(habitat);
-  renderer.setGenomes(buffer, epoch, immediate || ecology.querySelector('[value=snap]').checked);
+  const replace = immediate || ecology.querySelector('[value=snap]').checked;
+  renderer.setGenomes(buffer, epoch, replace);
+  if (replace && openPlant?.reference) renderer.renderSpecimenPlate(openPlant.genome);
   updateTelemetry(headers, alive, checkpoint);
   if (openPlant && !openPlant.reference) {
     openPlant.genome = latestGenome(openPlant.slot);
     if (!openPlant.genome[15]) return closePlate();
     showPlate(plate, openPlant.genome, catalog, epoch);
   }
-}
-
-function updateStats() {
-  const { backend, frameMs, fps } = renderer.getStats();
-  $('gpu').textContent = `Frame: ${frameMs.toFixed(1)} ms (${Math.round(fps)} fps) [${backend === 'webgpu' ? 'WebGPU' : 'Canvas2D'}]`;
 }
 
 function setEcology(open) {
@@ -192,6 +153,7 @@ function setEcology(open) {
 // One owner of the garden at a time, including during debounce and visual beats.
 let growthAbort, debounce;
 function cancelGrowth() {
+  $('training').hidden = true;
   clearTimeout(debounce);
   growthAbort?.abort();
   $('turbo').setAttribute('aria-pressed', 'false');
@@ -208,7 +170,7 @@ async function runStream(work, turbo = false) {
   } catch (error) {
     if (!signal.aborted) {
       $('turbo').setAttribute('aria-pressed', 'false');
-      message(`${error.message}. Select Grow from scratch to retry.`);
+      message(`${error.message}. Select Grow to retry.`);
     }
   }
 }
@@ -222,7 +184,7 @@ function ecologyParams() {
 
 function runGrowthFromScratch() {
   return runStream(async signal => {
-    if (gallery || openPlant) {
+    if (gallery || openPlant || flight || activeView !== 0) {
       exitFocus();
       selectView(0);
       position(overview);
@@ -263,7 +225,7 @@ function queueEvolution() {
   updateEcologyLabels();
   cancelGrowth();
   debounce = setTimeout(() => {
-    if (trainingStep < trainingGoal) return runGrowthFromScratch();
+    if (trainingStep < totalSteps) return runGrowthFromScratch();
     runStream(async signal => {
       message('Updating the transect…');
       const data = await garden(`/api/evolve?${ecologyParams()}&retrain=0`, signal);
@@ -285,7 +247,10 @@ function connectEcology() {
     queueEvolution();
   };
   $('grow').disabled = $('turbo').disabled = false;
-  $('grow').onclick = $('retrain').onclick = runGrowthFromScratch;
+  $('grow').onclick = () => {
+    setEcology(false);
+    runGrowthFromScratch();
+  };
   $('turbo').onclick = toggleTurbo;
   ecology.onchange = event => {
     if (event.target.name === 'mode') runGrowthFromScratch();
@@ -331,14 +296,11 @@ function frame(time) {
   previousTime = time;
   if (playing) setSeason((seasonPosition + elapsed / 2000) % 15);
   if (flight) moveCamera(time);
-  if (time - statsTime >= 500) {
-    updateStats();
-    statsTime = time;
-  }
   if (!lifecycle.signal.aborted) requestAnimationFrame(frame);
 }
 
-const overview = { x: 512, y: 256, zoomOctave: 0 };
+// The 2:1 planted extent occupies 640 of the virtual frame's 720 rows.
+const overview = { x: 512, y: 256, zoomOctave: Math.log2(sourceHeight / (sourceWidth / 2)) };
 const presets = [overview, ...[72, 256, 512, 952].map(x => ({ x, y: 256, zoomOctave: 3 }))];
 let flight;
 let returnView;
@@ -350,8 +312,8 @@ function selectView(index) {
 }
 
 function cameraReadout(zoomOctave) {
-  $('magnification').value = `${Number((2 ** zoomOctave).toFixed(1))}×`;
-  $('elevation').hidden = gallery || zoomOctave > 0.001 || !plate.hidden;
+  $('magnification').value = `${Number((2 ** (zoomOctave - overview.zoomOctave)).toFixed(1))}×`;
+  $('instruments').hidden = gallery;
   $('gallery').hidden = !gallery;
 }
 
@@ -372,6 +334,10 @@ function flyTo(to, duration = 360) {
 function moveCamera(time) {
   const { from, to, start, duration } = flight;
   const t = clamp((time - start) / duration, 0, 1);
+  if (t === 1) {
+    flight = null;
+    return position(to);
+  }
   const ease = 1 - (1 - t) ** 3;
   const z = from.zoomOctave + (to.zoomOctave - from.zoomOctave) * ease;
   // Interpolate in visible world width, not linear camera X/Y. This keeps the
@@ -379,7 +345,6 @@ function moveCamera(time) {
   const mix = from.zoomOctave === to.zoomOctave ? ease :
     (2 ** -z - 2 ** -from.zoomOctave) / (2 ** -to.zoomOctave - 2 ** -from.zoomOctave);
   position({ x: from.x + (to.x - from.x) * mix, y: from.y + (to.y - from.y) * mix, zoomOctave: z });
-  if (t === 1) flight = null;
 }
 
 function exitFocus() {
@@ -408,6 +373,7 @@ function goToView(index) {
 
 function inspect(plant, switching = false) {
   if (!plant || (!plate.hidden && !switching)) return;
+  if (document.body.classList.contains('expanded')) toggleControls();
   const reference = gallery;
   // Natural mortality may still be showing the previous occupant in the field.
   const genome = reference ? plant.genome : latestGenomes && latestGenome(plant.slot);
@@ -424,13 +390,13 @@ function inspect(plant, switching = false) {
   openPlant = { ...plant, reference, genome };
   showPlate(plate, genome, catalog, epoch);
   if (reference) {
+    const camera = renderer.getCamera();
+    position({ x: Math.floor(camera.x) + 0.5, y: Math.floor(camera.y) + 0.5, zoomOctave: 6 });
     renderer.renderSpecimenPlate(genome);
     // The custom plate occupies a field cell, not its gallery index.
     const { x, y } = renderer.getCamera();
     openPlant.slot = worldToCell(Math.floor(x), Math.floor(y));
-    cameraReadout(6);
   } else {
-    // A renderer plateSlot locks the camera at 64× and prevents panning.
     flyTo({ x: plant.x + 0.5, y: plant.y + 0.5, zoomOctave: 5.2 }, switching ? 260 : 500);
   }
 }
@@ -446,8 +412,10 @@ function closePlate(restoreFocus = false) {
 }
 
 function boundedCamera(x, y, zoomOctave) {
-  const halfWidth = 512 / 2 ** zoomOctave;
-  const halfHeight = Math.min(256, halfWidth * sourceHeight / sourceWidth);
+  const { scaleX, scaleY } = renderer.canvasToFrame(0, 0);
+  const units = 1024 / sourceWidth / 2 ** zoomOctave;
+  const halfWidth = Math.min(512, canvas.clientWidth * scaleX * units / 2);
+  const halfHeight = Math.min(256, canvas.clientHeight * scaleY * units / 2);
   return {
     x: clamp(x, halfWidth, 1024 - halfWidth), y: clamp(y, halfHeight, 512 - halfHeight), zoomOctave,
   };
@@ -459,9 +427,9 @@ function zoom(delta, px = 0, py = 0) {
     return;
   }
   const camera = renderer.getCamera();
-  const z = clamp((flight?.to.zoomOctave ?? camera.zoomOctave) + delta, 0, 6);
-  const scaleChange = 1024 / canvas.getBoundingClientRect().width * (2 ** -camera.zoomOctave - 2 ** -z);
-  selectView(z === 0 ? 0 : -1);
+  const z = clamp((flight?.to.zoomOctave ?? camera.zoomOctave) + delta, overview.zoomOctave, 6);
+  const scaleChange = 1024 / sourceWidth * (2 ** -camera.zoomOctave - 2 ** -z);
+  selectView(z === overview.zoomOctave ? 0 : -1);
   flyTo(boundedCamera(camera.x + px * scaleChange, camera.y + py * scaleChange, z), 180);
 }
 
@@ -469,9 +437,6 @@ function connectCamera() {
   views.forEach((button, index) => { button.onclick = () => goToView(index); });
   lights.forEach((button, index) => { button.onclick = () => setLighting(index); });
   plate.querySelector('.close').onclick = event => closePlate(event.detail === 0);
-  $('stage').onclick = event => {
-    if (!plate.hidden && event.target !== canvas && !plate.contains(event.target)) closePlate(false);
-  };
   for (const specimen of catalog.testPlates) {
     const button = document.createElement('button');
     button.textContent = specimen.label;
@@ -484,7 +449,8 @@ function connectCamera() {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const unit = [1, 16, rect.height][event.deltaMode];
-    zoom(-event.deltaY * unit / 260, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
+    const { x, y } = renderer.canvasToFrame(event.clientX - rect.left, event.clientY - rect.top);
+    zoom(-event.deltaY * unit / 260, x - sourceWidth / 2, y - sourceHeight / 2);
   }, { passive: false });
 
   let drag;
@@ -497,10 +463,8 @@ function connectCamera() {
   };
   canvas.onpointermove = event => {
     const rect = canvas.getBoundingClientRect();
-    renderer.setState({
-      pointerX: clamp((event.clientX - rect.left) / rect.width, 0, 1),
-      pointerY: clamp((event.clientY - rect.top) / rect.height, 0, 1),
-    });
+    const point = renderer.canvasToFrame(event.clientX - rect.left, event.clientY - rect.top);
+    renderer.setState({ pointerX: point.x / sourceWidth, pointerY: point.y / sourceHeight });
     if (drag?.id !== event.pointerId) return;
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 5) return;
@@ -509,9 +473,9 @@ function connectCamera() {
     if (gallery) return;
     canvas.classList.add('dragging');
     const { x, y, zoomOctave } = drag.camera;
-    const scale = 1024 / rect.width / 2 ** zoomOctave;
-    selectView(zoomOctave ? -1 : 0);
-    position(boundedCamera(x - dx * scale, y - dy * scale, zoomOctave));
+    const scale = 1024 / sourceWidth / 2 ** zoomOctave;
+    selectView(-1);
+    position(boundedCamera(x - dx * point.scaleX * scale, y - dy * point.scaleY * scale, zoomOctave));
   };
   canvas.onpointerup = event => {
     if (drag?.id !== event.pointerId || drag.moved) return;
@@ -529,6 +493,7 @@ function connectCamera() {
 
 function shortcuts(event) {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key.toLowerCase() === 'h') return toggleControls();
   if (event.key === 'Escape') {
     if (!plate.hidden) closePlate(true);
     else if (!ecology.hidden) setEcology(false);
@@ -551,15 +516,7 @@ function shortcuts(event) {
 async function boot() {
   const flora = await request('/api/flora');
   catalog = await flora.json();
-  const { testPlates } = catalog;
-  try {
-    renderer = createGardenRenderer(canvas, { testPlates });
-  } catch (error) {
-    // Older renderers have five preview slots. Keep all ten selectors usable.
-    if (!(error instanceof RangeError) || testPlates.length !== 10 ||
-        error.message !== 'The gallery requires five genomes') throw error;
-    renderer = createGardenRenderer(canvas, { testPlates: testPlates.slice(0, 5) });
-  }
+  renderer = createGardenRenderer(canvas, { testPlates: catalog.testPlates, state: { zoomOctave: overview.zoomOctave } });
   await renderer.ready;
   if (lifecycle.signal.aborted) return;
   connectCamera();
@@ -567,7 +524,7 @@ async function boot() {
   setSeason(seasonPosition);
   season.oninput = () => { play(false); setSeason(season.valueAsNumber); };
   $('play').onclick = () => play(!playing);
-  $('expand').onclick = toggleControls;
+  $('expand').onclick = $('show').onclick = toggleControls;
   window.addEventListener('keydown', shortcuts);
   requestAnimationFrame(frame);
   await runGrowthFromScratch();

@@ -19,6 +19,11 @@ function bytes(data, length) {
   return view;
 }
 
+// Sample physical pixel centres at the same precision as the WGSL blit.
+function frameCoordinate(pixel, origin, scale) {
+  return Math.fround(Math.fround(Math.floor(pixel) + 0.5 - origin) / scale);
+}
+
 function camera(state) {
   if (state.plateGalleryMode) return { x: 512, y: 256, zoomOctave: 6 };
   return { x: state.cameraX, y: state.cameraY, zoomOctave: state.zoomOctave };
@@ -37,7 +42,7 @@ export function createGardenRenderer(canvas, options = {}) {
     habitat: new Uint8Array(COUNT * 4), visibility: new Uint32Array(PIXELS),
     plates: (options.testPlates ?? PLATES).map(p => bytes(p.genome ?? p, 16)),
     custom: null, initial: null, dirtyHabitat: true, dirtyGenomes: false,
-    revision: 0, time: 0, scale: 1, destroyed: false,
+    revision: 0, time: 0, destroyed: false,
   };
   if (!garden.plates.length || garden.plates.length > 10) throw new RangeError('Expected 1 to 10 gallery genomes');
   setState(options.state ?? {});
@@ -45,6 +50,30 @@ export function createGardenRenderer(canvas, options = {}) {
   canvas.width = WIDTH;
   canvas.height = HEIGHT;
   let backend, request, last;
+  const placement = new Float32Array([0, 0, 1, 0]);
+
+  function place(dx, dy) {
+    const cssWidth = canvas.clientWidth || WIDTH, cssHeight = canvas.clientHeight || HEIGHT;
+    const ratio = Math.min(globalThis.devicePixelRatio || 1, backend.limit / Math.max(cssWidth, cssHeight));
+    const width = Math.max(1, Math.round(cssWidth * ratio));
+    const height = Math.max(1, Math.round(cssHeight * ratio));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const fit = state.plateGalleryMode ? Math.min : Math.max;
+    const scale = fit(width / WIDTH, height / HEIGHT);
+    placement.set([(width - WIDTH * scale) / 2 - Math.round(dx * scale),
+      (height - HEIGHT * scale) / 2 - Math.round(dy * scale), scale, Number(state.plateGalleryMode)]);
+  }
+
+  function canvasToFrame(x, y, rect = canvas.getBoundingClientRect()) {
+    const [left, top, scale] = placement;
+    const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+    return {
+      x: frameCoordinate(x * sx, left, scale),
+      y: frameCoordinate(y * sy, top, scale),
+      scaleX: sx / scale, scaleY: sy / scale,
+    };
+  }
 
   function draw(now) {
     if (garden.destroyed) return;
@@ -60,7 +89,8 @@ export function createGardenRenderer(canvas, options = {}) {
     const pitch = 1.25 * 2 ** zoomOctave;
     stats.rung = Math.round(zoomOctave);
     const cx = Math.round(x * pitch), cy = Math.round(y * pitch);
-    backend.draw({ dt, pitch, cx, cy, dx: x * pitch - cx, dy: y * pitch - cy });
+    place(x * pitch - cx, y * pitch - cy);
+    backend.draw({ dt, pitch, cx, cy, placement });
     garden.initial = null;
     garden.dirtyGenomes = garden.dirtyHabitat = false;
     request = globalThis.requestAnimationFrame?.(draw);
@@ -80,7 +110,7 @@ export function createGardenRenderer(canvas, options = {}) {
     } else {
       device?.destroy();
       stats.backend = 'canvas2d';
-      backend = software(canvas.getContext('2d'), garden);
+      backend = software(canvas, garden);
     }
     if (garden.destroyed) backend.destroy();
     else draw(performance.now());
@@ -105,13 +135,10 @@ export function createGardenRenderer(canvas, options = {}) {
 
   function pickPlant(canvasCssX, canvasCssY) {
     const rect = canvas.getBoundingClientRect();
-    const px = canvasCssX * WIDTH / rect.width, py = canvasCssY * HEIGHT / rect.height;
-    if (!(px >= 0 && py >= 0 && px < WIDTH && py < HEIGHT)) return null;
-    const { x, y, zoomOctave } = camera(state);
-    const pitch = 1.25 * 2 ** zoomOctave;
-    const offset = v => Math.round((v * pitch - Math.round(v * pitch)) * garden.scale) / garden.scale;
-    const u = clamp(Math.floor(px + offset(x)), 0, WIDTH - 1);
-    const v = clamp(Math.floor(py + offset(y)), 0, HEIGHT - 1);
+    if (!(canvasCssX >= 0 && canvasCssY >= 0 && canvasCssX < rect.width && canvasCssY < rect.height)) return null;
+    const { x, y } = canvasToFrame(canvasCssX, canvasCssY, rect);
+    if (placement[3] && (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT)) return null;
+    const u = clamp(Math.floor(x), 0, WIDTH - 1), v = clamp(Math.floor(y), 0, HEIGHT - 1);
     const key = garden.visibility[v * WIDTH + u];
     if (!key) return null;
     const slot = key & 0x7ffff;
@@ -124,7 +151,7 @@ export function createGardenRenderer(canvas, options = {}) {
   }
 
   return {
-    ready, setState, pickPlant,
+    ready, setState, pickPlant, canvasToFrame,
     setHabitat(data) {
       garden.habitat = bytes(data, COUNT * 4).slice();
       garden.dirtyHabitat = true;
@@ -279,18 +306,7 @@ async function webGPU(canvas, context, device, garden) {
   }
 
   garden.plates.forEach((g, i) => new Uint8Array(params, 80 + i * 16, 16).set(g));
-  function draw({ dt, pitch, cx, cy, dx, dy }) {
-    const ratio = globalThis.devicePixelRatio || 1;
-    // Bound the backing store by the viewport. With intrinsic CSS sizing,
-    // increasing canvas.width must not recursively increase the next scale.
-    const cssW = Math.min(canvas.clientWidth, globalThis.innerWidth ?? WIDTH);
-    const cssH = Math.min(canvas.clientHeight, globalThis.innerHeight ?? HEIGHT);
-    const scale = clamp(Math.round(ratio * Math.min(cssW / WIDTH, cssH / HEIGHT)), 1, 4);
-    if (scale !== garden.scale) {
-      canvas.width = WIDTH * scale;
-      canvas.height = HEIGHT * scale;
-      garden.scale = scale;
-    }
+  function draw({ dt, pitch, cx, cy, placement: transform }) {
     const wind = clamp(state.windSpeed, -3, 3) * (2 << stats.rung) * 0.035;
     new Float32Array(params).set([cx, cy, pitch, state.season, garden.time, dt, state.mortalityRate, wind]);
     new Uint32Array(params, 32).set([stats.rung, +!!garden.initial, state.plateSlot,
@@ -298,7 +314,7 @@ async function webGPU(canvas, context, device, garden) {
     new Float32Array(params, 64, 2).set([state.pointerX, state.pointerY]);
     if (garden.custom) new Uint8Array(params, 240).set(garden.custom);
     write(frame, params);
-    write(placement, new Float32Array([dx, dy, scale, scale]));
+    write(placement, transform);
     if (garden.dirtyHabitat) write(habitat, garden.habitat);
     if (garden.dirtyGenomes) write(pending, garden.initial ?? garden.pending);
     const encoder = device.createCommandEncoder();
@@ -341,7 +357,7 @@ async function webGPU(canvas, context, device, garden) {
     // Both API calls may have arrived before ready resolved.
     if (garden.initial && garden.initial !== garden.pending) write(pending, garden.pending);
   }
-  return { draw, destroy() { context.unconfigure(); device.destroy(); } };
+  return { draw, limit: device.limits.maxTextureDimension2D, destroy() { context.unconfigure(); device.destroy(); } };
 }
 
 // Small deterministic drypoint fallback. Paint directly into a virtual pixel
@@ -353,7 +369,8 @@ function seedFor(slot) {
   return (x ^ (x >>> 16)) >>> 0;
 }
 
-function software(context, garden) {
+function software(canvas, garden) {
+  const context = canvas.getContext('2d');
   const { state, stats, active, visibility } = garden;
   const image = context.createImageData(WIDTH, HEIGHT);
   const pixels = new Uint32Array(image.data.buffer);
@@ -364,7 +381,26 @@ function software(context, garden) {
   const light = new Float32Array(PIXELS);
   let age = 0, last = -1, waiting = false;
   let left, top, right, bottom;
-  context.imageSmoothingEnabled = false;
+  let output, lastPlacement;
+  function present([left, top, scale, contain]) {
+    const { width, height } = canvas;
+    if (scale === 1 && !left && !top) return context.putImageData(image, 0, 0);
+    if (output?.width !== width || output.height !== height) output = context.createImageData(width, height);
+    const target = new Uint32Array(output.data.buffer);
+    const sample = (p, start, extent) => {
+      const index = Math.floor(frameCoordinate(p, start, scale));
+      if (contain && (index < 0 || index >= extent)) return -1;
+      return clamp(index, 0, extent - 1);
+    };
+    const columns = Int32Array.from({ length: width }, (_, x) => sample(x, left, WIDTH));
+    for (let y = 0; y < height; y++) {
+      const row = sample(y, top, HEIGHT) * WIDTH;
+      for (let x = 0; x < width; x++) {
+        target[y * width + x] = row < 0 || columns[x] < 0 ? colour[0] : pixels[row + columns[x]];
+      }
+    }
+    context.putImageData(output, 0, 0);
+  }
 
   function advance() {
     if (garden.initial) {
@@ -600,9 +636,11 @@ function software(context, garden) {
     }
   }
 
-  function draw({ dt, pitch, cx, cy }) {
+  function draw({ dt, pitch, cx, cy, placement }) {
     age += dt * state.mortalityRate;
-    if (garden.time - last < 0.1 && !garden.dirtyGenomes && !garden.dirtyHabitat) return;
+    if (garden.time - last < 0.1 && !garden.dirtyGenomes && !garden.dirtyHabitat &&
+        lastPlacement?.every((value, i) => value === placement[i])) return;
+    lastPlacement = placement.slice();
     last = garden.time;
     advance();
     visibility.fill(0);
@@ -627,7 +665,7 @@ function software(context, garden) {
       }
     }
     if (right >= 0) reticle();
-    context.putImageData(image, 0, 0);
+    present(placement);
   }
-  return { draw, destroy() {} };
+  return { draw, limit: 8192, destroy() {} };
 }
