@@ -35,7 +35,7 @@ fn splatTiles(@builtin(global_invocation_id) id: vec3u) {
     let d = vec2i(task.xy);
     let hit = samplePlate(v,d);
     if (hit.ink != 0u) {
-        let dx = sway(slot, sourceRow(v,d.y), plateSide(v));
+        let dx = sway(slot, v, sourceRow(v,d.y));
         stamp(slot, v.origin + d + vec2i(dx, 0), inkLayer(hit.ink));
     }
 }

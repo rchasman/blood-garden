@@ -1,8 +1,18 @@
 // Coordinates are in the 128-pixel plate, y down. Zero is uncovered paper.
 var<private> bakeGate: f32;
 var<private> bakeFlags: u32;
+var<private> whorl: u32;
+const TAU = 6.2831853;
+fn openingGate(organ: u32) -> f32 {
+    if (bakeFlags & HEAD)==0u || organ==1u { return bakeGate; }
+    let rank = clamp(bakeGate,0.,1.);
+    if organ>=5u { return mix(0.68,0.96,rank); }
+    if whorl==2u { return mix(0.52,0.84,rank); }
+    if whorl==1u { return mix(0.32,0.68,rank); }
+    return mix(0.10,0.44,rank);
+}
 fn orientedInk(organ: u32, ramp: u32, tone: f32, vein: u32) -> u32 {
-    let gate = 1u + u32(round(254.*clamp(bakeGate,0.,1.)));
+    let gate = 1u + u32(round(254.*clamp(openingGate(organ),0.,1.)));
     return (gate << 24u) | bakeFlags | ((vein >> 1u) << 16u) | (organ << 12u) | (ramp << 8u) | u32(clamp(tone,0.,255.));
 }
 fn floret(p: vec2f, radius: f32, idx: f32, count: f32) {
@@ -116,8 +126,9 @@ fn foliage(g: vec4u, p: vec2f, height: f32, h: Habit) -> u32 {
     let phase = h.phase;
     let pen = h.pen;
     let order = token(g,9u);
-    let form = token(g,10u);
-    if token(g,7u)==12u {
+    let serrated = token(g,4u)-16u==81u;
+    let form = select(token(g,10u),2u,serrated);
+    if token(g,7u)==12u && !serrated {
         // Distichous ribbons: y(t) rises steeply from the sheath, then bends
         // under the weight of the tip. The tangent rotates the hatch marks.
         for (var i=0; i<5; i++) {
@@ -191,7 +202,10 @@ fn petalTone(pattern: u32, p: vec2f, r: f32, seam: f32, dna: u32) -> f32 {
         case 3u: { if r < 0.46 { tone += 118.; } }
         case 4u: { if r < 0.52 { tone -= 90.; } }
         case 5u: { if seam < 0.16 && r < 0.78 { tone += 106.; } }
-        case 6u: { if fract(seam*3.) < 0.24 { tone += 56.; } }
+        case 6u: {
+            let scale = dna01(dna,12u);
+            if seam<0.045 || fract(seam*(2.+2.*scale)+0.16*r*r)<0.065+0.12*dna01(dna,13u) { tone += 94.; }
+        }
         case 7u: { if scatter(p*12.,dna) < 0.17 { tone += 108.; } }
         case 8u: { tone += 80.*f32(i32(floor(p.x*6.)+floor(p.y*6.)) & 1); }
         case 9u: { tone -= 54.; }
@@ -202,6 +216,25 @@ fn petalTone(pattern: u32, p: vec2f, r: f32, seam: f32, dna: u32) -> f32 {
         case 15u: { tone -= 35.+35.*sin(32.*p.y+6.*dna01(dna,12u)); }
         default: {}
     }
+    return tone;
+}
+
+fn petalRim(dna: u32, seam: f32, r: f32, variation: f32) -> f32 {
+    let style = (dna >> 12u) & 3u;
+    if style==0u { return 0.; }
+    if style==1u { return -0.043*cos(seam*8.); }
+    let freq = select(16.,33.,style==3u);
+    return 0.076*r*r*sin(freq*seam+variation*3.+r*7.);
+}
+fn petalSurface(g: vec4u, p: vec2f, r: f32, seam: f32, edge: f32, dna: u32, rolled: bool) -> f32 {
+    let pattern = token(g,12u);
+    var tone = petalTone(pattern,p,r,seam,dna);
+    if pattern==11u && edge-r<0.085 { return 246.; }
+    if rolled {
+        if edge-r<0.04 { return 26.+13.*p.x; }
+        return tone+min(117.,480.*(edge-r));
+    }
+    if edge-r<0.045 || seam>0.8 { return max(229.,tone+84.); }
     return tone;
 }
 
@@ -225,16 +258,7 @@ fn corolla(g: vec4u, p: vec2f, pigment: u32, dna: u32) -> u32 {
     let disc = select(0.19,0.345,rays);
     if r < disc {
         if rays {
-            // Fibonacci disc: invert r=c*sqrt(n) to skip distant florets.
-            let c = 0.048;
-            let index = i32(r*r/(c*c));
-            for (var i=max(0,index-7); i<=min(51,index+7); i++) {
-                let n = f32(i);
-                let centre = c*sqrt(n)*vec2f(cos(n*2.399963),sin(n*2.399963));
-                let d = length(p-centre);
-                if d<0.036 { return specimenInk(5u,2u,66.+d*2370.+p.y*93.); }
-            }
-            return specimenInk(6u,2u,211.+p.y*102.);
+            return fibonacciDisc(p,false);
         }
         let dots = cos(a*stamens[token(g,8u)]+r*32.)*sin(r*74.);
         let shade = 118.+p.y*185.+dots*53.+select(0.,68.,r>disc*0.84);
@@ -270,11 +294,11 @@ fn corolla(g: vec4u, p: vec2f, pigment: u32, dna: u32) -> u32 {
         edge = 0.97+0.05*j.x-0.043*cos(seam*8.);
         if seam > 0.92-0.43*abs(r-0.7) { return 0u; }
     }
-    edge *= 1.+0.13*j.x;
+    edge = edge*(1.+0.13*j.x)+petalRim(dna,seam,r,2.*j.x);
     if r > edge { return 0u; }
     if token(g,5u)<=1u { bakeGate = clamp(r/edge,0.,1.); }
-    var tone = petalTone(token(g,12u),p,r,seam,dna);
-    if edge-r < 0.045 || seam>select(0.8,0.64,rays) { tone = max(229.,tone+84.); }
+    var tone = petalSurface(g,p,r,seam,edge,dna,false);
+    if rays && seam>0.64 { tone = max(229.,tone+84.); }
     if rays && seam < 0.12 { tone += 53.; }
     return orientedInk(4u,pigment,tone,u32(fract(a/6.2831853-0.25)*255.));
 }
@@ -690,6 +714,10 @@ fn waterLily(p: vec2f, h: Habit) -> u32 {
         bakeGate = 0.52+0.43*clamp(t,0.,1.);
         if t>0. && t<1. && d<22.*t*(1.-t) { return specimenInk(4u,1u,112.-95.*t+9.*d); }
     }
+    return lilyPad(pad);
+}
+
+fn lilyPad(pad: vec2f) -> u32 {
     bakeGate = 0.12+0.39*length(pad);
     if length(pad)<1. && pad.y<abs(pad.x)*3.2 {
         let vein = fract(atan2(pad.y,pad.x+0.00001)*2.55);
@@ -726,10 +754,470 @@ fn sedge(p: vec2f, height: f32, cattail: bool, h: Habit) -> u32 {
     return 0u;
 }
 
+fn petalInk(layer: u32, rank: f32, ramp: u32, shade: f32, angle: f32) -> u32 {
+    whorl = layer;
+    bakeGate = rank;
+    return orientedInk(4u,ramp,shade,u32(fract(angle/TAU)*255.));
+}
+fn pollen(rank: f32, ramp: u32, shade: f32) -> u32 {
+    bakeGate = rank;
+    return specimenInk(5u,ramp,shade);
+}
+fn protea(p: vec2f, grain: f32) -> u32 {
+    let cone = length(vec2f(p.x,(p.y+0.21)*1.08));
+    if cone<0.56 && p.y<0.14+0.26*p.x*p.x {
+        return pollen(1.-cone/0.56,select(1u,2u,grain>0.68),46.+122.*grain+62.*cone+41.*p.y);
+    }
+    for (var row=0u; row<3u; row++) {
+        let i = f32(row);
+        let u = p.x/(0.62+0.18*i);
+        if abs(u)>1. { continue; }
+        let v = (0.72-0.17*i-p.y-0.39*u*u)/(0.91+0.16*i);
+        let sector = u*(1.-0.25*v)*3.6+0.5*i;
+        let d = abs(sector-round(sector));
+        if v>=0. && v<=1. && d<0.67*(1.-v*v) {
+            return petalInk(2u-row,v,select(4u,3u,row==1u),147.-92.*v+105.*d+22.*cos(sector*13.)+18.*i,-1.57+u*0.66);
+        }
+    }
+    return 0u;
+}
+fn banksia(p: vec2f, grain: f32) -> u32 {
+    let u = abs(p.x);
+    let row = (p.y+0.38*u+0.09*sin(9.*u)+0.021*p.x)*24.;
+    let k = round(row);
+    let span = 0.38+0.23*dna01(213u,bitcast<u32>(i32(k)));
+    let hook = row-k+0.36*sin(14.*u+0.46*k);
+    if abs(k)<22. && u<span*(1.-0.33*pow(abs(k)/22.,4.)) && (abs(hook)<0.33 || u<0.32) {
+        return petalInk(u32(u<0.32),(22.-k)/44.,select(2u,6u,p.y+grain*0.29>=0.36),113.+72.*p.y+73.*p.x+123.*hook-69.*u,hook);
+    }
+    if oval(p,vec2f(0.32,1.02)) { return pollen(grain,2u,215.+33.*grain); }
+    return 0u;
+}
+fn bird(p: vec2f) -> u32 {
+    let keel = p.y+0.19*p.x-0.09;
+    let u = (p.x-0.3)/0.85;
+    if abs(keel)<0.19*(1.-u*u) { return petalInk(0u,abs(u),0u,138.+386.*keel,-0.19); }
+    if p.x> -0.18 && abs(p.y+0.27+0.23*p.x)<0.13*(1.-p.x) {
+        return petalInk(2u,p.x,5u,147.+71.*sin(p.y*25.),-0.23);
+    }
+    for (var i=0.; i<5.; i+=1.) {
+        let t = (0.09-p.y)/(1.13-0.14*i);
+        let d = p.x+0.17-t*(i*0.33-0.39)-t*t*0.12;
+        if t>=0. && t<1. && abs(d)<0.43*t*(1.-t)+0.038*(1.-t) {
+            return petalInk(1u,0.12*i+0.52*t,select(6u,2u,d<0.),89.+462.*d+18.*i,-1.96+i*0.33);
+        }
+    }
+    return 0u;
+}
+fn heliconia(p: vec2f) -> u32 {
+    for (var i=0; i<7; i++) {
+        let side = select(1.,-1.,i%2==1);
+        let v = 0.94-f32(i)*0.25-p.y;
+        let f = (p.x*side+0.14)/(1.04-0.079*f32(i));
+        if f<0. || f>1. { continue; }
+        let lift = 0.19*f+0.38*f*f;
+        let depth = lift+1.32*f*(1.-f)-v;
+        if depth>=0. && v>=lift {
+            return petalInk(u32(6-i)/3u,0.32*f32((6-i)%3)+0.36*f,select(2u,3u,depth<0.08),65.+476.*depth+34.*p.x,-0.6*side);
+        }
+    }
+    if abs(p.x)<0.056 && p.y> -0.66 && p.y<0.96 { return specimenInk(1u,0u,121.+740.*p.x); }
+    return 0u;
+}
+fn passion(p: vec2f, phase: f32) -> u32 {
+    let a = atan2(p.x,-p.y+0.00001);
+    let r = length(p);
+    let arm = (a-phase)*5./TAU;
+    let d = abs(arm-round(arm));
+    if r<0.11 || (r<0.33 && d<0.065) { return pollen(r*2.,0u,98.+128.*r); }
+    if length(vec2f(r-0.32,d*0.72))<0.075 { return pollen(0.88,2u,93.); }
+    if r<0.71+0.046*cos(11.*a) && sin(a*39.+4.*r)>0.02 {
+        let band = cos(30.*r+sin(9.*a));
+        return petalInk(1u,r,select(1u,5u,band>0.),103.+53.*band,a-1.57);
+    }
+    let seam = 2.*abs(2.*arm-round(2.*arm));
+    if r<1.-0.58*pow(seam,1.6) { return petalInk(0u,r,1u,64.+44.*p.y+62.*seam,a-1.57); }
+    return 0u;
+}
+fn hearts(p: vec2f) -> u32 {
+    let k = clamp(round(p.x/0.39),-2.,2.);
+    let x = k*0.39;
+    let drop = p.y+0.55-0.58*x*x;
+    let u = abs(p.x-x)/0.235;
+    let v = (drop-0.17)/0.32-0.57;
+    let rank = (k+2.)/4.;
+    if oval(vec2f(u,v-0.65),vec2f(0.14,0.52)) { return pollen(rank,1u,26.+193.*u); }
+    if oval(vec2f(u-0.33,v),vec2f(0.41,0.49)) || (v>=0. && v<0.78 && u<0.74-0.92*v) {
+        let seam = u-0.24*sin(v*3.);
+        if v>0.23 && seam< -0.05 { return 0u; }
+        return petalInk(u32(v>0.23),rank,4u,65.+112.*u+78.*v+select(0.,67.,abs(seam)<0.06),1.57);
+    }
+    if (abs(p.x)<0.82 && abs(p.y+0.55-0.58*p.x*p.x)<0.033) || (u<0.095 && drop>=0. && drop<0.28) ||
+       (abs(p.x)<0.03 && p.y>= -0.55 && p.y<=0.) { return specimenInk(1u,0u,138.); }
+    return 0u;
+}
+fn spathe(p: vec2f, genus: u32, grain: f32) -> u32 {
+    let f = (0.97-p.y)/1.99;
+    if f<0. || f>1. { return 0u; }
+    let d = p.x-(0.44*f*f*f-0.06);
+    var w = 0.7*sin(3.141593*f)*(0.52+f);
+    if genus==87u {
+        w *= 1.27;
+        if p.y< -0.49-0.39*smoothstep(0.,0.4,abs(d)) { w = 0.; }
+    }
+    if genus==88u { w *= 0.73; }
+    let lip = p.y-0.12+0.67*p.x+0.48*p.x*p.x;
+    let axis = p.x+0.09-0.12*p.y;
+    if lip<0. && oval(vec2f(axis,p.y+0.36),vec2f(0.105,0.51)) {
+        return pollen(0.15-p.y,2u,98.+450.*axis+106.*(grain-0.5));
+    }
+    if abs(d)>w { return 0u; }
+    let ramp = select(1u,3u,genus==87u);
+    if lip>=0. { return petalInk(0u,f,ramp,select(115.+76.*d+75.*cos(8.*d+3.*p.y),21.,lip<0.054),2.43); }
+    return petalInk(1u,f,ramp,select(209.+134.*p.y-78.*d+30.*sin(10.*d-5.*p.y),32.,w-abs(d)<0.045),1.3);
+}
+fn dome(p: vec2f, blue: bool, phase: f32) -> u32 {
+    let r = length(p);
+    if r>1.13 { return 0u; }
+    let count = select(22.,16.,blue);
+    let spacing = 0.86/sqrt(count-1.);
+    let span = select(0.257,0.283,blue);
+    let low = max(0.,r-span)/spacing;
+    let high = (r+span)/spacing;
+    for (var i=ceil(low*low); i<=min(count-1.,high*high); i+=1.) {
+        let a = i*2.399963+phase;
+        let q = p-spacing*sqrt(i)*polar(a);
+        let d = length(q);
+        if d>span { continue; }
+        let rank = 1.-i/(count-1.);
+        if d<0.05 { return pollen(rank,2u,84.+80.*p.y); }
+        let angle = atan2(q.y,q.x);
+        let arm = (angle-a)*select(4.,5.,blue)/TAU;
+        let seam = abs(arm-round(arm));
+        let edge = span*(1.-select(1.65*seam*seam,1.28*seam,blue));
+        if d<edge {
+            return petalInk(u32(rank*2.99),fract(3.*rank),select(7u,5u,blue || i%3.==0.),107.+55.*p.x+80.*p.y+28.*r*r+select(35.,-55.,edge-d<0.035),angle);
+        }
+    }
+    if r<0.83 && (!blue || abs(sin(16.*atan2(p.y,p.x+0.00001)))<0.28) { return specimenInk(1u,0u,162.); }
+    return 0u;
+}
+
+fn fibonacciDisc(p: vec2f, dark: bool) -> u32 {
+    // Invert r=c*sqrt(n) to skip distant seeds.
+    let c = 0.048;
+    let index = i32(dot(p,p)/(c*c));
+    for (var i=max(0,index-7); i<=min(51,index+7); i++) {
+        let n = f32(i);
+        let d = length(p-c*sqrt(n)*polar(n*2.399963));
+        if d<0.036 {
+            return specimenInk(5u,select(2u,3u,dark),select(66.,144.,dark)+d*2370.+p.y*93.);
+        }
+    }
+    return specimenInk(6u,select(2u,4u,dark),211.+p.y*102.);
+}
+fn rosette(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
+    let r = length(p);
+    if r>1.1 { return 0u; }
+    if genus==93u && r<0.5 {
+        bakeGate = 1.-2.*r;
+        return fibonacciDisc(p*0.69,true);
+    }
+    let a = atan2(p.y,p.x+0.00001);
+    let rays = genus==93u;
+    let style = genus-91u;
+    let petals = array<f32,7>(15.,12.,23.,17.,8.,6.,5.)[style];
+    let depth = array<f32,7>(0.23,0.16,0.06,0.13,0.12,0.14,0.29)[style];
+    let turns = array<f32,7>(0.41,0.08,0.12,0.57,1.12,0.75,0.29)[style];
+    let layers = array<u32,7>(4u,3u,2u,4u,4u,3u,3u)[style];
+    let ramp = array<u32,7>(4u,6u,2u,2u,4u,3u,1u)[style];
+    if r<select(0.126,0.22,genus==92u || genus==97u) {
+        return pollen(1.-r*4.,2u,119.+65.*sin(63.*r)*cos(11.*a));
+    }
+    for (var i=0u; i<layers; i++) {
+        let ring = f32(i)/f32(layers-1u);
+        let size = mix(select(0.4,0.84,rays),1.,ring);
+        if r>size+0.09 { continue; }
+        let n = round(petals*mix(select(0.6,1.,rays),1.,ring));
+        let sector = (a+h.phase+f32(i)*1.43-turns*r)*n/TAU+0.5*f32(i);
+        let k = round(sector);
+        let variation = dna01(h.dna,701u+32u*i+u32((k+n*4.)%n))-0.5;
+        let u = 2.*(sector-k);
+        let seam = abs(u);
+        var edge = size-depth*u*u+0.045*u+0.078*variation-0.026*cos(7.*u);
+        if rays {
+            edge = size+0.058*variation-0.043*cos(u*8.);
+            if seam>0.92-0.43*abs(r-0.7) { continue; }
+        } else if genus==94u || genus==95u {
+            edge += select(0.062,0.033,genus==95u)*sin(16.*u+11.*variation);
+        } else { edge += petalRim(h.dna,seam,r,variation); }
+        if r>edge { continue; }
+        let tone = petalSurface(g,p,r,seam,edge,h.dna,!rays);
+        let tier = min(2u,layers-1u-i);
+        let rank = 0.48*(variation+0.5)+0.52*r/size;
+        return petalInk(tier,rank,ramp,tone,a);
+    }
+    return 0u;
+}
+fn slipper(p: vec2f, grain: f32) -> u32 {
+    let u = abs(p.x);
+    if oval(p-vec2f(0.,0.12),vec2f(0.34,0.146)) {
+        if oval(p-vec2f(0.,0.12),vec2f(0.29,0.09)) { return pollen(u,4u,229.); }
+        return petalInk(2u,u,2u,28.,0.);
+    }
+    if oval(p-vec2f(0.,0.42),vec2f(0.45,0.51)) {
+        let gleam = oval(p+vec2f(0.21,-0.38),vec2f(0.082,0.12));
+        return petalInk(1u,p.y,2u,select(68.+89.*p.x+139.*p.y+87.*p.x*p.x,24.,gleam),1.57);
+    }
+    if oval(p+vec2f(0.,0.52),vec2f(0.47,0.55)) {
+        let stripe = sin(33.*p.x/(1.1-0.45*p.y));
+        return petalInk(0u,-p.y,select(1u,4u,stripe>0.68),117.+74.*p.y+41.*stripe,1.57);
+    }
+    let fold = sin(12.*u+0.5*p.x);
+    let d = p.y+0.23-0.95*u*u*u*u+0.07*fold;
+    if u>=0.18 && u<=1.06 && abs(d)<(0.135+0.054*fold)*(1.21-u*u*0.48) {
+        return petalInk(0u,u,select(4u,7u,grain<0.16),139.+76.*fold+261.*d,fold);
+    }
+    return 0u;
+}
+fn pitcher(p: vec2f, hanging: bool, grain: f32) -> u32 {
+    let t = (p.y+0.44)/1.4;
+    let x = p.x-select(0.22*t,-0.23*sin(3.14*t),hanging);
+    let mouth = vec2f(p.x,p.y+0.44+0.15*p.x);
+    let lip = length(mouth/vec2f(0.51,0.215));
+    if lip<1. {
+        if lip<0.73 { return petalInk(2u,lip,4u,235.,0.); }
+        return petalInk(1u,abs(p.x),3u,92.+65.*sin(67.*p.x),-0.15);
+    }
+    if oval(p+vec2f(0.22,0.84+0.29*p.x),vec2f(0.47,0.19)) ||
+       twig(p,vec2f(-0.42,-0.48),vec2f(-0.37,-0.8),0.065) {
+        return petalInk(1u,0.5+p.x,select(0u,3u,grain<0.28),101.+110.*grain,-0.29);
+    }
+    let w = select(0.44-0.31*t,(0.46-0.13*sin(5.8*t))*sqrt(max(0.,1.-t*t*t*t)),hanging);
+    if t>=0. && t<1. && abs(x)<w {
+        let rib = x/w;
+        let vein = abs(sin(13.*rib+2.*t+sin(10.*t)))<0.19;
+        return petalInk(0u,t,select(0u,4u,vein || grain<0.19),90.+98.*rib*rib+53.*t,1.57);
+    }
+    return 0u;
+}
+fn flytrap(p: vec2f, h: Habit) -> u32 {
+    for (var i=0u; i<7u; i++) {
+        let angle = -1.57+0.46*(f32(i)-3.);
+        let dir = polar(angle);
+        let len = 47.+14.*dna01(h.dna,i);
+        let t = dot(p,dir)/len;
+        let x = dot(p,vec2f(-dir.y,dir.x));
+        let y = (t-1.)*len;
+        if abs(x)>14. { continue; }
+        let edge = 1.-x*x/169.;
+        let lobe = abs(y)-8.*edge;
+        let teeth = fract((x+sign(y)*0.85)/3.4);
+        if edge>0. && (lobe<0. || (lobe<4. && abs(teeth-0.5)<0.23-0.05*lobe)) {
+            bakeGate = 0.52+0.28*abs(x)/13.+0.15*abs(y)/12.;
+            return orientedInk(4u,select(0u,3u,lobe< -1.7 && abs(y)>0.83),112.+6.*y,u32(fract(angle/TAU)*255.));
+        }
+        if t>=0. && t<1. && abs(x)<max(h.pen,5.*sin(3.14*t)) {
+            bakeGate = 0.12+0.4*t;
+            return specimenInk(2u,0u,select(148.+12.*x,56.,abs(x)<1.));
+        }
+    }
+    return 0u;
+}
+fn fuchsia(p: vec2f) -> u32 {
+    let u = abs(p.x);
+    if p.y<0. || p.y>2. { return 0u; }
+    if oval(p-vec2f(0.,0.13),vec2f(0.115,0.15)) { return specimenInk(1u,0u,104.+352.*p.x); }
+    let sweep = u/0.88;
+    let back = p.y-0.24-1.14*sweep+1.24*sweep*sweep;
+    let front = p.y-0.29-2.1*sweep+2.32*sweep*sweep;
+    if abs(back)<0.18*(1.-sweep) { return petalInk(0u,sweep,3u,109.+381.*back+44.*p.x,-sweep); }
+    if abs(front)<0.21*(1.-sweep/0.72) { return petalInk(0u,sweep,4u,76.+389.*front+39.*p.x,-sweep); }
+    if p.y<0.24 { return 0u; }
+    let width = 0.14+0.39*p.y;
+    let pleat = cos(p.x*8./width);
+    if u<width && p.y<1.29+0.084*pleat {
+        return petalInk(1u,p.y-0.24,select(5u,7u,pleat>0.65),127.+67.*p.x+46.*pleat+58.*(1.-p.y),1.57);
+    }
+    let k = round(p.x/(0.082*p.y));
+    let d = p.x-k*0.082*p.y;
+    let tip = 1.92-0.093*abs(k)+0.045*k;
+    if abs(k)<=2. && p.y>=1. {
+        if oval(vec2f(d,p.y-tip),vec2f(0.044,0.071)) { return pollen(0.95,2u,79.+560.*d); }
+        if p.y<tip && abs(d)<0.024 { return pollen(p.y-1.,4u,66.); }
+    }
+    return 0u;
+}
+
+fn hibiscus(p: vec2f, phase: f32) -> u32 {
+    let h = -p.y;
+    let d = p.x-h*(0.29+0.29*h);
+    if h>0.49 && h<0.9 && abs(d)<0.2 {
+        let row = round((h-0.57)*13.);
+        let u = d-0.038*sin(row*4.);
+        if oval(vec2f(abs(u)-0.081,h-0.57-row/13.),vec2f(0.058,0.044)) {
+            return pollen(h,2u,52.+70.*u+18.*row);
+        }
+    }
+    if h>=0. && h<0.84 && abs(d)<0.048 { return pollen(h,3u,85.+1040.*d); }
+    let r = length(p);
+    let a = atan2(p.y,p.x+0.00001)-phase;
+    let sector = (a-0.62*r)*5./TAU;
+    let u = 2.*(sector-round(sector));
+    let edge = 1.-0.21*u*u+0.051*sin(19.*u+4.*a);
+    if r>edge { return 0u; }
+    if r<0.33+0.043*sin(5.*a) { return petalInk(2u,r,3u,244.-166.*r,a+phase); }
+    let pleat = cos(21.*u+1.7*r);
+    return petalInk(0u,r,4u,96.+41.*p.y+54.*u+33.*pleat-select(0.,58.,edge-r<0.04),a+phase);
+}
+fn lotus(p: vec2f) -> u32 {
+    let disc = p+vec2f(0.,0.28);
+    if oval(disc,vec2f(0.34,0.14)) {
+        let pit = length(fract(disc*vec2f(8.,10.))-0.5)<0.24;
+        return pollen(length(disc)*2.9,2u,select(73.,211.,pit));
+    }
+    for (var i=0u; i<3u; i++) {
+        let ring = f32(i);
+        let q = p-vec2f(0.,0.46-0.12*ring);
+        let a = atan2(q.x,-q.y+0.00001);
+        let k = round(a/0.52+0.5*ring);
+        let angle = (k-0.5*ring)*0.52;
+        if abs(angle)>1.68-0.32*ring { continue; }
+        let dir = vec2f(sin(angle),-cos(angle));
+        let t = dot(q,dir)/(0.61+0.28*ring+0.38*abs(angle));
+        let d = abs(dot(q,vec2f(-dir.y,dir.x)));
+        let width = (0.93-0.11*ring)*t*(1.-t);
+        if d<width {
+            return petalInk(i,t,select(1u,4u,width-d<0.05 || i==0u),118.-93.*t+197.*d,angle-1.57);
+        }
+    }
+    return 0u;
+}
+fn morningGlory(p: vec2f, phase: f32) -> u32 {
+    let r = length(p);
+    let a = atan2(p.y,p.x+0.00001)-phase;
+    let sector = (a-0.58*r*r)*5./TAU;
+    let seam = 2.*abs(sector-round(sector));
+    let edge = 1.-0.18*seam*seam;
+    if r>edge { return 0u; }
+    if r<0.13 { return pollen(1.-7.*r,2u,120.+680.*r); }
+    let star = r<0.22+0.73*(1.-sqrt(seam)) || seam<0.055;
+    return petalInk(u32(star),r,select(5u,1u,star),130.+58.*sin(9.*seam+2.*r)+38.*p.y,a+phase);
+}
+fn spike(genus: u32, q: vec2f, h: Habit) -> u32 {
+    let cascade = genus==106u;
+    let torch = genus==109u;
+    let step = select(7.,3.8,torch);
+    let height = select(63.,52.,torch);
+    let y = q.y/height;
+    if y< -0.19 || y>1.24 || abs(q.x)>36. { return 0u; }
+    let axis = select(0.,18.*sin(2.8*y),cascade);
+    let x = q.x-axis;
+    let side = select(-1.,1.,x>0.);
+    let row = q.y/step+0.25*side;
+    for (var j= -1; j<=1; j++) {
+        let k = round(row)+f32(j);
+        let t = k*step/height;
+        if t<0. || t>1. { continue; }
+        let rank = select(1.-t,t,cascade);
+        let scale = 1.-0.54*rank;
+        let dx = abs(x);
+        let dy = (row-k)*step;
+        let tier = min(2u,u32(rank*3.));
+        bakeGate = rank*3.-f32(tier);
+        whorl = tier;
+        if torch {
+            let f = dx/(7.+8.*scale);
+            let lip = dy-6.*f*f;
+            if f<1. && abs(lip)<1.6+0.75*f {
+                let ramp = select(select(2u,6u,t<0.65),3u,t<0.32);
+                return specimenInk(4u,ramp,95.+39.*lip+select(0.,78.,f>0.84));
+            }
+            continue;
+        }
+        let p = vec2f(dx-8.*scale,dy)/(10.*scale);
+        if cascade {
+            let pea = lateralFlower(vec2f(p.x,p.y-0.28*p.x),3u,5u);
+            if pea!=0u { return pea; }
+        } else if genus==110u {
+            if oval(p+vec2f(0.08,0.25),vec2f(0.84,0.48)) { return specimenInk(4u,4u,75.+99.*p.x); }
+            if oval(p-vec2f(0.32,0.23),vec2f(0.78,0.34)) { return specimenInk(4u,select(2u,4u,p.x<0.22),175.-84.*p.y); }
+        } else if genus==107u {
+            if oval(p-vec2f(0.02,0.12),vec2f(0.57,0.29)) { return specimenInk(4u,1u,69.+120.*p.y); }
+            let wing = lateralFlower(p,3u,7u);
+            if wing!=0u { return wing; }
+        } else {
+            let a = atan2(p.y,p.x+0.00001);
+            let r = length(p);
+            if r<0.19 { return pollen(rank,1u,46.); }
+            if r<0.64+0.22*cos(5.*a+h.phase) || (p.x<1.28 && abs(p.y+0.37*p.x)<0.16-0.12*p.x) {
+                return specimenInk(4u,5u,137.+77.*cos(5.*a)-55.*r);
+            }
+        }
+    }
+    if y>=0. && y<=1. && abs(x)<max(1.35,h.pen) { return specimenInk(1u,0u,133.); }
+    return 0u;
+}
+fn monstera(p: vec2f, h: Habit) -> u32 {
+    for (var i=0; i<3; i++) {
+        let side = select(-1.,1.,i==1);
+        let stem = select(vec2f(side*31.,-46.),vec2f(0.,-76.),i==0);
+        let axis = normalize(stem);
+        let q = p-stem;
+        let size = select(27.,37.,i==0)*h.crown;
+        let x = dot(q,vec2f(-axis.y,axis.x))/size;
+        let y = dot(q,axis)/size;
+        let u = abs(x);
+        let t = (y+0.79)/1.88;
+        let width = 0.93*sqrt(max(0.,4.*t*(1.-t)))*(1.33-0.92*t);
+        if u<=width && y> -0.34-0.43*smoothstep(0.,0.45,u) {
+            let rib = (y-0.52*u+0.16*u*u)*3.9;
+            let d = abs(rib-round(rib));
+            if u>0.33+0.12*sin(round(rib)*7.) && d<0.14*u+0.04 { continue; }
+            if oval(vec2f(u-0.245,d),vec2f(0.089,0.123)) { continue; }
+            bakeGate = 0.34+0.47*t+0.14*u;
+            let vein = u<0.035 || d>0.452;
+            return orientedInk(2u,0u,select(128.+43.*x+55.*u,61.,vein),u32(fract(atan2(axis.y,axis.x)/TAU)*255.));
+        }
+        if twig(p,vec2f(0.),stem,max(1.35,h.pen)) {
+            bakeGate = 0.12+0.34*clamp(length(p)/length(stem),0.,1.);
+            return specimenInk(1u,0u,154.);
+        }
+    }
+    return 0u;
+}
+fn exotic(g: vec4u, genus: u32, q: vec2f, h: Habit) -> u32 {
+    if genus>=106u { return spike(genus,q,h); }
+    let p = q/(30.*h.crown);
+    if genus==102u { return fuchsia(p); }
+    if abs(p.x)>1.16 || abs(p.y)>1.17 { return 0u; }
+    let grain = scatter(q,h.dna);
+    switch genus {
+        case 80u: { return protea(p,grain); }
+        case 81u: { return banksia(p,grain); }
+        case 82u: { return bird(p); }
+        case 83u: { return heliconia(p); }
+        case 84u: { return passion(p,h.phase); }
+        case 85u: { return hearts(p); }
+        case 86u,87u,88u: { return spathe(p,genus,grain); }
+        case 89u,90u: { return dome(p,genus==90u,h.phase); }
+        case 91u,92u,93u,94u,95u,96u,97u: { return rosette(g,genus,p,h); }
+        case 98u: { return slipper(p,grain); }
+        case 99u,100u: { return pitcher(p,genus==99u,grain); }
+        case 103u: { return hibiscus(p,h.phase); }
+        case 104u: { return lotus(p); }
+        case 105u: { return morningGlory(p,h.phase); }
+        default: { return 0u; }
+    }
+}
+
 fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
-    let kind = token(g,5u);
     let sym = token(g,6u);
     let form = token(g,7u);
+    let genus = token(g,4u) - 16u;
+    let special = genus>=80u && genus<=111u;
+    // Exotic heads contain their own branching and florets.
+    let kind = select(token(g,5u),0u,special && size>16u);
     let leaf = token(g,10u);
     let pigment = token(g,11u);
     let dna = h.dna;
@@ -770,6 +1258,9 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
         }
         return 0u;
     }
+    let rooted = vec2f((p.x-64.)*flip,-rise);
+    if genus==101u { return flytrap(rooted,h); }
+    if genus==111u { return monstera(rooted,h); }
     if abs(x)>62. { return 0u; }
     switch kind {
         case 12u: { return tree(base,fullHeight,sym==10u,leaf,h); }
@@ -812,7 +1303,7 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
     let ribbed = kind==2u || kind==3u;
     let width = select(1.15+0.64*rise/fullHeight,2.35,ribbed);
     let stem = rise>= -2. && q.y>=0. && abs(x)<=max(width,pen);
-    if q.y<82. && q.y> -36. {
+    if q.y<82. && q.y> -40. {
         bakeFlags = HEAD | select(0u,STEM_UNDER,stem);
         var ink = 0u;
         switch kind {
@@ -820,14 +1311,15 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
                 let local = q/(28.*h.crown);
                 bakeGate = length(local);
                 if oval(q,vec2f(6.3,10.)) { bakeFlags |= BUD_UNDER; }
-                ink = flower(g,local,pigment,h.dna);
+                if special { ink = exotic(g,genus,q,h); }
+                else { ink = flower(g,local,pigment,h.dna); }
             }
             case 2u, 3u: { ink = umbel(q,kind==3u,token(g,4u)==34u,pigment,h); }
             case 6u: { ink = panicle(q,h); }
             default: { ink = spray(g,q,kind,pigment,h); }
         }
         if ink!=0u { return ink; }
-        if kind<=1u && (bakeFlags & BUD_UNDER)!=0u { return specimenInk(3u,0u,110.); }
+        if !special && kind<=1u && (bakeFlags & BUD_UNDER)!=0u { return specimenInk(3u,0u,110.); }
         bakeFlags = 0u;
     }
     if rise < -2. { return 0u; }
@@ -837,6 +1329,7 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
         let axis = atan2(-1.,(dna01(dna,1u)-0.5)*0.44);
         return orientedInk(1u,0u,tone,u32(fract(axis/6.2831853)*255.));
     }
+    if genus==104u { return lilyPad((rooted+vec2f(0.,17.))/vec2f(54.*h.crown,16.)); }
     return foliage(g,base,fullHeight,h);
 }
 

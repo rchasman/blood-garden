@@ -83,7 +83,7 @@ async function boot() {
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
     buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
-    noise, inks, resolved, fire];
+    noise, inks, resolved, fire, undefined, buffer('springState', (COUNT + 1) * 8)];
   const write = (target, ptr, size, offset = 0) =>
     device.queue.writeBuffer(target, offset, wasm.memory.buffer, ptr, size);
   write(inks, paletteRgba, 512);
@@ -104,12 +104,12 @@ async function boot() {
   }
   device.pushErrorScope('validation');
   await Promise.all([
-    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14]),
-    compute(modules.cull_recruit, 'prepareDispatch', [0,5,7]),
+    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,16]),
+    compute(modules.cull_recruit, 'prepareDispatch', [0,5,7,16]),
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
-    compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14]),
+    compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10,16]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,16]),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },

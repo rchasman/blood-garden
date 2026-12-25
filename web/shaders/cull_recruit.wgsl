@@ -3,6 +3,31 @@ fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
     return next != 0u && (old == 0u || (delta > 0u && delta <= 127u));
 }
+fn windAt(g: vec4u, worldX: f32) -> f32 {
+    let K = 6.2831853/1100.;
+    let phase = 1.15*frame.time-K*worldX;
+    let gust = 0.72+0.28*sin(0.37*frame.time-0.35*K*worldX+1.3);
+    let kind = token(g,5u);
+    let response = select(1.,1.6,kind==2u || kind==3u || kind==6u || token(g,7u)==12u);
+    let tremor = max(0.,response-1.2)*0.14*sin(phase*6.1);
+    return frame.windPx*response*(0.25+sin(phase)*gust+tremor);
+}
+fn brush(slot: u32, center: vec2i) {
+    let dtc = clamp(frame.dt,0.,0.05);
+    let cursorPx = frame.pointer*vec2f(screen);
+    let delta = vec2f(center)-cursorPx;
+    var impulse = 0.;
+    if dot(delta,delta)<56.*56. && dtc>0. {
+        let prev = springState[CURSOR];
+        let sweep = select(0.,clamp(cursorPx.x-prev.x,-24.,24.),any(prev!=vec2f(0.)));
+        let d = length(delta);
+        impulse = (1.-smoothstep(0.,56.,d))*sweep + (1.-smoothstep(0.,42.,d))*sign(delta.x)*100.*dtc;
+    }
+    let sp = springState[slot];
+    let vel = (sp.y-34.*sp.x*dtc)*exp(-3.8*dtc)+impulse;
+    let disp = clamp(sp.x+vel*dtc,-12.,12.);
+    springState[slot] = vec2f(disp,vel);
+}
 @compute @workgroup_size(128)
 fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let slot = id.x;
@@ -61,11 +86,12 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     plantState[slot] = state;
     let g = activeGenomes[slot];
     if (g.w >> 24u == 0u) { return; }
+    if old==0u || (snap && changed) { springState[slot] = vec2f(0.); }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     let center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
     let s = u32(drawBox());
     let origin = center - vec2i(i32(s / 2u));
-    let pad = vec2i(i32(ceil(abs(frame.windPx))), 0);
+    let pad = vec2i(select(16,0,frame.rung==0u),0);
     if (any(origin >= screen + pad) || any(origin + vec2i(i32(s)) <= -pad)) { return; }
     let want = bakeRung();
     let wantTile = tileIndex(want,cell);
@@ -106,7 +132,10 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let tile = tileIndex(usedRung,cell) | (select(usedRung,0u,frame.rung==0u) << 24u);
     var apex = vec2f(0.);
     var tip = vec2f(0.);
+    var ambient = 0.;
     if frame.rung!=0u {
+        brush(slot,center);
+        ambient = windAt(g,f32(cell.x));
         let sourceSide = 2u << usedRung;
         apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
         let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
@@ -115,14 +144,16 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let sigma = smoothstep(0.42,0.74,g01);
     let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
     let wither = select(0.,smoothstep(0.,0.9,state.age),(state.flags & 2u)!=0u && !focused(slot));
+    let wind = select(0u,u32(32768.+round(clamp(ambient,-16.,16.)*2047.)),ready);
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
-                     pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,f32(ready))));
+                     pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));
     views[slot] = View(origin,tile,g01,pose);
     jobs.visible[atomicAdd(&jobs.visibleCount,1u)] = slot;
 }
 
 @compute @workgroup_size(1)
 fn prepareDispatch() {
+    springState[CURSOR] = frame.pointer*vec2f(screen);
     let bakeSide = 2u << bakeRung();
     let box = u32(drawBox());
     dispatches[0] = 256u;

@@ -34,6 +34,8 @@ struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
 
 @group(0) @binding(14) var<storage, read> fireState: array<u32>;
 
+@group(0) @binding(16) var<storage, read_write> springState: array<vec2f>;
+const CURSOR = 524288u;
 const screen = vec2i(1280, 720);
 fn hash(n: u32) -> u32 {
     var x = (n ^ (n >> 16u)) * 0x7feb352du;
@@ -71,10 +73,14 @@ fn pixelJob(id: vec3u, s: u32) -> vec3u {
     let linear = id.y * 2048u + id.x;
     return vec3u(linear % s, (linear / s) % s, linear / (s*s));
 }
-fn sway(slot: u32, row: i32, s: u32) -> i32 {
-    if (focused(slot) || frame.rung == 0u) { return 0; }
-    let heightFrac = 1. - f32(row + 1) / f32(s);
-    return i32(round(sin(frame.time + f32(slot & 1023u) * 0.43) * heightFrac * frame.windPx));
+fn sway(slot: u32, v: View, row: i32) -> i32 {
+    if focused(slot) || frame.rung == 0u { return 0; }
+    // The upper half of pose.w is zero on an atlas miss, otherwise biased wind.
+    let wind = v.pose.w >> 16u;
+    let ambient = select((f32(wind)-32768.)/2047.,0.,wind==0u);
+    let bend = clamp((ambient+springState[slot].x)*(0.15+0.85*v.growth),-16.,16.);
+    let h = clamp(1.-f32(row+1)/f32(plateSide(v)),0.,1.25);
+    return i32(floor(bend*h*sqrt(h)+0.5));
 }
 const STEM_UNDER = 1u << 11u;
 const HEAD = 1u << 15u;
@@ -112,6 +118,12 @@ fn stemHeight(g: vec4u, slot: u32) -> f32 {
     let stature = log(cm[token(g,14u)]/3.) / log(220./3.);
     let scale = 0.80 + 0.42 * dna01(plantDNA(g,slot), 2u);
     let broad = token(g,5u)<=1u || token(g,5u)==9u;
+    let genus = token(g,4u)-16u;
+    if genus==101u { return 36.; }
+    if genus>=80u && genus<=111u {
+        if genus>=106u && genus<=110u { return 94.+9.*stature; }
+        return min(87.,(62.+32.*stature)*scale);
+    }
     return select(min(select(104.,91.,broad),(66.+stature*39.)*scale),88.+14.*(scale-0.8)+10.*stature,tallStem(g));
 }
 fn stemPoint(g: vec4u, slot: u32, rise: f32, s: u32) -> vec2f {
@@ -122,6 +134,10 @@ fn stemPoint(g: vec4u, slot: u32, rise: f32, s: u32) -> vec2f {
     var bend = 0.;
     if s>16u { bend = (1.5+3.*dna01(dna,3u))*(sin(phaseAt(slot)+6.28*t)-sin(phaseAt(slot))); }
     let flip = select(-1.,1.,(dna & 1u)!=0u);
+    let genus = token(g,4u)-16u;
+    let heavy = genus==27u || genus==75u || genus==85u || genus==91u || genus==93u || genus==95u || genus==104u;
+    let f5 = t*t*t*t*t;
+    bend += f5*(height/90.)*select(1.25,6.5,heavy);
     return vec2f(64.+flip*(lean*t*height+bend)*select(1.,0.48,token(g,5u)>=12u || tallStem(g)),125.-rise);
 }
 
@@ -156,7 +172,14 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
     if wr.y==0. { return seedlingInk(P,vec2f(64.,125.),min(v.growth,0.14),0.,s); }
     if sb.x>0. {
         let apex = unpack2x16unorm(v.pose.x)*256.;
-        let head = loadPlate(v,apex+(P-tip)/sb.x);
+        let o = sb.y;
+        let outer = smoothstep(0.10,0.72,o);
+        let middle = smoothstep(0.25,0.86,o);
+        let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
+        let flare = 0.34+0.66*(0.68*outer+0.32*middle);
+        let delta = P-tip;
+        let dx = delta.x/max(0.05,sb.x*flare)-0.14*twist*delta.y/max(1.,sb.x*24.);
+        let head = loadPlate(v,apex+vec2f(dx,delta.y/max(0.05,sb.x)));
         if (head & HEAD)!=0u {
             if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) { return head; }
             if (head & BUD_UNDER)!=0u { return green(3u,107u); }

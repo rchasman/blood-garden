@@ -113,7 +113,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     let usedRung = v.tile >> 24u;
     let s = plateSide(v);
     var d = p - v.origin;
-    d.x -= sway(slot,sourceRow(v,d.y),s);
+    d.x -= sway(slot,v,sourceRow(v,d.y));
     let seed = hash(slot + 1u);
     let grain = stipple(d - drawBox()/2, seed);
     let neighbour = frame.plateSlot >= 0 && !focused(slot);

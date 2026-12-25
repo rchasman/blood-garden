@@ -89,14 +89,21 @@ test('WebGPU compiles the garden shaders', async () => {
     import { create } from 'webgpu@0.6.2';
     const gpu = create(['backend=null']);
     const device = await (await gpu.requestAdapter()).requestDevice();
-    const { common, ...modules } = await Bun.stdin.json();
-    for (const [label, source] of Object.entries(modules)) {
-      const code = label === 'blit' ? source : common + '\\n' + source;
-      const info = await device.createShaderModule({ label, code }).getCompilationInfo();
+    const sources = await Bun.stdin.json();
+    device.pushErrorScope('validation');
+    for (const [label, source] of Object.entries(sources)) {
+      const code = label === 'blit' || label === 'common' ? source : sources.common + '\\n' + source;
+      const module = device.createShaderModule({ label, code });
+      const info = await module.getCompilationInfo();
       for (const m of info.messages) {
         if (m.type === 'error') throw new Error(label + ':' + m.lineNum + ' ' + m.message);
       }
+      for (const [, entryPoint] of source.matchAll(/@compute\\s+@workgroup_size\\([^)]+\\)\\s+fn\\s+(\\w+)/g)) {
+        device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } });
+      }
     }
+    const error = await device.popErrorScope();
+    if (error) throw new Error(error.message);
     device.destroy();
   `], { stdin: new Blob([JSON.stringify(sources)]), stderr: 'inherit' });
   expect(await compiler.exited).toBe(0);
