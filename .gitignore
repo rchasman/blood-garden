@@ -1,0 +1,8 @@
+.blood/
+*.o
+*.ll
+naturgemalde
+.DS_Store
+node_modules/
+tmp/
+*.png
