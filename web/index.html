@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe2">
+  <title>Living Naturgemälde · A botanical transect</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <svg viewBox="0 0 44 56" width="42" height="54" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <defs>
+          <path id="ray" d="M17 12C14 8 13 2 16 2C19 2 20 8 19 12M17 5L18 11"/>
+          <g id="rays"><use href="#ray"/><use href="#ray" transform="rotate(30 18 16)"/><use href="#ray" transform="rotate(60 18 16)"/></g>
+        </defs>
+        <path d="M19 20Q26 37 17 54M20 49Q23 38 41 29Q36 31 35 36L32 36L31 40L26 41ZM21 43L15 39L12 39L11 35L7 34L3 28Q17 32 21 43M8 32L18 40M25 42L35 34"/>
+        <use href="#rays"/><use href="#rays" transform="rotate(90 18 16)"/><use href="#rays" transform="rotate(180 18 16)"/><use href="#rays" transform="rotate(270 18 16)"/>
+        <circle cx="18" cy="16" r="4.4"/><circle cx="18" cy="16" r="2.6" stroke-dasharray=".6 1.4"/><circle cx="18" cy="16" r=".7"/>
+      </svg>
+      Living Naturgemälde
+    </h1>
+    <nav aria-label="Camera views" id="views">
+      <button aria-pressed="true" aria-keyshortcuts="1">Full Transect <small>(524k)</small></button>
+      <button aria-pressed="false" aria-keyshortcuts="2">Salt Marsh</button>
+      <button aria-pressed="false" aria-keyshortcuts="3">Meadow</button>
+      <button aria-pressed="false" aria-keyshortcuts="4">Woodland</button>
+      <button aria-pressed="false" aria-keyshortcuts="5">Alpine Scree</button>
+      <button aria-pressed="false" aria-keyshortcuts="6">5 Test Plates</button>
+    </nav>
+    <button id="ecology-toggle" aria-expanded="false" aria-controls="ecology">
+      <svg width="19" height="18" viewBox="0 0 19 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2">
+        <path d="M0 5H4M9 5H19M0 13H10M15 13H19"/><circle cx="6.5" cy="5" r="2.5"/><circle cx="12.5" cy="13" r="2.5"/>
+      </svg>
+      Ecology
+    </button>
+  </header>
+
+  <main>
+    <div id="stage">
+      <figure id="sheet">
+        <canvas id="garden-canvas" width="1280" height="720" tabindex="0" aria-label="Botanical transect. Scroll to zoom, drag to pan, click a plant to inspect it, or press Enter to inspect the centre."></canvas>
+        <figcaption id="elevation">
+          <span><b>0 m</b> Salt Marsh</span><span><b>600 m</b> Calcareous Meadow</span>
+          <span><b>1200 m</b> Montane Woodland</span><span><b>1800 m</b> Subalpine</span>
+          <span><b>2400 m</b> Alpine Scree</span>
+        </figcaption>
+        <div id="gallery" hidden aria-label="Reference specimens"></div>
+      </figure>
+      <p id="message" role="status">Preparing the transect…</p>
+    </div>
+
+    <aside class="panel" id="ecology" aria-label="Live ecology" hidden>
+      <div class="line"><h2>Live ecology</h2><button class="close" aria-label="Close ecology">×</button></div>
+      <div class="line"><label for="climate">Climate shift</label><output id="temperature" for="climate">0 °C</output></div>
+      <input type="range" id="climate" min="-1" max="4" step="0.1" value="0">
+      <div class="line range-notes"><span>−1 °C</span><button id="warm">+2 °C Warming</button><span>+4 °C</span></div>
+      <div class="line"><label for="canopy">Canopy succession</label><output id="shade" for="canopy">0</output></div>
+      <input type="range" id="canopy" min="0" max="4" step="1" value="0">
+      <div class="line range-notes"><span>Open</span><span>Closed woodland</span></div>
+      <fieldset>
+        <legend>Selection pressure</legend>
+        <div class="choices">
+          <label><input type="radio" name="mode" value="balanced" checked>Balanced</label>
+          <label><input type="radio" name="mode" value="pollinator_loss">Pollinator Loss</label>
+          <label><input type="radio" name="mode" value="alpine_radiation">Alpine Radiation</label>
+          <label><input type="radio" name="mode" value="wetland_surge">Wetland Surge</label>
+          <label><input type="radio" name="mode" value="meadow_fire">Meadow Fire</label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Recruitment pace</legend>
+        <div class="choices">
+          <label><input type="radio" name="pace" value="natural" checked>Natural Mortality</label>
+          <label><input type="radio" name="pace" value="snap">Instant Snap</label>
+        </div>
+      </fieldset>
+      <button id="retrain" aria-keyshortcuts="R">Retrain Blood <kbd>R</kbd></button>
+    </aside>
+
+    <aside id="plate" class="panel" hidden aria-labelledby="binomial">
+      <div class="line"><span class="family"></span><button class="close" aria-label="Close specimen plate" aria-keyshortcuts="Escape">×</button></div>
+      <h2 id="binomial"></h2>
+      <p class="identification"></p>
+      <p class="formula"></p>
+      <h3>Ellenberg coordinates</h3>
+      <div class="coordinates"></div>
+      <table aria-label="Specimen morphology"><tbody></tbody></table>
+      <div class="scale" aria-label="Stature scale"><span>0</span><i></i><span></span></div>
+      <div class="line record"><code title="Blood genome"></code><span class="accession"></span></div>
+    </aside>
+  </main>
+
+  <section id="instruments" aria-label="Field controls">
+    <button id="play" aria-label="Play season" aria-keyshortcuts="Space" title="Play season (Space)">
+      <svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true" fill="currentColor"><path d="M2 1L13 8L2 15Z"/></svg>
+    </button>
+    <label for="season">Phenology <output id="date" for="season">Early Jun</output></label>
+    <div class="calendar">
+      <input type="range" id="season" min="0" max="15" step="0.001" value="8" aria-label="Season from Early Feb to Late Sep">
+      <div aria-hidden="true"><span>Feb</span><span>Mar</span><span>Apr</span><span>May</span><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span></div>
+    </div>
+    <button id="wind" aria-pressed="true">
+      <svg width="23" height="19" viewBox="0 0 23 19" aria-hidden="true" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round">
+        <path d="M2 6H11C15 6 14 0 10 2M1 10H19C23 10 22 4 18 6M5 14H14C17 14 17 19 13 18"/>
+      </svg>Wind
+    </button>
+    <div id="zoom" aria-label="Magnification">
+      <button aria-label="Zoom out">−</button><output id="magnification">1×</output><button aria-label="Zoom in">+</button>
+    </div>
+    <button id="expand" aria-label="Hide field controls" title="Hide field controls" aria-pressed="false">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+        <path d="M1 7V1H7M11 1H17V7M17 11V17H11M7 17H1V11"/>
+      </svg>
+    </button>
+  </section>
+  <footer aria-label="Blood and renderer telemetry">
+    <span id="count">524,288 plants</span><span id="epoch">Epoch #…</span><span id="blood">Blood: 5,408 params (21.6 KB)</span>
+    <span id="train">Train: …</span><span id="decode">Decode: …</span><span id="legal">Unmasked Legal: …</span><span id="gpu">GPU: …</span>
+  </footer>
+</body>
+</html>

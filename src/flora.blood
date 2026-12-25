@@ -1,0 +1,595 @@
+namespace naturgemalde
+
+pub const WORLD_W: u64 = 1024
+pub const WORLD_H: u64 = 512
+pub const PLANT_COUNT: u64 = 524288
+
+// The formula describes a representative floret, not an entire head or spike.
+@derive(std.Json)
+struct FloraFamily { id: u64, name: str, formula: str, notes: str }
+
+fn flora_families() -> Vec<FloraFamily> {
+    [
+        FloraFamily { id: 0, name: "Asteraceae", formula: "✶ K∞ (pappus) C(5) A(5) G(2), inferior", notes: "Disc florets have united anthers; rays may be female or sterile." },
+        FloraFamily { id: 1, name: "Orchidaceae", formula: "↓ P3+3 A1 G(3), inferior", notes: "One inner tepal forms the lip. Anther and style form a column." },
+        FloraFamily { id: 2, name: "Rosaceae", formula: "✶ K5 C5 A∞ G∞, superior", notes: "Free carpels on or inside the receptacle in these three genera." },
+        FloraFamily { id: 3, name: "Ranunculaceae", formula: "✶ K5 C5 A∞ G∞, superior", notes: "Aquilegia has five spurs and five carpels; Aconitum is bilateral with a helmet sepal." },
+        FloraFamily { id: 4, name: "Liliaceae", formula: "✶ P3+3 A3+3 G(3), superior", notes: "Two whorls of showy tepals, often with basal nectaries." },
+        FloraFamily { id: 5, name: "Fabaceae", formula: "↓ K(5) C1+2+(2) A(9)+1 G1, superior", notes: "Standard, two wings and a keel around a single carpel." },
+        FloraFamily { id: 6, name: "Apiaceae", formula: "✶ K5 C5 A5 G(2), inferior", notes: "Calyx often reduced; two mericarps under a nectar disc." },
+        FloraFamily { id: 7, name: "Brassicaceae", formula: "✶ K2+2 C4 A2+4 G(2), superior", notes: "Four long stamens and two short ones; cruciform petals." },
+        FloraFamily { id: 8, name: "Lamiaceae", formula: "↓ K(5) C(2+3) A2+2 G(2), superior", notes: "Two lips; Salvia has just two fertile lever stamens." },
+        FloraFamily { id: 9, name: "Papaveraceae", formula: "✶ K2 C2+2 A∞ G(2–∞), superior", notes: "Papaver sheds its sepals; Corydalis is bilateral with a spur and two stamen bundles." },
+        FloraFamily { id: 10, name: "Iridaceae", formula: "✶ P3+3 A3 G(3), inferior", notes: "Three fertile stamens; Gladiolus has a bilateral flower." },
+        FloraFamily { id: 11, name: "Poaceae", formula: "↓ P2 A3 G(2), superior", notes: "Lodicules inside lemma and palea, feathery stigmas and one ovule." },
+        FloraFamily { id: 12, name: "Caryophyllaceae", formula: "✶ K(5) C5 A5+5 G(2–5), superior", notes: "Opposite leaves; Stellaria has free sepals and deeply divided petals." },
+        FloraFamily { id: 13, name: "Gentianaceae", formula: "✶ K(5) C(5) A5 G(2), superior", notes: "Stamens inserted on the corolla tube; some species are four-merous." },
+        FloraFamily { id: 14, name: "Campanulaceae", formula: "✶ K(5) C(5) A5 G(3), inferior", notes: "Style hairs present pollen before the stigma lobes spread." },
+        FloraFamily { id: 15, name: "Amaranthaceae", formula: "✶ P3–5 A1–5 G(2–3), superior", notes: "Reduced flowers, one ovule. Betalains replace anthocyanins; Atriplex has separate sexes." }
+    ]
+}
+
+@derive(std.Json)
+struct FloraGenus { id: u64, token: u64, name: str, familyId: u64, common: str }
+
+fn flora_genera() -> Vec<FloraGenus> {
+    // One row per family in token order.
+    let names: Vec<(str, str)> = [
+        ("Leucanthemum", "Oxeye Daisy"), ("Centaurea", "Knapweed"), ("Achillea", "Yarrow"),
+        ("Dactylorhiza", "Marsh Orchid"), ("Ophrys", "Bee Orchid"), ("Orchis", "Orchid"),
+        ("Rosa", "Rose"), ("Geum", "Avens"), ("Potentilla", "Cinquefoil"),
+        ("Ranunculus", "Buttercup"), ("Aquilegia", "Columbine"), ("Aconitum", "Monkshood"),
+        ("Lilium", "Lily"), ("Fritillaria", "Fritillary"), ("Gagea", "Yellow Star-of-Bethlehem"),
+        ("Trifolium", "Clover"), ("Lotus", "Bird's-foot Trefoil"), ("Vicia", "Vetch"),
+        ("Daucus", "Carrot"), ("Heracleum", "Hogweed"), ("Eryngium", "Sea Holly"),
+        ("Cardamine", "Bittercress"), ("Draba", "Whitlowgrass"), ("Cakile", "Sea Rocket"),
+        ("Salvia", "Sage"), ("Thymus", "Thyme"), ("Prunella", "Selfheal"),
+        ("Papaver", "Poppy"), ("Corydalis", "Corydalis"), ("Glaucium", "Horned Poppy"),
+        ("Iris", "Iris"), ("Crocus", "Crocus"), ("Gladiolus", "Gladiolus"),
+        ("Festuca", "Fescue"), ("Briza", "Quaking Grass"), ("Nardus", "Mat-grass"),
+        ("Silene", "Catchfly"), ("Dianthus", "Pink"), ("Stellaria", "Stitchwort"),
+        ("Gentiana", "Gentian"), ("Centaurium", "Centaury"), ("Gentianella", "Gentianella"),
+        ("Campanula", "Bellflower"), ("Phyteuma", "Rampion"), ("Jasione", "Sheep's-bit"),
+        ("Salicornia", "Glasswort"), ("Beta", "Beet"), ("Atriplex", "Orache")
+    ]
+    let result = Vec.with_capacity<FloraGenus>(names.len())
+    for pair in move names {
+        let id = result.len()
+        result.push(FloraGenus { id, token: id + 16, name: pair.0, familyId: id / 3, common: pair.1 })
+    }
+    result
+}
+
+/// Inclusive habitat bands, followed by the canonical phenotype and two optional morphs.
+pub struct SpeciesSpec {
+    genus_id: u64, epithet: str, common: str,
+    elev: [u8; 2], moist: [u8; 2], soil: [u8; 2], light: [u8; 2],
+    traits: [u8; 10], alt_pigment: u8, alt_pattern: u8
+}
+
+// Reject erroneous accessions at the source, before their colours can enter
+// either the training set or the genus union. Betalains exclude anthocyanins.
+fn flora_pigment_legal(genus: u64, pigment: u8) -> bool {
+    if genus >= 45 { pigment <= 2 || pigment == 7 } else { pigment <= 6 }
+}
+
+fn taxon(genus_id: u64, move epithet: str, move common: str,
+         elev: [u8; 2], moist: [u8; 2], soil: [u8; 2], light: [u8; 2],
+         traits: [u8; 10], alt_pigment: u8, alt_pattern: u8) -> SpeciesSpec
+    requires flora_pigment_legal(genus_id, traits[6]) && flora_pigment_legal(genus_id, alt_pigment) {
+    SpeciesSpec { genus_id, epithet, common, elev, moist, soil, light, traits, alt_pigment, alt_pattern }
+}
+
+// Ellenberg-style envelopes, not raw indicator scores. Traits use the nearest
+// available SPEC class (e.g. class 8 for the many stamens of a poppy).
+// Each row: genus, epithet, common, E/F/R/L, ten tokens, alternate colour, pattern.
+pub fn flora_species() -> Vec<SpeciesSpec> {
+    let s = Vec.with_capacity<SpeciesSpec>(128)
+    s.push(taxon(0, "vulgare", "Oxeye Daisy", [0,5], [2,5], [3,6], [5,7], [1,4,8,0,4,13,1,9,8,7], 1,9))
+    s.push(taxon(0, "adustum", "Mountain Oxeye Daisy", [3,7], [1,4], [4,7], [5,7], [1,4,8,0,4,2,1,9,10,6], 1,9))
+    s.push(taxon(1, "cyanus", "Cornflower", [0,4], [1,4], [2,6], [6,7], [1,4,7,0,0,1,5,3,9,10], 4,2))
+    s.push(taxon(1, "jacea", "Brown Knapweed", [0,5], [2,5], [3,7], [4,7], [1,4,7,0,0,1,4,1,11,9], 1,2))
+    s.push(taxon(1, "scabiosa", "Greater Knapweed", [0,5], [1,3], [5,7], [5,7], [1,4,7,0,0,13,4,2,11,10], 4,1))
+    s.push(taxon(2, "millefolium", "Yarrow", [0,6], [1,5], [2,7], [4,7], [8,4,8,0,0,5,1,9,10,9], 4,0))
+    s.push(taxon(2, "ptarmica", "Sneezewort", [0,5], [4,7], [1,5], [4,7], [8,4,8,0,0,2,1,9,11,10], 1,0))
+    s.push(taxon(2, "moschata", "Musk Yarrow", [5,7], [0,4], [0,4], [5,7], [8,4,8,0,0,5,1,9,12,4], 1,0))
+
+    s.push(taxon(3, "maculata", "Heath Spotted Orchid", [0,6], [3,6], [0,4], [3,7], [5,5,5,1,0,1,4,6,9,8], 1,7))
+    s.push(taxon(3, "majalis", "Broad-leaved Marsh Orchid", [0,6], [5,7], [3,7], [4,7], [5,5,5,1,0,1,4,7,7,8], 1,6))
+    s.push(taxon(3, "incarnata", "Early Marsh Orchid", [0,5], [5,7], [4,7], [5,7], [5,5,5,1,0,1,4,5,8,9], 1,6))
+    s.push(taxon(4, "apifera", "Bee Orchid", [0,4], [1,4], [5,7], [5,7], [4,5,5,1,4,1,6,10,8,8], 4,7))
+    s.push(taxon(4, "insectifera", "Fly Orchid", [0,5], [2,5], [5,7], [3,7], [4,5,5,1,4,1,6,10,7,7], 6,10))
+    s.push(taxon(4, "sphegodes", "Early Spider Orchid", [0,3], [1,3], [6,7], [5,7], [4,5,5,1,4,1,6,10,5,6], 6,11))
+    s.push(taxon(5, "mascula", "Early Purple Orchid", [0,6], [2,5], [3,7], [2,7], [5,5,5,1,4,1,4,7,6,8], 1,5))
+    s.push(taxon(5, "militaris", "Military Orchid", [0,4], [2,4], [5,7], [4,7], [5,5,5,1,4,1,4,7,7,8], 1,6))
+
+    s.push(taxon(6, "canina", "Dog Rose", [0,5], [2,5], [3,7], [3,7], [7,2,0,2,0,4,4,0,8,15], 1,4))
+    s.push(taxon(6, "spinosissima", "Burnet Rose", [0,5], [1,3], [4,7], [5,7], [0,2,0,2,0,4,1,0,7,10], 4,12))
+    s.push(taxon(6, "pendulina", "Alpine Rose", [3,7], [3,5], [2,7], [3,7], [0,2,0,2,0,4,4,2,9,11], 4,4))
+    s.push(taxon(7, "rivale", "Water Avens", [0,6], [4,7], [2,7], [2,7], [7,2,6,2,4,13,6,6,7,8], 6,12))
+    s.push(taxon(7, "urbanum", "Wood Avens", [0,5], [2,5], [3,7], [0,5], [7,2,0,2,4,13,2,1,9,9], 2,0))
+    s.push(taxon(7, "montanum", "Alpine Avens", [4,7], [2,5], [1,6], [5,7], [0,2,0,2,4,13,2,2,10,5], 2,1))
+    s.push(taxon(8, "erecta", "Tormentil", [0,7], [2,6], [0,4], [2,7], [0,1,0,2,0,7,2,3,9,6], 2,1))
+    s.push(taxon(8, "reptans", "Creeping Cinquefoil", [0,4], [2,5], [3,7], [4,7], [0,2,0,2,0,6,2,1,10,4], 2,3))
+    s.push(taxon(8, "aurea", "Golden Cinquefoil", [4,7], [1,5], [0,5], [5,7], [7,2,0,2,4,6,2,3,10,4], 2,1))
+
+    s.push(taxon(9, "acris", "Meadow Buttercup", [0,6], [3,6], [2,7], [3,7], [7,2,0,2,0,6,2,1,7,9], 2,2))
+    s.push(taxon(9, "repens", "Creeping Buttercup", [0,6], [3,7], [2,7], [1,7], [7,2,0,2,0,7,2,2,8,6], 2,1))
+    s.push(taxon(9, "glacialis", "Glacier Buttercup", [6,7], [1,6], [0,5], [5,7], [0,2,0,2,4,6,1,12,12,3], 4,0))
+    s.push(taxon(10, "vulgaris", "Common Columbine", [0,5], [2,5], [4,7], [2,6], [6,2,9,3,4,7,5,1,8,10], 1,11))
+    s.push(taxon(10, "alpina", "Alpine Columbine", [4,7], [2,5], [3,7], [3,7], [7,2,9,3,4,7,5,2,10,8], 5,4))
+    s.push(taxon(11, "napellus", "Monkshood", [2,7], [4,6], [2,7], [2,6], [4,7,10,3,0,6,5,2,11,12], 1,6))
+    s.push(taxon(11, "lycoctonum", "Wolf's-bane", [1,6], [3,6], [4,7], [1,5], [4,7,10,3,0,6,2,0,10,12], 2,6))
+
+    s.push(taxon(12, "martagon", "Martagon Lily", [1,6], [2,5], [3,7], [1,6], [4,0,0,4,3,1,4,7,10,11], 1,6))
+    s.push(taxon(12, "bulbiferum", "Orange Lily", [1,6], [1,4], [3,7], [4,7], [0,0,0,4,0,1,6,7,9,10], 3,5))
+    s.push(taxon(13, "meleagris", "Snake's-head Fritillary", [0,4], [4,6], [3,7], [3,7], [0,0,6,4,0,0,4,8,4,7], 1,8))
+    s.push(taxon(13, "pyrenaica", "Pyrenean Fritillary", [2,6], [2,5], [4,7], [4,7], [0,0,6,4,0,1,6,8,7,7], 2,11))
+    s.push(taxon(14, "lutea", "Yellow Star-of-Bethlehem", [0,5], [3,6], [3,7], [1,5], [2,0,1,4,4,0,2,1,3,5], 2,6))
+    s.push(taxon(14, "villosa", "Hairy Star-of-Bethlehem", [0,5], [1,4], [4,7], [4,7], [2,0,1,4,4,0,2,0,2,4], 2,6))
+
+    s.push(taxon(15, "pratense", "Red Clover", [0,6], [2,5], [3,7], [4,7], [9,7,3,5,0,7,4,1,9,7], 1,12))
+    s.push(taxon(15, "repens", "White Clover", [0,6], [2,6], [2,7], [4,7], [9,7,3,5,0,7,1,0,9,5], 4,12))
+    s.push(taxon(15, "alpinum", "Alpine Clover", [5,7], [1,5], [0,4], [5,7], [9,7,3,5,4,7,4,6,10,4], 4,0))
+    s.push(taxon(16, "corniculatus", "Bird's-foot Trefoil", [0,6], [1,5], [2,7], [4,7], [2,7,3,5,0,7,2,12,9,5], 6,1))
+    s.push(taxon(16, "pedunculatus", "Greater Bird's-foot Trefoil", [0,5], [4,7], [0,5], [3,7], [2,7,3,5,0,7,2,1,10,8], 2,12))
+    s.push(taxon(17, "cracca", "Tufted Vetch", [0,5], [2,6], [2,7], [3,7], [4,7,3,5,0,3,5,6,10,11], 1,4))
+    s.push(taxon(17, "sepium", "Bush Vetch", [0,5], [2,5], [3,7], [2,6], [4,7,3,5,0,3,4,6,7,9], 5,1))
+    s.push(taxon(17, "sylvatica", "Wood Vetch", [0,6], [2,5], [3,7], [1,5], [4,7,3,5,0,3,1,6,10,13], 1,5))
+
+    s.push(taxon(18, "carota", "Wild Carrot", [0,5], [1,4], [3,7], [5,7], [3,2,0,0,0,5,1,3,11,10], 1,0))
+    s.push(taxon(18, "aureus", "Golden Carrot", [0,3], [1,3], [4,7], [5,7], [3,2,0,0,0,5,2,1,8,9], 2,0))
+    s.push(taxon(19, "sphondylium", "Common Hogweed", [0,6], [3,6], [2,7], [2,7], [3,2,0,0,0,6,1,0,10,14], 4,12))
+    s.push(taxon(19, "austriacum", "Austrian Hogweed", [3,7], [3,6], [5,7], [3,7], [3,2,0,0,0,6,1,0,11,9], 1,14))
+    s.push(taxon(20, "maritimum", "Sea Holly", [0,0], [0,3], [4,7], [6,7], [9,2,0,0,0,12,5,15,11,8], 5,0))
+    s.push(taxon(20, "campestre", "Field Eryngo", [0,4], [0,3], [5,7], [5,7], [9,2,0,0,0,12,1,15,11,9], 0,0))
+    s.push(taxon(20, "alpinum", "Alpine Sea Holly", [4,7], [2,5], [4,7], [4,7], [9,2,0,0,0,12,5,1,11,10], 5,15))
+
+    s.push(taxon(21, "pratensis", "Cuckooflower", [0,6], [4,7], [1,7], [3,7], [4,1,2,6,4,3,4,0,5,7], 1,6))
+    s.push(taxon(21, "amara", "Large Bittercress", [0,6], [5,7], [2,7], [1,6], [4,1,2,6,0,4,1,3,6,7], 1,0))
+    s.push(taxon(21, "hirsuta", "Hairy Bittercress", [0,5], [2,6], [2,7], [2,7], [4,1,2,6,4,3,1,0,3,4], 1,14))
+    s.push(taxon(22, "aizoides", "Yellow Whitlowgrass", [2,7], [0,3], [5,7], [5,7], [4,1,2,6,4,0,2,1,5,3], 2,0))
+    s.push(taxon(22, "dubia", "Rock Whitlowgrass", [5,7], [0,4], [0,5], [5,7], [4,1,2,6,4,1,1,0,11,2], 1,14))
+    s.push(taxon(23, "maritima", "European Sea Rocket", [0,0], [1,5], [5,7], [6,7], [4,1,2,6,0,13,4,0,10,6], 1,6))
+    s.push(taxon(23, "arctica", "Arctic Sea Rocket", [0,0], [2,5], [4,7], [5,7], [4,1,2,6,0,1,1,0,11,5], 4,6))
+
+    s.push(taxon(24, "pratensis", "Meadow Clary", [0,5], [1,4], [4,7], [5,7], [10,8,4,14,2,8,5,2,8,10], 1,5))
+    s.push(taxon(24, "glutinosa", "Sticky Sage", [1,5], [3,5], [3,7], [1,5], [10,8,4,14,2,8,2,7,11,11], 2,5))
+    s.push(taxon(24, "verticillata", "Whorled Clary", [0,5], [1,4], [4,7], [4,7], [10,8,4,14,2,8,5,1,10,9], 4,0))
+    s.push(taxon(25, "serpyllum", "Breckland Thyme", [0,5], [0,3], [0,5], [5,7], [10,8,4,7,2,1,4,1,11,3], 1,5))
+    s.push(taxon(25, "pulegioides", "Broad-leaved Thyme", [0,6], [1,4], [2,7], [4,7], [10,8,4,7,2,1,4,5,10,4], 1,1))
+    s.push(taxon(25, "praecox", "Creeping Thyme", [0,7], [0,3], [3,7], [5,7], [10,8,4,7,2,1,4,2,9,2], 1,5))
+    s.push(taxon(26, "vulgaris", "Selfheal", [0,6], [2,6], [1,7], [2,7], [10,8,4,7,2,1,5,5,10,5], 1,4))
+    s.push(taxon(26, "grandiflora", "Large-flowered Selfheal", [0,6], [1,4], [4,7], [4,7], [10,8,4,7,2,1,5,4,10,6], 4,5))
+
+    s.push(taxon(27, "rhoeas", "Common Poppy", [0,4], [1,4], [3,7], [5,7], [0,1,0,8,0,13,3,3,8,9], 4,1))
+    s.push(taxon(27, "dubium", "Long-headed Poppy", [0,4], [1,4], [2,7], [5,7], [0,1,0,8,0,13,3,1,8,8], 3,3))
+    s.push(taxon(27, "alpinum", "Alpine Poppy", [5,7], [0,4], [4,7], [5,7], [0,1,0,8,4,5,1,4,11,4], 2,0))
+    s.push(taxon(28, "cava", "Hollow-rooted Corydalis", [0,5], [3,6], [4,7], [0,5], [4,6,9,6,0,7,4,12,4,6], 1,5))
+    s.push(taxon(28, "solida", "Bird-in-a-bush", [0,5], [2,5], [3,7], [0,5], [4,6,9,6,0,7,5,4,3,5], 4,12))
+    s.push(taxon(29, "flavum", "Yellow Horned Poppy", [0,1], [0,3], [4,7], [6,7], [0,1,0,8,0,13,2,1,10,9], 2,3))
+    s.push(taxon(29, "corniculatum", "Red Horned Poppy", [0,3], [0,3], [4,7], [6,7], [0,1,0,8,0,13,3,3,7,8], 6,1))
+
+    s.push(taxon(30, "pseudacorus", "Yellow Flag", [0,4], [5,7], [2,7], [3,7], [7,0,11,9,1,10,2,5,8,12], 2,6))
+    s.push(taxon(30, "sibirica", "Siberian Iris", [0,4], [4,7], [3,7], [4,7], [7,0,11,9,1,10,5,6,8,10], 1,5))
+    s.push(taxon(30, "pumila", "Dwarf Iris", [0,4], [0,3], [4,7], [5,7], [0,0,11,9,1,10,5,5,4,4], 2,6))
+    s.push(taxon(31, "vernus", "Spring Crocus", [1,7], [2,5], [2,7], [3,7], [0,0,7,9,4,0,5,6,4,4], 1,0))
+    s.push(taxon(31, "tommasinianus", "Early Crocus", [0,4], [2,5], [3,7], [2,6], [0,0,7,9,4,0,5,0,1,3], 1,6))
+    s.push(taxon(31, "nudiflorus", "Autumn Crocus", [1,6], [2,5], [2,6], [3,7], [0,0,7,9,4,0,5,1,15,5], 5,6))
+    s.push(taxon(32, "palustris", "Marsh Gladiolus", [0,5], [4,6], [4,7], [4,7], [5,5,7,9,1,10,4,5,9,9], 4,4))
+    s.push(taxon(32, "imbricatus", "Turkish Marsh Gladiolus", [0,5], [3,6], [3,7], [3,7], [5,5,7,9,1,10,4,4,10,10], 1,5))
+
+    s.push(taxon(33, "rubra", "Red Fescue", [0,7], [1,6], [1,7], [3,7], [6,9,12,10,1,0,0,12,9,9], 4,1))
+    s.push(taxon(33, "ovina", "Sheep's Fescue", [0,7], [0,4], [0,6], [4,7], [6,9,12,10,1,14,0,15,8,6], 4,1))
+    s.push(taxon(33, "altissima", "Wood Fescue", [0,6], [2,5], [0,6], [0,4], [6,9,12,10,1,0,0,1,10,12], 0,0))
+    s.push(taxon(34, "media", "Quaking Grass", [0,6], [2,5], [3,7], [4,7], [6,9,12,10,1,0,4,14,9,8], 0,12))
+    s.push(taxon(34, "maxima", "Greater Quaking Grass", [0,3], [1,4], [2,7], [4,7], [6,9,12,10,1,0,0,14,7,9], 4,12))
+    s.push(taxon(34, "minor", "Lesser Quaking Grass", [0,3], [2,5], [1,6], [4,7], [6,9,12,10,1,0,0,0,7,7], 0,14))
+    // Monotypic (Kew POWO 18562-1). Keep distinct heath and high pasture
+    // populations rather than treating a synonym as a second species.
+    s.push(taxon(35, "stricta", "Mat-grass (heath)", [0,4], [3,6], [0,3], [3,7], [5,9,12,10,1,14,0,1,8,6], 4,12))
+    s.push(taxon(35, "stricta", "Mat-grass (alpine pasture)", [5,7], [2,6], [0,4], [4,7], [5,9,12,10,1,14,4,2,11,4], 0,12))
+
+    s.push(taxon(36, "vulgaris", "Bladder Campion", [0,6], [1,5], [3,7], [4,7], [7,2,0,11,2,1,1,14,9,9], 1,0))
+    s.push(taxon(36, "dioica", "Red Campion", [0,6], [3,6], [2,7], [1,6], [7,2,0,11,2,1,4,4,7,10], 1,1))
+    s.push(taxon(36, "acaulis", "Moss Campion", [4,7], [0,5], [1,7], [5,7], [0,2,0,11,2,0,4,4,11,0], 1,1))
+    s.push(taxon(37, "carthusianorum", "Carthusian Pink", [0,6], [0,3], [4,7], [5,7], [9,2,0,11,2,0,4,2,10,8], 4,3))
+    s.push(taxon(37, "deltoides", "Maiden Pink", [0,6], [1,4], [1,5], [5,7], [7,2,0,11,2,0,4,3,10,6], 1,7))
+    s.push(taxon(37, "superbus", "Fringed Pink", [0,6], [3,6], [3,7], [4,7], [7,2,0,11,2,0,4,0,11,9], 1,5))
+    s.push(taxon(38, "media", "Common Chickweed", [0,6], [2,6], [2,7], [1,7], [7,2,1,11,2,1,1,0,4,4], 1,14))
+    s.push(taxon(38, "holostea", "Greater Stitchwort", [0,5], [2,5], [1,6], [1,6], [7,2,1,11,2,1,1,0,5,8], 1,14))
+    s.push(taxon(38, "nemorum", "Wood Stitchwort", [0,6], [3,6], [1,7], [0,5], [7,2,1,11,2,8,1,0,8,8], 1,14))
+
+    s.push(taxon(39, "acaulis", "Stemless Gentian", [3,7], [2,5], [0,4], [4,7], [0,2,7,12,4,1,5,7,8,2], 1,5))
+    s.push(taxon(39, "verna", "Spring Gentian", [1,7], [2,5], [4,7], [5,7], [0,2,1,12,4,1,5,4,6,1], 1,1))
+    s.push(taxon(39, "lutea", "Great Yellow Gentian", [3,7], [2,5], [3,7], [4,7], [10,2,1,12,2,1,2,1,10,12], 2,6))
+    s.push(taxon(40, "erythraea", "Common Centaury", [0,5], [1,5], [3,7], [4,7], [7,2,1,12,2,1,4,4,11,6], 1,0))
+    s.push(taxon(40, "littorale", "Seaside Centaury", [0,1], [3,6], [4,7], [5,7], [7,2,1,12,2,0,4,0,11,4], 1,4))
+    s.push(taxon(41, "campestris", "Field Gentian", [0,7], [2,5], [2,7], [4,7], [7,1,7,12,2,1,5,0,12,5], 1,4))
+    s.push(taxon(41, "germanica", "Chiltern Gentian", [0,6], [1,4], [5,7], [4,7], [7,2,7,12,2,1,5,6,14,6], 4,4))
+
+    s.push(taxon(42, "rotundifolia", "Harebell", [0,7], [1,5], [1,7], [3,7], [6,2,6,13,0,0,5,1,11,7], 1,6))
+    s.push(taxon(42, "trachelium", "Nettle-leaved Bellflower", [0,5], [2,5], [4,7], [1,5], [4,2,6,13,0,2,5,6,11,10], 1,0))
+    s.push(taxon(42, "cochleariifolia", "Fairies' Thimbles", [2,7], [1,5], [4,7], [3,7], [4,2,6,13,4,8,5,0,11,4], 1,6))
+    s.push(taxon(43, "spicatum", "Spiked Rampion", [0,6], [2,5], [2,7], [1,5], [5,2,7,13,0,8,1,0,7,9], 5,1))
+    s.push(taxon(43, "orbiculare", "Round-headed Rampion", [0,7], [1,5], [4,7], [4,7], [9,2,7,13,0,1,5,2,10,7], 5,1))
+    s.push(taxon(44, "montana", "Sheep's-bit", [0,5], [0,3], [0,4], [5,7], [9,2,7,13,0,1,5,0,10,6], 1,1))
+    s.push(taxon(44, "laevis", "Perennial Sheep's-bit", [2,7], [1,4], [0,4], [5,7], [9,2,7,13,0,1,5,1,11,7], 1,0))
+
+    s.push(taxon(45, "europaea", "Common Glasswort", [0,0], [5,7], [6,7], [5,7], [11,9,13,15,5,15,7,12,13,5], 0,1))
+    s.push(taxon(45, "procumbens", "Long-spiked Glasswort", [0,0], [6,7], [6,7], [6,7], [11,9,13,15,5,15,0,1,13,7], 7,12))
+    s.push(taxon(46, "vulgaris", "Sea Beet (subsp. maritima)", [0,1], [2,6], [5,7], [4,7], [5,9,13,15,0,2,0,1,10,10], 7,6))
+    s.push(taxon(46, "macrocarpa", "Large-fruited Beet", [0,1], [2,5], [5,7], [5,7], [5,9,13,15,0,2,7,6,7,8], 0,12))
+    s.push(taxon(47, "portulacoides", "Sea Purslane", [0,0], [4,7], [6,7], [5,7], [6,9,13,15,2,1,0,15,12,9], 7,12))
+    s.push(taxon(47, "prostrata", "Spear-leaved Orache", [0,2], [3,7], [4,7], [4,7], [6,9,13,15,0,2,7,12,12,10], 0,15))
+    s.push(taxon(47, "patula", "Common Orache", [0,4], [2,5], [3,7], [4,7], [6,9,13,15,0,1,0,1,12,9], 7,12))
+    s
+}
+
+// Both mask generation and sampling go through this three-way choice. Only
+// pigmentation, markings, bloom and size can vary within an accession.
+fn flora_trait(sp: SpeciesSpec, k: u64, choice: u64) -> u8 {
+    let v = sp.traits[k]
+    if choice == 0 { return v }
+    if k == 6 { return sp.alt_pigment }
+    if k == 7 { return sp.alt_pattern }
+    if k >= 8 {
+        if choice == 1 && v > 0 { return v - 1 }
+        if choice == 2 && v < 15 { return v + 1 }
+    }
+    v
+}
+
+pub fn build_genus_masks() -> Vec<u16> {
+    let masks = Vec.with_capacity<u16>(480)
+    for i in 0..480 { masks.push(0) }
+    let species = flora_species()
+    for sp in species {
+        for k in 0..10 {
+            let i = sp.genus_id * 10 + k
+            for choice in 0..3 {
+                masks[i] |= 1u16 << flora_trait(sp, k, choice).to_u16()
+            }
+        }
+    }
+    masks
+}
+
+@derive(Copy, Eq)
+pub enum SelectionMode { Balanced, PollinatorLoss, AlpineRadiation, WetlandSurge, MeadowFire }
+
+pub fn parse_selection_mode(s: str) -> SelectionMode {
+    match s {
+        "pollinatorLoss" | "pollinator-loss" | "pollinator_loss" | "PollinatorLoss" => .PollinatorLoss,
+        "alpineRadiation" | "alpine-radiation" | "alpine_radiation" | "AlpineRadiation" => .AlpineRadiation,
+        "wetlandSurge" | "wetland-surge" | "wetland_surge" | "WetlandSurge" => .WetlandSurge,
+        "meadowFire" | "meadow-fire" | "meadow_fire" | "MeadowFire" => .MeadowFire,
+        _ => .Balanced,
+    }
+}
+
+fn flora_rng_next(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+
+fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
+    let g = sp.genus_id
+    let family = g / 3
+    match mode {
+        .Balanced => 1,
+        .PollinatorLoss => {
+            if family == 11 || family == 15 { return 16 }
+            if (g == 38 && sp.epithet == "media") || (g == 21 && sp.epithet == "hirsuta") { return 10 }
+            if family == 1 || family == 8 { return 0 }
+            2
+        },
+        .AlpineRadiation => {
+            if sp.elev[1] < 6 { return 1 }
+            if family == 13 || g == 22 || g == 42 { return 16 }
+            if sp.elev[0] >= 4 { 10 } else { 3 }
+        },
+        .WetlandSurge => {
+            if sp.moist[1] < 6 { return 1 }
+            if g == 30 || g == 3 || g == 21 || g == 45 { 16 } else { 5 }
+        },
+        .MeadowFire => {
+            if g == 27 || g == 1 || g == 15 || (g == 33 && sp.light[1] == 7) { return 16 }
+            if sp.light[0] >= 5 && sp.moist[0] <= 2 { 4 } else { 1 }
+        },
+    }
+}
+
+// A cross grows in the contact zone. For a pure accession both bounds agree.
+fn flora_sample(mut rng: u64, a: [u8; 2], b: [u8; 2]) -> u8 {
+    let lo = std.num.max(a[0], b[0])
+    let hi = std.num.min(a[1], b[1])
+    lo + (flora_rng_next(mut rng) % (hi - lo + 1).to_u64()).to_u8()
+}
+
+fn flora_overlaps(a: [u8; 2], b: [u8; 2]) -> bool { a[0] <= b[1] && b[0] <= a[1] }
+
+fn flora_contact(a: SpeciesSpec, b: SpeciesSpec) -> bool {
+    if a.epithet == b.epithet { return false }
+    let distinct: u64 = 0
+    for k in 0..10 {
+        if a.traits[k] != b.traits[k] { distinct += 1 }
+    }
+    distinct >= 2 && flora_overlaps(a.elev, b.elev) && flora_overlaps(a.moist, b.moist)
+        && flora_overlaps(a.soil, b.soil) && flora_overlaps(a.light, b.light)
+}
+
+// Deliberately use sympatric, crossing pairs, not arbitrary congeners. In
+// particular Nardus has no second species, and two similar habitat envelopes
+// alone do not imply reproductive compatibility.
+fn flora_crosses(species: [SpeciesSpec], mode: SelectionMode) -> Vec<(u64, u64)> {
+    let pairs = Vec.new<(u64, u64)>()
+    for i in 0..species.len() {
+        let g = species[i].genus_id
+        if g != 7 && g != 3 && g != 26 { continue }
+        if flora_survival(species[i], mode) == 0 { continue }
+        for j in i + 1..species.len() {
+            if species[j].genus_id != g || !flora_contact(species[i], species[j]) { continue }
+            // Geum × intermedium and G. × sudeticum both have G. rivale as a parent.
+            if g == 7 && species[i].epithet != "rivale" && species[j].epithet != "rivale" { continue }
+            pairs.push((i, j))
+            pairs.push((j, i))
+        }
+    }
+    pairs
+}
+
+const FLORA_ALPHABET: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz-_"
+
+pub fn generate_botanical_corpus(seed: u64, num_docs: u64, mode: SelectionMode) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(num_docs * 16)
+    if num_docs == 0 { return out }
+    let species = flora_species()
+    let crosses = flora_crosses(species, mode)
+    let tickets = Vec.new<u64>()
+    for i in 0..species.len() {
+        for n in 0..flora_survival(species[i], mode) { tickets.push(i) }
+    }
+    let rng = if seed == 0 { 0x9e3779b97f4a7c15u64 } else { seed }
+    // Sample the quota without replacement, so short runs cannot lose the
+    // reference component by chance, and rows have no fixed periodic order.
+    let reference = (num_docs * 3 + 9) / 10
+    let hybrids = if crosses.is_empty() { 0u64 } else { num_docs / 25 }
+    for doc in 0..num_docs {
+        let draw = flora_rng_next(mut rng) % (num_docs - doc)
+        let parents = if draw < hybrids {
+            hybrids -= 1
+            crosses[flora_rng_next(mut rng) % crosses.len()]
+        } else if draw < hybrids + reference {
+            reference -= 1
+            let i = flora_rng_next(mut rng) % species.len()
+            (i, i)
+        } else {
+            let i = tickets[flora_rng_next(mut rng) % tickets.len()]
+            (i, i)
+        }
+        let mother: view SpeciesSpec = species[parents.0]
+        let father: view SpeciesSpec = species[parents.1]
+        out.push(48 + flora_sample(mut rng, mother.elev, father.elev))
+        out.push(48 + flora_sample(mut rng, mother.moist, father.moist))
+        out.push(48 + flora_sample(mut rng, mother.soil, father.soil))
+        out.push(48 + flora_sample(mut rng, mother.light, father.light))
+        out.push(FLORA_ALPHABET.byte(mother.genus_id + 16))
+        // Reciprocal crosses alternate the differing characters so each
+        // hybrid inherits at least one diagnostic trait from each parent.
+        let paternal = false
+        for k in 0..10 {
+            let value = if mother.traits[k] != father.traits[k] {
+                paternal = !paternal
+                if paternal { father.traits[k] } else { mother.traits[k] }
+            } else {
+                let roll = flora_rng_next(mut rng) % 16
+                let choice: u64 = if (k == 6 && roll == 0) || (k == 7 && roll < 4) { 1 }
+                    else if k >= 8 && roll < 8 { 1 + roll % 2 } else { 0 }
+                flora_trait(mother, k, choice)
+            }
+            out.push(FLORA_ALPHABET.byte(value.to_u64()))
+        }
+        out.push(10)
+    }
+    out
+}
+
+// Stateless mixing makes the map and the genus quantiles independent of
+// traversal order (including parallel decode chunk boundaries).
+@overflow(wrap)
+fn flora_hash(x: u64, y: u64, seed: u64) -> u64 {
+    let h = seed + x * 0x9e3779b97f4a7c15u64 + y * 0xd1b54a32d192ed03u64
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9u64
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebu64
+    h ^ (h >> 31)
+}
+
+fn flora_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+// Coherent value noise with a 16-cell lattice, centred at zero.
+fn flora_relief(x: u64, y: u64) -> f32 {
+    let i = x / 16
+    let j = y / 16
+    let u = flora_smooth((x % 16).to_f32() / 16.0)
+    let v = flora_smooth((y % 16).to_f32() / 16.0)
+    let a = (flora_hash(i, j, 173) >> 48).to_f32()
+    let b = (flora_hash(i + 1, j, 173) >> 48).to_f32()
+    let c = (flora_hash(i, j + 1, 173) >> 48).to_f32()
+    let d = (flora_hash(i + 1, j + 1, 173) >> 48).to_f32()
+    ((a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v) / 32768.0 - 1.0
+}
+
+fn flora_band(value: f32) -> u8 { value.clamp(0.0, 7.0).to_u8() }
+
+pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64) -> [u8; 4] {
+    let a = x.to_f32()
+    let b = y.to_f32()
+    let t = a / 1023.0
+    let relief = flora_relief(x, y)
+    let fold = (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
+    // Relief vanishes at the two fixed termini. Apply the lapse rate before
+    // quantising, so fractions of a degree still move the ecotones.
+    let metres = 2400.0 * t + t * (1.0 - t) * (245.0 * fold + 100.0 * relief)
+    let elev = flora_band((metres - 154.0 * climate_shift_c) / 300.0)
+
+    let coast = 1.0 - std.f32.smoothstep(95.0, 170.0, a)
+    let fen = std.f32.smoothstep(100.0, 155.0, a) * (1.0 - std.f32.smoothstep(200.0, 265.0, a))
+    let ridge = std.f32.smoothstep(735.0, 980.0, a)
+    let dune = std.f32.smoothstep(28.0, 88.0, a + 10.0 * fold) * coast
+    let meander = 0.059 * b + 1.7 * (0.019 * a).sin() + 0.45 * (0.068 * a).sin()
+    let channel = std.f32.smoothstep(0.35, 1.0, meander.sin())
+    let water = 3.25 + 2.0 * channel - 0.57 * fold - 0.65 * relief
+    let moist = flora_band(water.clamp(2.0, 5.99) + 3.6 * coast - 5.4 * dune + 2.6 * fen - 2.0 * ridge)
+
+    let strata = (0.023 * b + 0.012 * a + 0.65 * fold).sin()
+    let chalk = 4.1 + 2.75 * strata + relief + 0.85 * (0.014 * a + 1.7).sin() - 0.8 * ridge
+    let soil = flora_band(chalk * (1.0 - coast) + (7.1 + 0.8 * relief) * coast + fen)
+
+    let succession = std.f32.smoothstep(260.0, 310.0, a) * (1.0 - std.f32.smoothstep(675.0, 720.0, a))
+    let woods = std.f32.smoothstep(365.0, 510.0, a) * (1.0 - std.f32.smoothstep(620.0, 755.0, a))
+    let gap = (0.055 * a - 0.041 * b + fold).sin() + 0.8 * relief
+    let open = (6.85 + 0.65 * gap + 0.45 * ridge).clamp(5.0, 7.95)
+    let shade = std.num.min(canopy_shade, 4u64).to_f32()
+    let light = flora_band(open - woods * (3.2 - 1.45 * gap) - succession * shade)
+    [elev, moist, soil, light]
+}
+
+pub fn build_habitat_buffer(climate_shift_c: f32, canopy_shade: u64) -> Vec<u8> {
+    let grid = Vec.with_capacity<u8>(PLANT_COUNT * 4)
+    for y in 0..WORLD_H {
+        for x in 0..WORLD_W {
+            let cell = transect_habitat(x, y, climate_shift_c, canopy_shade)
+            for k in 0..4 { grid.push(cell[k]) }
+        }
+    }
+    grid
+}
+
+// Box-Muller from two disjoint 23-bit fractions, at bin centres to exclude 0.
+fn flora_normal(x: u64, y: u64, seed: u64) -> f32 {
+    let bits = flora_hash(x, y, seed)
+    let u = ((bits >> 41).to_f32() + 0.5) / 8388608.0
+    let v = ((bits & 0x7fffff).to_f32() + 0.5) / 8388608.0
+    (-2.0 * u.ln()).sqrt() * (std.f32.TAU * v).cos()
+}
+
+fn flora_field(x: u64, y: u64, seed: u64) -> f32 {
+    let i = x / 24
+    let j = y / 24
+    let u = flora_smooth((x % 24).to_f32() / 24.0)
+    let v = flora_smooth((y % 24).to_f32() / 24.0)
+    let a = (1.0 - u) * flora_normal(i, j, seed) + u * flora_normal(i + 1, j, seed)
+    let b = (1.0 - u) * flora_normal(i, j + 1, seed) + u * flora_normal(i + 1, j + 1, seed)
+    // Divide by the L2 norm of the four interpolation weights. Otherwise
+    // variance would drop to 1/4 at patch centres, biasing the genus CDF.
+    let variance = (1.0 - 2.0 * u * (1.0 - u)) * (1.0 - 2.0 * v * (1.0 - v))
+    ((1.0 - v) * a + v * b) / variance.sqrt()
+}
+
+fn flora_cdf(z: f32) -> f32 {
+    // Abramowitz & Stegun 26.2.17, absolute approximation error < 7.5e-8.
+    let x = z.abs()
+    let t = 1.0 / (1.0 + 0.2316419 * x)
+    let p = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    let tail = 0.39894228 * (-0.5 * x * x).exp() * p
+    if z < 0.0 { tail } else { 1.0 - tail }
+}
+
+pub fn spatial_genus_u(x: u64, y: u64, seed: u64, rho: f32) -> f32 {
+    let r = rho.clamp(0.0, 1.0)
+    let field = flora_field(x, y, seed ^ 0xa0761d6478bd642fu64)
+    let iid = flora_normal(x, y, seed ^ 0xe7037ed1a0b428dbu64)
+    let z = r.sqrt() * field + (1.0 - r).sqrt() * iid
+    flora_cdf(z).clamp(0.0001001, 0.9998999)
+}
+
+fn flora_labels(mut w: std.json.Writer, key: str, labels: [str]) {
+    w.key(key)
+    w.begin_array()
+    for label in labels { w.str(label) }
+    w.end_array()
+}
+
+fn flora_field_names(mut w: std.json.Writer) {
+    w.begin_object()
+    flora_labels(mut w, "inflorescence", ["Solitary", "Capitulum", "Simple umbel", "Compound umbel", "Raceme", "Spike", "Panicle", "Cyme", "Corymb", "Globose head", "Verticillaster", "Succulent spike"])
+    flora_labels(mut w, "symmetry", ["Radial · 3", "Radial · 4", "Radial · 5", "Radial · 6", "Radial · many", "Bilateral · 3", "Bilateral · 4", "Bilateral · 5", "Bilateral · two lips", "Reduced · wind"])
+    flora_labels(mut w, "corolla", ["Free-petalled cup", "Rotate star", "Cruciform", "Papilionaceous", "Bilabiate", "Orchid labellum", "Campanulate", "Tubular funnel", "Ray and disc", "Spurred", "Hooded galea", "Iris falls", "Glume and lemma", "Apetalous bract"])
+    flora_labels(mut w, "stamenCarpel", ["A5 G(2) inferior", "A1 G(3) inferior · column", "A∞ G∞ superior", "A∞ G5 superior", "A6 G(3) superior", "A(9)+1 G1 superior", "A4+2 G(2) superior · tetradynamous", "A4 G(2) superior · didynamous", "A∞ G1 superior", "A3 G(3) inferior", "A3 G1 superior · wind", "A10 G(2) superior", "A5 G(2) superior", "A5 G(3) inferior", "A2 G(2) superior", "A5 G1 superior"])
+    flora_labels(mut w, "phyllotaxis", ["Spiral 137.5°", "Distichous 180°", "Decussate 90°", "Whorled", "Basal rosette", "Articulated stem"])
+    flora_labels(mut w, "leaf", ["Linear entire", "Lanceolate entire", "Ovate serrate", "Pinnate entire", "Pinnate serrate", "Bipinnate lacy", "Palmate lobed", "Trifoliate", "Cordate crenate", "Orbicular lobed", "Ensiform sword", "Succulent terete", "Spiny pinnatifid", "Lyrate pinnatifid", "Narrow revolute", "Reduced scale"])
+    flora_labels(mut w, "pigment", ["Chlorophyll green", "Flavonol white", "Carotenoid gold", "Pelargonidin scarlet", "Cyanidin crimson", "Delphinidin indigo", "Anthocyanin over carotenoid", "Betacyanin magenta"])
+    flora_labels(mut w, "pattern", ["Solid pale", "Solid mid", "Solid deep", "Dark central eye", "Pale centre halo", "Nectar guides", "Veined", "Spotted", "Checker tessellation", "Bicolour disc and ray", "Metallic speculum", "Picotee rim", "Flushed tip", "Marbled", "Translucent pale", "Glaucous bloom"])
+    flora_labels(mut w, "bloom", ["Early Feb", "Late Feb", "Early Mar", "Late Mar", "Early Apr", "Late Apr", "Early May", "Late May", "Early Jun", "Late Jun", "Early Jul", "Late Jul", "Early Aug", "Late Aug", "Early Sep", "Late Sep"])
+    let heights: Vec<u64> = [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220]
+    w.field("statureCm", heights)
+    w.end_object()
+}
+
+fn flora_numbers(mut w: std.json.Writer, key: str, values: [u8]) {
+    w.key(key)
+    w.begin_array()
+    for v in values { w.u64(v.to_u64()) }
+    w.end_array()
+}
+
+fn flora_plate(mut w: std.json.Writer, species: [SpeciesSpec], genera: [FloraGenus],
+               genus: u64, epithet: str, habitat: [u8; 4]) {
+    for sp in species {
+        if sp.genus_id == genus && sp.epithet == epithet {
+            let genome: [u8; 16] = [0; 16]
+            for k in 0..4 { genome[k] = habitat[k] }
+            genome[4] = genera[genus].token.to_u8()
+            for k in 0..10 { genome[5 + k] = sp.traits[k] }
+            genome[15] = 1
+            w.begin_object()
+            w.field_str("label", "${genera[genus].name} $epithet")
+            w.field_u64("genusId", genus)
+            flora_numbers(mut w, "genome", genome)
+            w.end_object()
+            return
+        }
+    }
+}
+
+pub fn flora_catalog_json() -> str {
+    let species = flora_species()
+    let genera = flora_genera()
+    let w = std.json.Writer.with_capacity(32768)
+    w.begin_object()
+    w.field_u64("worldWidth", WORLD_W)
+    w.field_u64("worldHeight", WORLD_H)
+    w.field_u64("plantCount", PLANT_COUNT)
+    w.field("families", flora_families())
+    w.field("genera", genera)
+    w.key("species")
+    w.begin_array()
+    for sp in species {
+        w.begin_object()
+        w.field_u64("genusId", sp.genus_id)
+        w.field_str("epithet", sp.epithet)
+        w.field_str("common", sp.common)
+        flora_numbers(mut w, "elev", sp.elev)
+        flora_numbers(mut w, "moist", sp.moist)
+        flora_numbers(mut w, "soil", sp.soil)
+        flora_numbers(mut w, "light", sp.light)
+        flora_numbers(mut w, "traits", sp.traits)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("fieldNames")
+    flora_field_names(mut w)
+    w.key("testPlates")
+    w.begin_array()
+    flora_plate(mut w, species, genera, 0, "vulgare", [2,4,5,6])
+    flora_plate(mut w, species, genera, 18, "carota", [1,2,6,7])
+    flora_plate(mut w, species, genera, 4, "apifera", [1,3,7,6])
+    flora_plate(mut w, species, genera, 17, "cracca", [2,4,4,6])
+    flora_plate(mut w, species, genera, 34, "media", [3,3,6,7])
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

@@ -1,0 +1,471 @@
+namespace naturgemalde
+
+const TRAIT_DOMAINS: [u8; 10] = [12, 10, 14, 16, 6, 16, 8, 16, 16, 16]
+
+test "all genus masks admit canonical and alternate morphs within trait domains" {
+    let masks = build_genus_masks()
+    assert masks.len() == 480
+    let species = flora_species()
+    for genus in 0..48 {
+        for k in 0..10 {
+            let bits = masks[genus * 10 + k].to_u64()
+            assert bits > 0 && bits < (1u64 << TRAIT_DOMAINS[k].to_u64())
+            // Every set bit needs a witness. This catches over-permissive
+            // unions even when all the canonical rows pass the masks.
+            for v in 0..TRAIT_DOMAINS[k].to_u64() {
+                let allowed = false
+                for sp in species {
+                    if sp.genus_id != genus { continue }
+                    let base = sp.traits[k].to_u64()
+                    if v == base || (k >= 8 && v <= base + 1 && base <= v + 1)
+                        || (k == 6 && v == sp.alt_pigment.to_u64())
+                        || (k == 7 && v == sp.alt_pattern.to_u64()) { allowed = true }
+                }
+                assert ((bits & (1u64 << v)) != 0) == allowed
+            }
+        }
+        let pigments = masks[genus * 10 + 6]
+        if genus >= 45 { assert (pigments & 120) == 0 }
+        assert ((pigments & 128) != 0) == (genus >= 45)
+    }
+    // The diagnostic organs are fixed even when the genus has several morphs.
+    assert masks[0] == 2 && masks[2] == 256       // Leucanthemum: capitulum, rays
+    assert masks[42] == 32 && masks[43] == 2      // Ophrys: lip, column
+    assert masks[102] == 512                     // Aquilegia: spurs
+    assert masks[112] == 1024                    // Aconitum: helmet
+    assert masks[132] == 64 && masks[133] == 16  // Fritillaria: bell, six stamens
+    assert masks[172] == 8 && masks[173] == 32    // Vicia: papilionaceous, 9+1
+    assert masks[180] == 8 && masks[185] == 32    // Daucus: compound umbel, lacy leaf
+    assert masks[242] == 16 && masks[243] == 16384 // Salvia: lips, two stamens
+    assert masks[302] == 2048 && masks[305] == 1024 // Iris: falls, sword leaves
+    assert masks[450] == 2048 && masks[454] == 32 // Salicornia: articulated stem
+    assert masks[341] == 512 && masks[342] == 4096 // Briza: wind, glumes
+    for s in species {
+        assert s.alt_pigment < 8 && s.alt_pattern < 16
+        if s.genus_id < 45 {
+            assert s.traits[6] != 7 && s.alt_pigment != 7
+        } else {
+            assert s.traits[6] <= 2 || s.traits[6] == 7
+            assert s.alt_pigment <= 2 || s.alt_pigment == 7
+        }
+        let base = s.genus_id * 10
+        assert (masks[base + 6].to_u64() & (1u64 << s.alt_pigment.to_u64())) != 0
+        assert (masks[base + 7].to_u64() & (1u64 << s.alt_pattern.to_u64())) != 0
+        for k in 0..10 {
+            let legal = masks[s.genus_id * 10 + k].to_u64()
+            assert (legal & (1u64 << s.traits[k].to_u64())) != 0
+        }
+    }
+}
+
+test "flora catalog covers all 48 genera with valid habitat and trait domains" {
+    let species = flora_species()
+    assert species.len() == 121
+    let names = Set.new<str>()
+    let counts: [u64; 48] = [0; 48]
+    for s in species {
+        assert s.genus_id < 48
+        counts[s.genus_id] += 1
+        if !names.insert("${s.genus_id} ${s.epithet}") {
+            assert s.genus_id == 35 && s.epithet == "stricta"
+        }
+        assert !s.epithet.is_empty() && !s.common.is_empty()
+        assert s.elev[0] <= s.elev[1] && s.elev[1] < 8
+        assert s.moist[0] <= s.moist[1] && s.moist[1] < 8
+        assert s.soil[0] <= s.soil[1] && s.soil[1] < 8
+        assert s.light[0] <= s.light[1] && s.light[1] < 8
+        for k in 0..10 {
+            assert s.traits[k] < TRAIT_DOMAINS[k]
+        }
+    }
+    assert names.len() == 120
+    assert counts[35] == 2
+    for genus in 0..48 {
+        assert counts[genus] >= 2
+    }
+}
+
+test "reference species have diagnostic floral anatomy" {
+    let species = flora_species()
+    let found: u64 = 0
+    for sp in species {
+        if sp.genus_id == 0 && sp.epithet == "vulgare" {
+            let daisy: [u8; 10] = [1, 4, 8, 0, 4, 13, 1, 9, 8, 7]
+            for k in 0..10 { assert sp.traits[k] == daisy[k] }
+            found |= 1
+        }
+        if sp.genus_id == 4 && sp.epithet == "apifera" {
+            assert sp.traits[1] == 5 && sp.traits[2] == 5 && sp.traits[3] == 1
+            assert sp.traits[7] == 10
+            found |= 2
+        }
+        if sp.genus_id == 11 && sp.epithet == "napellus" {
+            assert sp.traits[1] == 7 && sp.traits[2] == 10
+            found |= 32
+        }
+        if sp.genus_id == 17 && sp.epithet == "cracca" {
+            assert sp.traits[0] == 4 && sp.traits[1] == 7
+            assert sp.traits[2] == 3 && sp.traits[3] == 5
+            found |= 4
+        }
+        if sp.genus_id == 18 && sp.epithet == "carota" {
+            assert sp.traits[0] == 3 && sp.traits[1] == 2
+            assert sp.traits[3] == 0 && sp.traits[5] == 5
+            found |= 8
+        }
+        if sp.genus_id == 34 && sp.epithet == "media" {
+            assert sp.traits[0] == 6 && sp.traits[1] == 9
+            assert sp.traits[2] == 12 && sp.traits[3] == 10
+            assert sp.traits[4] == 1 && sp.traits[5] == 0
+            found |= 16
+        }
+    }
+    assert found == 63
+}
+
+test "selection mode query spellings and fallback" {
+    assert parse_selection_mode("balanced") == .Balanced
+    assert parse_selection_mode("unknown") == .Balanced
+    assert parse_selection_mode("pollinatorLoss") == .PollinatorLoss
+    assert parse_selection_mode("pollinator_loss") == .PollinatorLoss
+    assert parse_selection_mode("pollinator-loss") == .PollinatorLoss
+    assert parse_selection_mode("alpineRadiation") == .AlpineRadiation
+    assert parse_selection_mode("alpine_radiation") == .AlpineRadiation
+    assert parse_selection_mode("alpine-radiation") == .AlpineRadiation
+    assert parse_selection_mode("wetlandSurge") == .WetlandSurge
+    assert parse_selection_mode("wetland_surge") == .WetlandSurge
+    assert parse_selection_mode("wetland-surge") == .WetlandSurge
+    assert parse_selection_mode("meadowFire") == .MeadowFire
+    assert parse_selection_mode("meadow_fire") == .MeadowFire
+    assert parse_selection_mode("meadow-fire") == .MeadowFire
+}
+
+// Decode with the wire alphabet from SPEC, independently of the generator.
+fn corpus_statistics(mode: SelectionMode) -> [u64; 4] needs { std.test.Asserts } {
+    let alphabet = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz-_"
+    let decode: [u8; 256] = [255; 256]
+    for i in 0..64 { decode[alphabet.byte(i).to_u64()] = i.to_u8() }
+    let masks = build_genus_masks()
+    let corpus = generate_botanical_corpus(7243, 8192, mode)
+    assert corpus.len() == 8192 * 16
+    let stats: [u64; 4] = [0; 4]
+    let seen: [bool; 48] = [false; 48]
+    for row in 0..8192 {
+        let i = row * 16
+        assert corpus[i + 15] == 10
+        for k in 0..4 { assert decode[corpus[i + k].to_u64()] < 8 }
+        let token = decode[corpus[i + 4].to_u64()].to_u64()
+        assert token >= 16 && token < 64
+        let g = token - 16
+        seen[g] = true
+        for k in 0..10 {
+            let value = decode[corpus[i + 5 + k].to_u64()]
+            assert value < TRAIT_DOMAINS[k]
+            assert (masks[g * 10 + k].to_u64() & (1u64 << value.to_u64())) != 0
+        }
+        if g / 3 == 11 || g / 3 == 15 { stats[0] += 1 }
+        if corpus[i] >= 54 { stats[1] += 1 }
+        if corpus[i + 1] >= 54 { stats[2] += 1 }
+        if g == 27 || g == 1 || g == 15 || g == 33 { stats[3] += 1 }
+    }
+    for g in 0..48 { assert seen[g] }
+    stats
+}
+
+test "selection shifts the corpus while retaining every genus and only legal tokens" {
+    let base = corpus_statistics(.Balanced)
+    let loss = corpus_statistics(.PollinatorLoss)
+    let alpine = corpus_statistics(.AlpineRadiation)
+    let wet = corpus_statistics(.WetlandSurge)
+    let fire = corpus_statistics(.MeadowFire)
+    assert loss[0] * 4 > base[0] * 5
+    assert alpine[1] * 4 > base[1] * 5
+    assert wet[2] * 4 > base[2] * 5
+    assert fire[3] * 4 > base[3] * 5
+}
+
+test "Geum hybrids inherit contrasting floral characters in the parents' contact zone" {
+    // Under pollinator loss the only surviving crossing pairs are Geum.
+    // Water Avens has a nodding, flushed bell; both other species have gold cups.
+    let corpus = generate_botanical_corpus(472, 5000, .PollinatorLoss)
+    let hybrids: u64 = 0
+    for row in 0..5000 {
+        let i = row * 16
+        if corpus[i + 4] != 72 { continue } // H = Geum
+        let bell = corpus[i + 7] == 54
+        let gold = corpus[i + 11] == 50
+        if bell == gold {
+            hybrids += 1
+            assert corpus[i + 1] == 52 || corpus[i + 1] == 53 // moisture 4..5
+        }
+    }
+    assert hybrids == 200
+}
+
+test "corpus is repeatable by seed including zero and respects empty requests" {
+    assert generate_botanical_corpus(42, 0, .Balanced).is_empty()
+    let sample = generate_botanical_corpus(0, 128, .Balanced)
+    assert sample == generate_botanical_corpus(0, 128, .Balanced)
+    assert sample != generate_botanical_corpus(42, 128, .Balanced)
+}
+
+// Index the union of inclusive species envelopes once, not once per slot.
+fn niche_index(e: u64, m: u64, s: u64, l: u64) -> u64 {
+    ((e * 8 + m) * 8 + s) * 8 + l
+}
+
+fn covered_niches() -> [bool; 4096] {
+    let covered: [bool; 4096] = [false; 4096]
+    let species = flora_species()
+    for sp in species {
+        for e in sp.elev[0].to_u64()..=sp.elev[1].to_u64() {
+            for m in sp.moist[0].to_u64()..=sp.moist[1].to_u64() {
+                for s in sp.soil[0].to_u64()..=sp.soil[1].to_u64() {
+                    for l in sp.light[0].to_u64()..=sp.light[1].to_u64() {
+                        covered[niche_index(e, m, s, l)] = true
+                    }
+                }
+            }
+        }
+    }
+    covered
+}
+
+fn check_habitat_coverage(grid: [u8]) needs { std.test.Asserts } {
+    let covered = covered_niches()
+    assert grid.len() == 2097152
+    let missing: u64 = 0
+    for slot in 0..524288 {
+        let i = slot * 4
+        let e = grid[i].to_u64()
+        let m = grid[i + 1].to_u64()
+        let s = grid[i + 2].to_u64()
+        let l = grid[i + 3].to_u64()
+        assert e < 8 && m < 8 && s < 8 && l < 8
+        if !covered[niche_index(e, m, s, l)] { missing += 1 }
+    }
+    assert missing == 0
+}
+
+// Compare local and distant samples in the same column so the elevation
+// gradient cannot account for the autocorrelation of the other three bands.
+fn check_spatial_variation(grid: [u8]) needs { std.test.Asserts } {
+    let near: [u64; 4] = [0; 4]
+    let far: [u64; 4] = [0; 4]
+    let west: [u64; 4] = [0; 4]
+    let east: [u64; 4] = [0; 4]
+    for y in 0..512 {
+        for k in 0..4 {
+            west[k] += grid[y * 4096 + k].to_u64()
+            east[k] += grid[y * 4096 + 4092 + k].to_u64()
+        }
+        if y < 256 {
+            for x in 0..1024 {
+                let i = (y * 1024 + x) * 4
+                for k in 1..4 {
+                    if grid[i + k] != grid[i + 4096 + k] { near[k] += 1 }
+                    if grid[i + k] != grid[i + 256 * 4096 + k] { far[k] += 1 }
+                }
+            }
+        }
+    }
+    assert west[0] < 512 && east[0] > 6 * 512
+    assert west[1] > east[1]
+    for k in 1..4 {
+        assert far[k] > 26214
+        assert near[k] * 2 < far[k]
+    }
+}
+
+fn check_warming(normal: [u8], warm: [u8]) needs { std.test.Asserts } {
+    assert normal.len() == 2097152 && warm.len() == 2097152
+    let cold_total: u64 = 0
+    let warm_total: u64 = 0
+    for slot in 0..524288 {
+        let i = slot * 4
+        assert warm[i] <= normal[i]
+        cold_total += normal[i].to_u64()
+        warm_total += warm[i].to_u64()
+    }
+    assert warm_total < cold_total
+    // With 308 m of warming, an unclamped 300 m band drops by one or two.
+    // The summit crosses 2100 m at 300/154 degrees, not at a whole degree.
+    assert transect_habitat(1023, 200, 1.94, 0)[0] == 7
+    assert transect_habitat(1023, 200, 1.95, 0)[0] == 6
+    assert transect_habitat(0, 200, 2.0, 0)[0] == 0
+}
+
+test "packed habitat is row major with contiguous niches from the marsh to the scree" {
+    let grid = build_habitat_buffer(0.0, 0)
+    assert grid.len() == 2097152
+    for y in 0..512 {
+        let bands: u64 = 0
+        for column in 0..1024 {
+            let elevation = grid[(1024 * y + column) * 4]
+            assert elevation < 8
+            bands |= 1u64 << elevation.to_u64()
+        }
+        assert bands == 255
+        let x = (y * 193) % 1024
+        let point = transect_habitat(x, y, 0.0, 0)
+        for k in 0..4 { assert grid[(1024 * y + x) * 4 + k] == point[k] }
+    }
+    check_spatial_variation(grid)
+    check_habitat_coverage(grid)
+}
+
+test "warming lowers effective elevation and canopy shade reduces woodland light" {
+    let normal = build_habitat_buffer(0.0, 0)
+    let warm = build_habitat_buffer(2.0, 0)
+    check_warming(normal, warm)
+    check_habitat_coverage(warm)
+    check_habitat_coverage(build_habitat_buffer(0.0, 4))
+    check_habitat_coverage(build_habitat_buffer(-2.0, 4))
+    let darker: u64 = 0
+    for y in 0..512 {
+        let shade = transect_habitat(512, y, 0.0, 3)
+        let i = (y * 1024 + 512) * 4
+        for k in 0..3 { assert shade[k] == normal[i + k] }
+        assert shade[3] <= normal[i + 3]
+        if shade[3] < normal[i + 3] { darker += 1 }
+    }
+    assert darker > 256
+}
+
+test "genus draws have uniform marginals and local correlation controlled by rho" {
+    let bins: [u64; 10] = [0; 10]
+    let nearby: f64 = 0.0
+    let distant: f64 = 0.0
+    let independent: f64 = 0.0
+    let total: f64 = 0.0
+    let squares: f64 = 0.0
+    for i in 0..32768 {
+        let x = (i % 256) * 3
+        let y = (i / 256) * 4
+        let u = spatial_genus_u(x, y, 1729, 0.72)
+        assert u > 0.0001 && u < 0.9999
+        bins[(u * 10.0).to_u64()] += 1
+        let centered = u.to_f64() - 0.5
+        total += u.to_f64()
+        squares += centered * centered
+        nearby += centered * (spatial_genus_u(x + 1, y, 1729, 0.72).to_f64() - 0.5)
+        distant += centered * (spatial_genus_u(x + 256, y, 1729, 0.72).to_f64() - 0.5)
+        let iid = spatial_genus_u(x, y, 1729, 0.0).to_f64() - 0.5
+        independent += iid * (spatial_genus_u(x + 1, y, 1729, 0.0).to_f64() - 0.5)
+    }
+    assert total / 32768.0 > 0.46 && total / 32768.0 < 0.54
+    for k in 0..10 { assert bins[k] > 2400 && bins[k] < 4200 }
+    assert nearby / squares > 0.5 && nearby / squares < 0.9
+    assert (distant / squares).abs() < 0.15
+    assert (independent / squares).abs() < 0.05
+    let sample = spatial_genus_u(15, 32, 1, 0.72)
+    assert sample == spatial_genus_u(15, 32, 1, 0.72)
+    assert sample != spatial_genus_u(15, 32, 2, 0.72)
+}
+
+fn json_count(mut array: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let count: u64 = 0
+    while array.next_elem()? is .Some(_) { count += 1 }
+    count
+}
+
+test "flora JSON exposes the complete taxonomy, field dictionary and reference plates" {
+    let json = flora_catalog_json()
+    let root = std.json.Cursor.new(json)
+    assert root.field("worldWidth")?.as_u64()? == 1024
+    assert root.field("worldHeight")?.as_u64()? == 512
+    assert root.field("plantCount")?.as_u64()? == 524288
+    let families = root.field("families")?
+    let family_count: u64 = 0
+    while families.next_elem()? is .Some(family) {
+        assert family.field("id")?.as_u64()? == family_count
+        assert !family.field("name")?.as_str()?.is_empty()
+        assert !family.field("formula")?.as_str()?.is_empty()
+        assert !family.field("notes")?.as_str()?.is_empty()
+        family_count += 1
+    }
+    assert family_count == 16
+    let genera = root.field("genera")?
+    let genus_count: u64 = 0
+    while genera.next_elem()? is .Some(genus) {
+        assert genus.field("id")?.as_u64()? == genus_count
+        assert genus.field("token")?.as_u64()? == genus_count + 16
+        assert genus.field("familyId")?.as_u64()? == genus_count / 3
+        assert !genus.field("name")?.as_str()?.is_empty()
+        assert !genus.field("common")?.as_str()?.is_empty()
+        genus_count += 1
+    }
+    assert genus_count == 48
+    let species = flora_species()
+    let rows = root.field("species")?
+    let count: u64 = 0
+    while rows.next_elem()? is .Some(row) {
+        assert row.field("genusId")?.as_u64()? == species[count].genus_id
+        assert row.field("epithet")?.as_str()? == species[count].epithet
+        assert row.field("common")?.as_str()? == species[count].common
+        let elev = row.field("elev")?.decode<Vec<u8>>()?
+        let moist = row.field("moist")?.decode<Vec<u8>>()?
+        let soil = row.field("soil")?.decode<Vec<u8>>()?
+        let light = row.field("light")?.decode<Vec<u8>>()?
+        assert elev.len() == 2 && moist.len() == 2 && soil.len() == 2 && light.len() == 2
+        for end in 0..2 {
+            assert elev[end] == species[count].elev[end]
+            assert moist[end] == species[count].moist[end]
+            assert soil[end] == species[count].soil[end]
+            assert light[end] == species[count].light[end]
+        }
+        let traits = row.field("traits")?.decode<Vec<u8>>()?
+        assert traits.len() == 10
+        for k in 0..10 { assert traits[k] == species[count].traits[k] }
+        count += 1
+    }
+    assert count == species.len()
+    let fields = root.field("fieldNames")?
+    let names: Vec<str> = ["inflorescence", "symmetry", "corolla", "stamenCarpel", "phyllotaxis", "leaf", "pigment", "pattern", "bloom", "statureCm"]
+    for k in 0..10 {
+        let labels = fields.field(names[k])?
+        assert json_count(mut labels)? == TRAIT_DOMAINS[k].to_u64()
+    }
+    let heights = fields.field("statureCm")?.decode<Vec<u64>>()?
+    let expected_heights: [u64; 16] = [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220]
+    for k in 0..16 { assert heights[k] == expected_heights[k] }
+    let masks = build_genus_masks()
+    let plates = root.field("testPlates")?
+    let expected: Vec<str> = ["Leucanthemum vulgare", "Daucus carota", "Ophrys apifera", "Vicia cracca", "Briza media"]
+    let genus_ids: [u64; 5] = [0, 18, 4, 17, 34]
+    let seen: [bool; 5] = [false; 5]
+    while plates.next_elem()? is .Some(plate) {
+        let label = plate.field("label")?.as_str()?
+        let genus = plate.field("genusId")?.as_u64()?
+        let genome = plate.field("genome")?.decode<Vec<u8>>()?
+        assert genome.len() == 16
+        assert genus < 48 && genome[4].to_u64() == genus + 16 && genome[15] == 1
+        for k in 0..10 {
+            let value = genome[5 + k]
+            assert value < TRAIT_DOMAINS[k]
+            assert (masks[genus * 10 + k].to_u64() & (1u64 << value.to_u64())) != 0
+        }
+        let matches_species = false
+        for sp in species {
+            if sp.genus_id != genus || !label.ends_with(" ${sp.epithet}") { continue }
+            assert genome[0] >= sp.elev[0] && genome[0] <= sp.elev[1]
+            assert genome[1] >= sp.moist[0] && genome[1] <= sp.moist[1]
+            assert genome[2] >= sp.soil[0] && genome[2] <= sp.soil[1]
+            assert genome[3] >= sp.light[0] && genome[3] <= sp.light[1]
+            for k in 0..10 { assert genome[k + 5] == sp.traits[k] }
+            matches_species = true
+        }
+        assert matches_species
+        for i in 0..5 {
+            if expected[i] == label {
+                assert genus == genus_ids[i]
+                seen[i] = true
+            }
+        }
+        if label == "Leucanthemum vulgare" {
+            let daisy: [u8; 16] = [2, 4, 5, 6, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+            for k in 0..16 { assert genome[k] == daisy[k] }
+        }
+    }
+    for i in 0..5 { assert seen[i] }
+}
