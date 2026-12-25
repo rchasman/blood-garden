@@ -491,21 +491,27 @@ priv fn trait_labels(index: u64) -> Vec<str> {
     }
 }
 
-priv fn genome_text(g: [u8]) -> str {
+priv fn genome_text(g: [u8], html: bool) -> str {
     let symbols: Vec<str> = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
         "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
         "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "g", "h", "i", "j", "k", "l",
         "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "-", "_",
-        "!", "\"", "#", "&#36;", "%", "&amp;", "'", "(", ")", "*", "+", ",", ".", "/", ":", ";",
-        "&lt;", "=", "&gt;", "@", "[", "\\", "]", "^", "`", "{", "|", "}", "~", "£", "§", "µ",
+        "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", ".", "/", ":", ";",
+        "<", "=", ">", "@", "[", "\\", "]", "^", "`", "{", "|", "}", "~", "£", "§", "µ",
     ]
+    if html {
+        symbols[67] = "&#36;"
+        symbols[69] = "&amp;"
+        symbols[80] = "&lt;"
+        symbols[82] = "&gt;"
+    }
     let text = ""
     for i in 0..15 { text.push(symbols[g[i].to_u64()]) }
     text
 }
 
-priv fn match_species(g: [u8], name: str) -> (str, str) {
+priv fn closest_species(g: [u8]) -> (u64, str, str) {
     let candidates = species(g[4])
     let best = 11u64
     let closest = 0u64
@@ -516,15 +522,48 @@ priv fn match_species(g: [u8], name: str) -> (str, str) {
         }
         if distance < best { best = distance; closest = i }
     }
+    if best > 2 { return (best, "", "") }
+    (best, candidates[closest].epithet.clone(), candidates[closest].common.clone())
+}
+
+priv fn match_species(g: [u8], name: str) -> (str, str) {
+    let id = closest_species(g)
+    let best = id.0
     if best > 2 { return ("<i>$name</i> sp.", "Novel Blood recombination") }
-    let epithet = candidates[closest].epithet.clone()
-    if best == 0 { return ("<i>$name $epithet</i>", candidates[closest].common.clone()) }
+    let epithet = id.1
+    if best == 0 { return ("<i>$name $epithet</i>", id.2) }
     let note = if best == 1 { "1 trait differs" } else { "2 traits differ" }
     ("<i>$name</i> cf. <i>$epithet</i>", "Closest species: $name $epithet ($note)")
 }
 
+priv fn valid_genome(g: [u8]) -> bool {
+    if g.len() != 16 || g[4] < 16 || g[4] > 95 || g[9] >= 6 || g[11] >= 8 { return false }
+    for i in 0..4 { if g[i] >= 8 { return false } }
+    for i in 5..15 { if g[i] >= 16 { return false } }
+    true
+}
+
+@export("bg_format_tape_line")
+pub fn bg_format_tape_line(genome16: [u8], mut out_utf8: [u8]) -> u32 {
+    if !valid_genome(genome16) { return 0 }
+    let taxon = genus(genome16[4])
+    let id = closest_species(genome16)
+    let line = "${genome_text(genome16, false)} · ${taxon.0} "
+    if id.0 > 2 { line.push("sp.") } else {
+        if id.0 > 0 { line.push("cf. ") }
+        line.push(id.1)
+    }
+    write_utf8(line, mut out_utf8)
+}
+
+fn write_utf8(text: str, mut out: [u8]) -> u32 {
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}
+
 fn format_specimen(g: [u8], epoch: u32) -> str {
-    if g.len() != 16 || g[4] < 16 || g[4] > 95 || g[14] >= 16 { return "" }
+    if !valid_genome(g) { return "" }
     let taxon = genus(g[4])
     let family_info = family(taxon.1)
     let id = match_species(g, taxon.0)
@@ -533,7 +572,6 @@ fn format_specimen(g: [u8], epoch: u32) -> str {
     html.push("<h3>Ellenberg coordinates</h3><div class=\"coordinates\">")
     let axes: Vec<str> = ["Elev", "Moisture F", "Soil R", "Light L"]
     for i in 0..4 {
-        if g[i] >= 8 { return "" }
         let level = (g[i].to_u64() + 1) * 125
         html.push("<div>${axes[i]}<span style=\"--level:${level / 10}.${level % 10}%\"></span><b>${g[i]}</b></div>")
     }
@@ -542,7 +580,6 @@ fn format_specimen(g: [u8], epoch: u32) -> str {
     for i in 0..9 {
         let labels = trait_labels(i)
         let token = g[5 + i].to_u64()
-        if token >= labels.len() { return "" }
         html.push("<tr><th scope=\"row\">${fields[i]}</th><td>${labels[token]}</td></tr>")
     }
     let heights: [u64; 16] = [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220]
@@ -553,6 +590,6 @@ fn format_specimen(g: [u8], epoch: u32) -> str {
     let height = 1000 * cm / extent
     html.push("<tr><th scope=\"row\">Stature</th><td>$cm cm</td></tr></tbody></table>")
     html.push("<div class=\"scale\" aria-label=\"Stature scale\" style=\"--height:${height / 10}.${height % 10}%\"><span>0</span><i></i><span>$extent cm</span></div>")
-    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span></div>")
+    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g, true)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span></div>")
     html
 }

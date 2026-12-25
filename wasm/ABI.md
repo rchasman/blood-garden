@@ -20,9 +20,10 @@ relative to the canvas, and seconds for all times. `S` means `!B[512]`.
 | `bg_tick(S, dt:f, now:f, !B[304], !F[4], !F[25])` | Write Frame, Placement and impacts. Return signal mask below. Use a monotonic clock. |
 | `bg_wheel(S, deltaY:f, deltaMode, x:f, y:f)` | Zoom around cursor. Modes 0 pixels, 1 lines, 2 pages. |
 | `bg_pointer_down(S, x:f, y:f)` | Begin primary pointer gesture. |
-| `bg_pointer_move(S, x:f, y:f)` | 1 while panning after 5 CSS pixels, else 0. Also tracks lantern. |
-| `bg_pointer_up(S, x:f, y:f, !F[3])` | 0 no action, 1 pick virtual `[u,v]`, 2 launched `[worldX,worldY,radius]`. Up to eight in flight. A full pool accepts another throw after the oldest impact. |
-| `bg_set_tool(S, tool)` | 0 inspect, 1 lantern, 2 fireball. |
+| `bg_pointer_move(S, x:f, y:f)` | 1 while panning from 5 CSS pixels, else 0. Tracks lantern. Does not paint. |
+| `bg_pointer_move_tool(S, x:f, y:f, !F[3])` | Use instead of `bg_pointer_move` to paint. 0 idle, 1 pan, 4 River stamp, 5 Ridge stamp. |
+| `bg_pointer_up(S, x:f, y:f, !F[3])` | 0 no action, 1 pick virtual `[u,v]`, 2 launch fireball, 3 breed, 4 river, 5 ridge, 6 seed empire. |
+| `bg_set_tool(S, tool)` | 0 Inspect, 1 Lantern, 2 Fireball, 3 Breed, 4 River, 5 Ridge, 6 Empire. Changing tools cancels the gesture. |
 | `bg_set_wind(S, speed:f)` | Clamp to -3..3. |
 | `bg_set_turnover(S, mode)` | 0 natural, 1 wave, 2 snap. Cancel current wave timer. |
 | `bg_set_uploading(S, flag)` | 1 while staging, 0 when complete. |
@@ -31,7 +32,17 @@ relative to the canvas, and seconds for all times. `S` means `!B[512]`.
 | `bg_select_slot(S, slot:i, fly)` | Select 0..524287 or clear with -1. Nonzero fly animates to the cell or back to the saved view. |
 | `bg_reset_view(S)` | Clear selection and fly to overview. |
 | `bg_parse_fire(B[n], !U[524288], !U[p], !B[16*p], !U[5])` | 1 success, 0 invalid packet or insufficient capacity. See below. |
+| `bg_parse_patch(B[n], !U[p], !B[16*p], !U[3])` | BGPT: return packet count. Copy up to `p` slot/genome pairs. |
+| `bg_parse_empires(B[n], !U[524288], !U[p], !B[16*p], !U[11])` | BGEM: return change count. Supply `p` at least the change count. |
+| `bg_clear_empires(!U[524288])` | Clear bits 25..27 of every fire state word. Returns void. |
+| `bg_format_tape_line(B[16], !B[capacity])` | Plain UTF-8 byte count, no NUL. Use 96 bytes. Zero on invalid genome or insufficient capacity. |
 | `bg_format_specimen(B[16], epoch, !B[capacity])` | UTF-8 byte count for `#plate` inner HTML, no NUL. Use 4096 bytes. Zero on invalid genome or insufficient capacity. |
+
+Pointer actions 2..6 write `[worldX,worldY,radius]` in cells. Fireball supports
+up to eight in flight. A full pool accepts another throw after the oldest impact.
+Tools 3..6 use `clamp(26 / (2^zoom * 0.35), 8, 42)`. River and Ridge stamp
+at least 2.5 cells from pointer down or the last stamp. Release stamps only
+if no move stamped. Other tools pan on drag and suppress the click.
 
 Setters and initialization return void. The tick mask combines `1` impact
 (POST `/api/fire/ignite` once per impact), `2` rung changed,
@@ -60,7 +71,7 @@ Packed bits 0..5 and 8..13 are lattice phases, 16..19 cohort, 20 burning.
 The first `fireballCount` vectors contain `[worldX, worldY, visualRadius, intensity]`
 for flying and fading orbs. Placement is 16 bytes: f32 left, top, scale, contain (0 for cover).
 
-## Fire packets and specimens
+## Packet and text formats
 
 BGFR is `BGFR`, three LE u32 counts (fire, pioneer, active), then 8-byte fire
 records (slot, heat/ash/steam/flags bytes) and 20-byte pioneer records (slot,
@@ -69,6 +80,25 @@ Pioneers clear the death bit. Summary is `[fireCount,pioneerCount,remainingActiv
 minDirtySlot,maxDirtySlot]` with **inclusive** bounds. Skip an empty range
 `[524288,0]`; otherwise upload words `min..max+1` at byte offset `4*min`.
 Pioneer slots and genomes are parallel outputs in packet order.
+
+BGFR replaces bits 0..24 only. BGEM replaces bits 25..27 only, using the low
+three bits of each empire ID. Both preserve reserved bits 28..31.
+
+BGPT and BGEM begin with ASCII magic and three LE u32 summary words. Both
+return zero on invalid magic, length, slot or insufficient required capacity
+without changing outputs. A valid empty packet also returns zero and writes
+the summary. Counts refer to the full packet, even for a partial BGPT copy.
+
+- BGPT: `[count,tokensDecoded,flags]`, followed by `count` 20-byte records
+  `(slot:u32, genome16)`. Copy the prefix that fits both output slices.
+- BGEM: `[changeCount,activeEmpires,tokensScored]`, six u32 territory counts,
+  then `changeCount` 24-byte records `(slot:u32, empireId:u8, pad[3], genome16)`.
+  Summary: `[changeCount,activeEmpires,tokensScored,minDirtySlot,maxDirtySlot,
+  territory0,territory1,territory2,territory3,territory4,territory5]`. Dirty
+  bounds follow BGFR. Call `bg_clear_empires` for a full reset.
+
+Tape lines use 15 raw genome symbols, ` · ` and a plain species identification:
+`Genus species`, `Genus cf. species` or `Genus sp.`. Render as text, not HTML.
 
 The embedded key contains 80 genera, 28 family groups and 179 species across
 187 phenotype records. Matching ignores habitat and generation. No catalog
