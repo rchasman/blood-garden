@@ -57,7 +57,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let g = genome(slot);
     if (g.w >> 24u == 0u) { return; }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
-    var center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter) * frame.pitch) - frame.cameraPx);
+    var center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
     if (frame.plateGalleryMode != 0u) {
         if (frame.plateCount <= 5u) {
             center = screen/2 + vec2i((i32(slot) - i32(frame.plateCount)/2) * 208, 0);
@@ -67,51 +67,74 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             center = screen/2 + vec2i((col - 2) * 212, (row * 2 - 1) * 145);
         }
     }
-    let s = side();
+    let s = u32(drawBox());
     let origin = center - vec2i(i32(s / 2u));
     let pad = vec2i(i32(ceil(abs(frame.windPx))), 0);
     if (any(origin >= screen + pad) || any(origin + vec2i(i32(s)) <= -pad)) { return; }
-    // Direct-mapped torus: even at the widest field of each octave, the
-    // visible rectangle is narrower and shorter than a complete cache wrap.
-    let stride = 4096u / s;
-    let tile = (cell.y % stride) * stride + (cell.x % stride);
-    let g01 = select(state.growth,1.,focused(slot));
-    var ready = 0.;
-    if frame.rung!=0u {
-        let key = vec2u(slot | (frame.rung << 22u), state.flags >> 8u);
-        if all(tags[tile]==key) { ready = 1.; }
-        else {
+    let want = bakeRung();
+    let wantTile = tileIndex(want,cell);
+    let wantTag = TAG_BASE[want] + wantTile;
+    var key = vec2u(slot,state.flags >> 8u);
+    if frame.plateGalleryMode != 0u { key = vec2u(slot | 0x80000u,0u); }
+    else if frame.custom != 0u && focused(slot) { key = vec2u(slot | 0x100000u,frame.custom); }
+    var usedRung = want;
+    var ready = all(tags[wantTag] == key);
+    if !ready {
+        for (var d = 1u; d <= 5u; d++) {
+            let hi = want + d;
+            if hi <= 6u && all(tags[TAG_BASE[hi] + tileIndex(hi,cell)] == key) {
+                usedRung = hi;
+                ready = true;
+                break;
+            }
+            if want > d {
+                let lo = want - d;
+                if all(tags[TAG_BASE[lo] + tileIndex(lo,cell)] == key) {
+                    usedRung = lo;
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        let zoomingOut = usedRung > want;
+        let mask = select(7u, 15u, zoomingOut);
+        if !ready || ((state.seed ^ (frame.packed >> 16u)) & mask) == 0u {
             let miss = atomicAdd(&jobs.missCount,1u);
-            if miss<frame.bakeCap {
+            if miss < frame.bakeCap {
                 jobs.misses[miss] = slot;
-                tags[tile] = key;
-                ready = 1.;
+                tags[wantTag] = key;
+                usedRung = want;
+                ready = true;
             }
         }
     }
+    let g01 = select(state.growth,1.,focused(slot));
+    let tile = tileIndex(usedRung,cell) | (select(usedRung,0u,frame.rung==0u) << 24u);
     var apex = vec2f(0.);
     var tip = vec2f(0.);
     if frame.rung!=0u {
-        apex = stemApex(g,slot);
+        let sourceSide = 2u << usedRung;
+        apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
         let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
-        tip = stemPoint(g,slot,h);
+        tip = stemPoint(g,slot,h,sourceSide);
     }
     let sigma = smoothstep(0.42,0.74,g01);
     let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
     let wither = select(0.,smoothstep(0.,0.9,state.age),(state.flags & 2u)!=0u && !focused(slot));
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
-                     pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,ready)));
+                     pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,f32(ready))));
     views[slot] = View(origin,tile,g01,pose);
     jobs.visible[atomicAdd(&jobs.visibleCount,1u)] = slot;
 }
 
 @compute @workgroup_size(1)
 fn prepareDispatch() {
-    let area = side() * side();
+    let bakeSide = 2u << bakeRung();
+    let box = u32(drawBox());
     dispatches[0] = 256u;
-    dispatches[1] = (min(atomicLoad(&jobs.missCount),frame.bakeCap) * area + 16383u) / 16384u;
+    dispatches[1] = (min(atomicLoad(&jobs.missCount),frame.bakeCap) * bakeSide * bakeSide + 16383u) / 16384u;
     dispatches[2] = 1u;
     dispatches[3] = 256u;
-    dispatches[4] = (atomicLoad(&jobs.visibleCount) * area + 16383u) / 16384u;
+    dispatches[4] = (atomicLoad(&jobs.visibleCount) * box * box + 16383u) / 16384u;
     dispatches[5] = 1u;
 }

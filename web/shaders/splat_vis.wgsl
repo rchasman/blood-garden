@@ -28,13 +28,14 @@ fn splatOverview(@builtin(global_invocation_id) id: vec3u) {
 
 @compute @workgroup_size(8, 8)
 fn splatTiles(@builtin(global_invocation_id) id: vec3u) {
-    let task = pixelJob(id);
+    let task = pixelJob(id,u32(drawBox()));
     if (task.z >= atomicLoad(&jobs.visibleCount)) { return; }
     let slot = jobs.visible[task.z];
     let v = views[slot];
-    let p = vec2i(task.xy);
-    let ink = grownInk(v, p);
-    if (ink != 0u) {
-        stamp(slot, v.origin + p + vec2i(sway(slot, p.y), 0), inkLayer(ink));
+    let d = vec2i(task.xy);
+    let hit = samplePlate(v,d);
+    if (hit.ink != 0u) {
+        let dx = sway(slot, sourceRow(v,d.y), plateSide(v));
+        stamp(slot, v.origin + d + vec2i(dx, 0), inkLayer(hit.ink));
     }
 }

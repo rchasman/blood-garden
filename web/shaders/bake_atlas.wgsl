@@ -743,7 +743,7 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
     let cattail = kind==5u && form==13u && leaf==10u;
     let cotton = kind==9u && form==12u && pigment==1u;
     let fullHeight = stemHeight(g,h.slot);
-    let x = (p.x-stemPoint(g,h.slot,rise).x)*flip;
+    let x = (p.x-stemPoint(g,h.slot,rise,size).x)*flip;
     bakeGate = stemTime(rise/fullHeight);
     let q = vec2f(x,fullHeight-rise);
     let base = vec2f(x,-rise);
@@ -841,20 +841,22 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
 }
 
 fn bakePixel(id: vec3u) {
-    let task = pixelJob(id);
+    let rung = bakeRung();
+    let s = 2u << rung;
+    let task = pixelJob(id,s);
     if (task.z >= min(atomicLoad(&jobs.missCount),frame.bakeCap)) { return; }
     let slot = jobs.misses[task.z];
     let g = genome(slot);
     let dna = plantDNA(g,slot);
-    let pixel = 128./f32(side());
+    let pixel = 128./f32(s);
     let h = Habit(dna,slot,phaseAt(slot),0.88+0.23*dna01(dna,5u),max(0.58,0.47*pixel));
     let p = (vec2f(task.xy)+0.5)*pixel;
-    var m = botanical(g,p,side(),h);
+    var m = botanical(g,p,s,h);
     if m!=0u {
         let tone = f32(m & 255u) + (dna01(dna, 7u) - 0.5) * 24.0;
         m = (m & 0xffffff00u) | u32(clamp(tone,0.,255.));
     }
-    textureStore(atlasOut, tileBase(views[slot].tile) + task.xy, vec4u(m));
+    textureStore(atlasOut, tileBase(views[slot].tile & 0xffffffu,s) + task.xy, rung - 1u, vec4u(m));
 }
 
 @compute @workgroup_size(8,8)

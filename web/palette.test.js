@@ -189,7 +189,7 @@ for (const zoomOctave of [0, 1]) {
     await renderer.ready;
     const terrain = image().slice();
     expect(renderer.getStats().visiblePlants).toBe(0);
-    expect(renderer.pickPlant(320, 180)).toBeNull();
+    expect(await renderer.pickPlant(320, 180)).toBeNull();
 
     const now = performance.now();
     daisy[15] = 1;
@@ -201,13 +201,13 @@ for (const zoomOctave of [0, 1]) {
     const pixel = Math.floor(live.findIndex((byte, i) => byte !== terrain[i]) / 4);
     expect(pixel).toBeGreaterThanOrEqual(0);
     const pick = () => renderer.pickPlant((pixel % 1280) / 2, Math.floor(pixel / 1280) / 2);
-    expect(pick()?.genome).toEqual(daisy);
+    expect((await pick())?.genome).toEqual(daisy);
 
     daisy[15] = 0;
     renderer.setGenomes(records.buffer, 0, true);
     frame(now + 500);
     expect(renderer.getStats().visiblePlants).toBe(0);
-    expect(pick()).toBeNull();
+    expect(await pick()).toBeNull();
     expect(Bun.deepEquals(image(), terrain)).toBe(true);
     expect(frameInks(terrain)).toEqual(zoomOctave === 0 ? [0, 1, 2] : [1, 2]);
   });
@@ -230,12 +230,12 @@ canvasTest('water, loam and scree each use their own pair of terrain inks', asyn
 
 // The mock presents a 1280×720 frame at half size. Scan actual ink instead of
 // assuming a particular stem pixel survives changes in jitter or plant form.
-function findPlant(renderer, image, slot, left = 0, top = 0, width = 1280, height = 720) {
+async function findPlant(renderer, image, slot, left = 0, top = 0, width = 1280, height = 720) {
   const pixels = new Uint32Array(image.buffer);
   for (let y = top; y < top + height; y++) {
     for (let x = left; x < left + width; x++) {
       if (pixels[y * 1280 + x] === rgba[0]) continue;
-      const hit = renderer.pickPlant(x / 2, y / 2);
+      const hit = await renderer.pickPlant(x / 2, y / 2);
       if (hit?.slot === slot) return { x, y, genome: hit.genome };
     }
   }
@@ -249,7 +249,7 @@ canvasTest('identical genomes in slots 10 and 11 have distinct flower silhouette
   await renderer.ready;
   const terrain = new Uint32Array(image().buffer).slice();
   const now = performance.now();
-  function silhouette(slot) {
+  async function silhouette(slot) {
     records.fill(0);
     records.set(daisy, slot * 16);
     renderer.setGenomes(records, 1, true);
@@ -260,7 +260,7 @@ canvasTest('identical genomes in slots 10 and 11 have distinct flower silhouette
       const row = [];
       for (let x = 0; x < 1280; x++) {
         const i = y * 1280 + x;
-        if (pixels[i] !== terrain[i] && renderer.pickPlant(x / 2, y / 2)?.slot === slot) row.push(x);
+        if (pixels[i] !== terrain[i] && (await renderer.pickPlant(x / 2, y / 2))?.slot === slot) row.push(x);
       }
       if (row.length) rows.push(row.map(x => x - row[0]));
     }
@@ -268,7 +268,7 @@ canvasTest('identical genomes in slots 10 and 11 have distinct flower silhouette
     // Compare the head, not the lean of the stem or the colour of the dither.
     return rows.slice(0, Math.ceil(rows.length / 3));
   }
-  expect(Bun.deepEquals(silhouette(10), silhouette(11))).toBe(false);
+  expect(Bun.deepEquals(await silhouette(10), await silhouette(11))).toBe(false);
 });
 
 const testPlates = Array.from({ length: 10 }, (_, i) => ({
@@ -282,27 +282,30 @@ canvasTest('the reference gallery has two rows of five pickable specimens', asyn
   for (let slot = 0; slot < 10; slot++) {
     const x = [216, 428, 640, 852, 1064][slot % 5];
     const y = slot < 5 ? 215 : 505;
-    const hit = findPlant(renderer, image(), slot, x - 12, y - 12, 25, 25);
+    const hit = await findPlant(renderer, image(), slot, x - 12, y - 12, 25, 25);
     expect(hit.genome).toEqual(testPlates[slot].genome);
   }
 }, { testPlates });
 
-canvasTest('all six lighting modes produce distinct, strictly palette-bound frames', async (renderer, frame, image) => {
+canvasTest('daylight and lantern combinations produce distinct, strictly palette-bound frames', async (renderer, frame, image) => {
   renderer.setState({ plateGalleryMode: true, zoomOctave: 6, windSpeed: 0, pointerX: 0.3, pointerY: 0.3 });
   await renderer.ready;
   const now = performance.now();
   const frames = new Set();
-  for (let lightMode = 0; lightMode < 6; lightMode++) {
-    renderer.setState({ lightMode });
-    frame(now + (lightMode + 1) * 250);
-    expect(frameInks(image()).length).toBeGreaterThan(1);
-    frames.add(Bun.hash(image()));
+  for (const timeOfDay of [0, 0.35, 0.45, 0.7, 1]) {
+    for (const lanternOn of [0, 1]) {
+      renderer.setState({ timeOfDay, lanternOn });
+      frame(now + 250);
+      expect(frameInks(image()).length).toBeGreaterThan(1);
+      frames.add(Bun.hash(image()));
+    }
   }
-  expect(frames.size).toBe(6);
+  expect(frames.size).toBe(10);
 }, { testPlates });
 
-canvasTest('the lantern follows the pointer', async (renderer, frame, image) => {
-  renderer.setState({ plateGalleryMode: true, zoomOctave: 6, windSpeed: 0, lightMode: 3, pointerX: 0.3, pointerY: 0.3 });
+canvasTest('the lantern follows the pointer without covering the soil', async (renderer, frame, image) => {
+  renderer.setHabitat(uniformHabitat([2, 4, 4, 5]));
+  renderer.setState({ zoomOctave: 6, timeOfDay: 1, lanternOn: 1, pointerX: 0.3, pointerY: 0.3 });
   await renderer.ready;
   const pixels = () => new Uint32Array(image().buffer);
   function amber(x, y) {
@@ -312,13 +315,14 @@ canvasTest('the lantern follows the pointer', async (renderer, frame, image) => 
       expect(pixel).not.toBe(rgba[12]);
       if (pixel === rgba[13] || pixel === rgba[15]) count++;
     }
+    expect(count).toBeLessThan(50);
     return count;
   }
   expect(amber(384, 216)).toBeGreaterThan(amber(896, 504));
   renderer.setState({ pointerX: 0.7, pointerY: 0.7 });
   frame(performance.now() + 250);
   expect(amber(896, 504)).toBeGreaterThan(amber(384, 216));
-}, { testPlates });
+});
 
 canvasTest('software renderer preserves living records, wraps generations and isolates plate previews', async (renderer, frame, image) => {
   const initial = new Uint8Array(8388608);
@@ -333,22 +337,22 @@ canvasTest('software renderer preserves living records, wraps generations and is
   expect(renderer.getCamera()).toEqual({ x: 510, y: 256, zoomOctave: 5 });
   expect(image()).toHaveLength(1280 * 720 * 4);
   expect([...image().slice(0, 4)]).toEqual([9, 9, 9, 255]);
-  const pick = () => findPlant(renderer, image(), slot).genome;
-  expect(pick()).toEqual(daisy);
+  const pick = async () => (await findPlant(renderer, image(), slot)).genome;
+  expect(await pick()).toEqual(daisy);
   const now = performance.now();
   initial.set(orchid, slot * 16);
   renderer.setGenomes(initial.buffer, 256);
   frame(now + 250);
-  expect(pick()).toEqual(daisy);
+  expect(await pick()).toEqual(daisy);
   renderer.setState({ mortalityRate: 1000 });
   frame(now + 500);
-  expect(pick()).toEqual(daisy);
+  expect(await pick()).toEqual(daisy);
   for (let i = 1; i <= 28; i++) frame(now + 500 + i * 34);
-  expect(pick()).toEqual(orchid);
+  expect(await pick()).toEqual(orchid);
   expect(renderer.getStats().recruitedTotal).toBe(1);
   renderer.renderSpecimenPlate(daisy);
   frame(now + 1750);
-  expect(pick()).toEqual(daisy);
+  expect(await pick()).toEqual(daisy);
   renderer.setState({ plateSlot: -1, plateGalleryMode: true });
   frame(now + 2000);
   expect(renderer.getStats().visiblePlants).toBe(5);
@@ -358,8 +362,10 @@ canvasTest('software renderer preserves living records, wraps generations and is
   expect([...image().slice(0, 4)]).toEqual([9, 9, 9, 255]);
   renderer.setState({ plateSlot: slot, plateGalleryMode: false });
   frame(now + 2250);
-  expect(pick()).toEqual(orchid);
-  expect(renderer.pickPlant(-1, 100)).toBeNull();
+  expect(await pick()).toEqual(orchid);
+  const outside = renderer.pickPlant(-1, 100);
+  expect(outside).toBeInstanceOf(Promise);
+  expect(await outside).toBeNull();
 });
 
 canvasTest('selection keeps both plants in place and pickable while panning', async (renderer, frame, image) => {
@@ -371,15 +377,15 @@ canvasTest('selection keeps both plants in place and pickable while panning', as
   renderer.setGenomes(records, 1, true);
   await renderer.ready;
   const now = performance.now();
-  const positions = () => slots.map(id => findPlant(renderer, image(), id));
-  const before = positions();
+  const positions = () => Promise.all(slots.map(id => findPlant(renderer, image(), id)));
+  const before = await positions();
   renderer.setState({ plateSlot: slot });
   frame(now + 250);
-  expect(positions()).toEqual(before);
+  expect(await positions()).toEqual(before);
   renderer.setState({ cameraX: 511 });
   frame(now + 500);
   // At octave six a one-cell pan moves every plant by 80 virtual pixels.
-  expect(positions()).toEqual(before.map(hit => ({ ...hit, x: hit.x - 80 })));
+  expect(await positions()).toEqual(before.map(hit => ({ ...hit, x: hit.x - 80 })));
 });
 
 canvasTest('an immediate reset clears a pinned specimen and its picking key', async (renderer, frame, image) => {
@@ -391,13 +397,15 @@ canvasTest('an immediate reset clears a pinned specimen and its picking key', as
   renderer.setGenomes(records, 200, true);
   renderer.renderSpecimenPlate(daisy);
   await renderer.ready;
-  const { x, y } = findPlant(renderer, image(), slot);
+  const { x, y } = await findPlant(renderer, image(), slot);
+  const inFlight = renderer.pickPlant(x / 2, y / 2);
   daisy[15] = 0;
   renderer.setGenomes(records, 0, true);
-  expect(renderer.pickPlant(x / 2, y / 2)).toBeNull();
+  expect(await inFlight).toBeNull();
+  expect(await renderer.pickPlant(x / 2, y / 2)).toBeNull();
   frame(performance.now() + 16);
   expect(renderer.getStats().visiblePlants).toBe(0);
-  expect(renderer.pickPlant(x / 2, y / 2)).toBeNull();
+  expect(await renderer.pickPlant(x / 2, y / 2)).toBeNull();
   expect(frameInks(image())).toEqual([0]);
 });
 
@@ -415,8 +423,8 @@ canvasTest('queued checkpoints publish complete rows and support cancellable wav
   frame(now + 250);
   await upload;
   frame(now + 500);
-  const hit = findPlant(renderer, image(), slot);
-  expect(renderer.pickPlant(hit.x / 2, hit.y / 2).habitat).toEqual(records.slice(slot * 16, slot * 16 + 4));
+  const hit = await findPlant(renderer, image(), slot);
+  expect((await renderer.pickPlant(hit.x / 2, hit.y / 2)).habitat).toEqual(records.slice(slot * 16, slot * 16 + 4));
   const wave = renderer.playWave({ id: 2, span: 0.2, share: 1 });
   frame(now + 750);
   await wave;
