@@ -1,7 +1,7 @@
 namespace naturgemalde
 
 fn print_benchmark(t: Telemetry) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("blood-garden | ${t.params} parameters | $PLANT_COUNT plants | ${std.tasks.Tasks.width()} workers\n")?
+    std.sys.Stdio.write_out("blood-garden | ${t.params} parameters | $NUM_GENERA genera | $PLANT_COUNT plants | ${std.tasks.Tasks.width()} workers\n")?
     std.sys.Stdio.write_out("train_ms             ${t.train_ms}\n")?
     std.sys.Stdio.write_out("decode_ms            ${t.decode_ms}\n")?
     std.sys.Stdio.write_out("M tok/s              ${t.tok_per_sec / 1e6}\n")?

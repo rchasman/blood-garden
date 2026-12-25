@@ -30,11 +30,11 @@ pub const BLOCK_SIZE: u64 = 16
 pub const HEAD_DIM: u64 = N_EMBD / N_HEAD
 pub const MLP_DIM: u64 = 4 * N_EMBD
 pub const ATTN_SCALE: f32 = 0.5
-pub const VOCAB_SIZE: u64 = 65
-pub const BOS: u64 = 64
 pub const FORCED_PREFIX: u64 = 4
 pub const GENUS_OFFSET: u64 = 16
-pub const NUM_GENERA: u64 = 48
+pub const NUM_GENERA: u64 = 80
+pub const BOS: u64 = GENUS_OFFSET + NUM_GENERA
+pub const VOCAB_SIZE: u64 = BOS + 1
 pub const NUM_TRAITS: u64 = 10
 
 pub struct Rng { priv state: u64 }
@@ -69,10 +69,13 @@ pub fn Rng.shuffle<T: Copy>(mut r: Rng, mut xs: [T]) {
     }
 }
 
-// Printable symbols are for corpus files only. Plant records contain raw token IDs.
-const SYMBOLS: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz-_"
+// Corpus rows are binary: 62 ASCII symbols followed by bytes 128..161.
+// Plant records contain raw token IDs instead.
+const SYMBOLS: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz"
 
-pub fn sym_to_byte(tok: u64) -> u8 { SYMBOLS.byte(tok) }
+pub fn sym_to_byte(tok: u64) -> u8 requires tok < BOS {
+    if tok < SYMBOLS.len() { SYMBOLS.byte(tok) } else { (128 + tok - SYMBOLS.len()).to_u8() }
+}
 
 pub fn byte_to_sym(b: u8) -> u64 {
     let c = b.to_u64()
@@ -80,8 +83,7 @@ pub fn byte_to_sym(b: u8) -> u64 {
     if c >= 97 && c <= 102 { return c - 97 + 10 }
     if c >= 65 && c <= 90 { return c - 65 + GENUS_OFFSET }
     if c >= 103 && c <= 122 { return c - 103 + 42 }
-    if c == 45 { return 62 }
-    if c == 95 { return 63 }
+    if c >= 128 && c <= 161 { return c - 128 + SYMBOLS.len() }
     BOS
 }
 
@@ -698,7 +700,7 @@ pub fn Decoder.new(l: Layout, w: [f32]) -> Decoder
 }
 
 // The last output strip contains BOS and three padding lanes.
-pub struct Logits { vals: [f32; 68] = [0.0; 68] }
+pub struct Logits { vals: [f32; 100] = [0.0; 100] }
 
 @inline(always) priv fn score4(q: V16, k: V16) -> simd<f32, 4> {
     let s = std.simd.f32x4.fma(q.b, k.b, q.a * k.a)
@@ -797,7 +799,7 @@ pub fn Decoder.clone_for_worker(m: Decoder) -> Decoder { m.clone() }
     (mask & (1u16 << v.to_u16())) != 0
 }
 
-// Compute the maximum over the support, not over all 65 logits. Otherwise a
+// Compute the maximum over the support, not over all logits. Otherwise a
 // large excluded logit can make every legal weight underflow at low temperature.
 pub fn Decoder.sample_masked_u(m: Decoder, mut logits: Logits, inv_t: f32, u: f32,
     min_tok: u64, max_tok_excl: u64, bitmask: u16, use_mask: bool) -> u64

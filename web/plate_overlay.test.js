@@ -93,7 +93,20 @@ test('prints the 15 tokens, never the generation or BOS', () => {
   expect(formatGenomeString(plant)).toBe('2456A14804d1987');
   expect(formatGenomeString([0, 9, 10, 15, 16, 17, 41, 42, 43, 61, 62, 63, 11, 12, 13, 255]))
     .toBe('09afABZghz-_bcd');
-  expect(() => formatGenomeString([64, ...plant])).toThrow();
+  expect(() => formatGenomeString([96, ...plant])).toThrow(RangeError);
+});
+
+test('all 16 traits and 80 genera have distinct printable single-character tokens', () => {
+  const symbols = new Set();
+  for (let token = 0; token <= 95; token++) {
+    const record = plant.slice();
+    record[4] = token;
+    const genome = formatGenomeString(record);
+    expect(genome).toMatch(/^[\p{L}\p{N}\p{P}\p{S}]{15}$/u);
+    expect(genome).not.toContain('?');
+    symbols.add(genome[4]);
+  }
+  expect(symbols.size).toBe(96);
 });
 
 test('decodes every field by its wire position and preserves the family formula', () => {

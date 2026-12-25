@@ -1,4 +1,5 @@
 import { createGardenRenderer } from './renderer.js';
+import { worldToCell } from './palette.js';
 import { showPlate } from './plate_overlay.js';
 
 const $ = id => document.getElementById(id);
@@ -8,6 +9,7 @@ const { width: sourceWidth, height: sourceHeight } = canvas;
 const plate = $('plate');
 const ecology = $('ecology');
 const views = [...$('views').children];
+const lights = [...$('lighting').children];
 const climate = $('climate');
 const canopy = $('canopy');
 const season = $('season');
@@ -173,7 +175,6 @@ function installGarden({ buffer, headers }, immediate = false, checkpoint) {
     openPlant.genome = latestGenome(openPlant.slot);
     if (!openPlant.genome[15]) return closePlate();
     showPlate(plate, openPlant.genome, catalog, epoch);
-    if (!flight) renderer.renderSpecimenPlate(openPlant.genome);
   }
 }
 
@@ -299,6 +300,13 @@ function connectEcology() {
   };
 }
 
+let lightMode = 0;
+function setLighting(index) {
+  lightMode = index;
+  renderer.setState({ lightMode });
+  lights.forEach((button, i) => button.setAttribute('aria-pressed', String(i === lightMode)));
+}
+
 function setSeason(position) {
   seasonPosition = position;
   season.value = position;
@@ -352,18 +360,17 @@ function position({ x, y, zoomOctave }) {
   cameraReadout(zoomOctave);
 }
 
-function flyTo(to, duration = 360, onArrival) {
+function flyTo(to, duration = 360) {
   if (reducedMotion.matches) {
     flight = null;
     position(to);
-    onArrival?.();
     return;
   }
-  flight = { from: renderer.getCamera(), to, start: performance.now(), duration, onArrival };
+  flight = { from: renderer.getCamera(), to, start: performance.now(), duration };
 }
 
 function moveCamera(time) {
-  const { from, to, start, duration, onArrival } = flight;
+  const { from, to, start, duration } = flight;
   const t = clamp((time - start) / duration, 0, 1);
   const ease = 1 - (1 - t) ** 3;
   const z = from.zoomOctave + (to.zoomOctave - from.zoomOctave) * ease;
@@ -372,10 +379,7 @@ function moveCamera(time) {
   const mix = from.zoomOctave === to.zoomOctave ? ease :
     (2 ** -z - 2 ** -from.zoomOctave) / (2 ** -to.zoomOctave - 2 ** -from.zoomOctave);
   position({ x: from.x + (to.x - from.x) * mix, y: from.y + (to.y - from.y) * mix, zoomOctave: z });
-  if (t === 1) {
-    flight = null;
-    onArrival?.();
-  }
+  if (t === 1) flight = null;
 }
 
 function exitFocus() {
@@ -402,27 +406,32 @@ function goToView(index) {
   }
 }
 
-function inspect(plant) {
-  if (!plant || !plate.hidden) return;
+function inspect(plant, switching = false) {
+  if (!plant || (!plate.hidden && !switching)) return;
   const reference = gallery;
   // Natural mortality may still be showing the previous occupant in the field.
-  const genome = reference ? plant.genome : latestGenome(plant.slot);
-  if (!genome[15]) return;
+  const genome = reference ? plant.genome : latestGenomes && latestGenome(plant.slot);
+  if (!genome?.[15]) return;
   setEcology(false);
-  returnView = { camera: renderer.getCamera(), index: activeView };
-  exitFocus();
-  selectView(-1);
+  if (!switching) {
+    returnView = { camera: renderer.getCamera(), index: activeView };
+    exitFocus();
+    selectView(-1);
+  } else {
+    if (openPlant.reference) renderer.setState({ plateSlot: -1 });
+    plate.scrollTop = 0;
+  }
   openPlant = { ...plant, reference, genome };
-  showPlate(plate, openPlant.genome, catalog, epoch);
-  const focus = () => {
-    if (!reference) renderer.setState({ plateSlot: plant.slot });
-    renderer.renderSpecimenPlate(openPlant.genome);
-  };
+  showPlate(plate, genome, catalog, epoch);
   if (reference) {
-    focus();
+    renderer.renderSpecimenPlate(genome);
+    // The custom plate occupies a field cell, not its gallery index.
+    const { x, y } = renderer.getCamera();
+    openPlant.slot = worldToCell(Math.floor(x), Math.floor(y));
     cameraReadout(6);
   } else {
-    flyTo({ x: plant.x + 0.5, y: plant.y + 0.5, zoomOctave: 6 }, 500, focus);
+    // A renderer plateSlot locks the camera at 64× and prevents panning.
+    flyTo({ x: plant.x + 0.5, y: plant.y + 0.5, zoomOctave: 5.2 }, switching ? 260 : 500);
   }
 }
 
@@ -458,7 +467,11 @@ function zoom(delta, px = 0, py = 0) {
 
 function connectCamera() {
   views.forEach((button, index) => { button.onclick = () => goToView(index); });
+  lights.forEach((button, index) => { button.onclick = () => setLighting(index); });
   plate.querySelector('.close').onclick = event => closePlate(event.detail === 0);
+  $('stage').onclick = event => {
+    if (!plate.hidden && event.target !== canvas && !plate.contains(event.target)) closePlate(false);
+  };
   for (const specimen of catalog.testPlates) {
     const button = document.createElement('button');
     button.textContent = specimen.label;
@@ -476,28 +489,37 @@ function connectCamera() {
 
   let drag;
   canvas.onpointerdown = event => {
-    if (!event.isPrimary || event.button !== 0 || !plate.hidden) return;
+    if (!event.isPrimary || event.button !== 0) return;
     flight = null;
     canvas.setPointerCapture(event.pointerId);
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, camera: renderer.getCamera() };
     setEcology(false);
   };
   canvas.onpointermove = event => {
+    const rect = canvas.getBoundingClientRect();
+    renderer.setState({
+      pointerX: clamp((event.clientX - rect.left) / rect.width, 0, 1),
+      pointerY: clamp((event.clientY - rect.top) / rect.height, 0, 1),
+    });
     if (drag?.id !== event.pointerId) return;
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    if (!drag.moved && openPlant?.reference) renderer.setState({ plateSlot: -1 });
     drag.moved = true;
     if (gallery) return;
     canvas.classList.add('dragging');
     const { x, y, zoomOctave } = drag.camera;
-    const scale = 1024 / canvas.getBoundingClientRect().width / 2 ** zoomOctave;
+    const scale = 1024 / rect.width / 2 ** zoomOctave;
     selectView(zoomOctave ? -1 : 0);
     position(boundedCamera(x - dx * scale, y - dy * scale, zoomOctave));
   };
   canvas.onpointerup = event => {
     if (drag?.id !== event.pointerId || drag.moved) return;
     const rect = canvas.getBoundingClientRect();
-    inspect(renderer.pickPlant(event.clientX - rect.left, event.clientY - rect.top));
+    const hit = renderer.pickPlant(event.clientX - rect.left, event.clientY - rect.top);
+    if (plate.hidden) inspect(hit);
+    else if (!hit || hit.slot === openPlant?.slot) closePlate(false);
+    else inspect(hit, true);
   };
   canvas.onlostpointercapture = () => {
     drag = null;
@@ -516,6 +538,7 @@ function shortcuts(event) {
     event.preventDefault();
     play(!playing);
   } else if (/^[1-6]$/.test(event.key)) goToView(Number(event.key) - 1);
+  else if (event.key.toLowerCase() === 'l') setLighting((lightMode + 1) % lights.length);
   else if (event.key.toLowerCase() === 'r') {
     const dismissing = plate.contains(document.activeElement) || $('gallery').contains(document.activeElement);
     runGrowthFromScratch();
@@ -528,7 +551,15 @@ function shortcuts(event) {
 async function boot() {
   const flora = await request('/api/flora');
   catalog = await flora.json();
-  renderer = createGardenRenderer(canvas, { testPlates: catalog.testPlates });
+  const { testPlates } = catalog;
+  try {
+    renderer = createGardenRenderer(canvas, { testPlates });
+  } catch (error) {
+    // Older renderers have five preview slots. Keep all ten selectors usable.
+    if (!(error instanceof RangeError) || testPlates.length !== 10 ||
+        error.message !== 'The gallery requires five genomes') throw error;
+    renderer = createGardenRenderer(canvas, { testPlates: testPlates.slice(0, 5) });
+  }
   await renderer.ready;
   if (lifecycle.signal.aborted) return;
   connectCamera();

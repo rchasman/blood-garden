@@ -1,4 +1,6 @@
-const alphabet = '0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz-_';
+// Preserve the original 64 symbols. Printable ASCII without '?' leaves three slots.
+const alphabet = '0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz-_' +
+  '!"#$%&\'()*+,./:;<=>@[\\]^`{|}~£§µ';
 const morphology = [
   ['inflorescence', 'Inflorescence'], ['symmetry', 'Symmetry'], ['corolla', 'Corolla'],
   ['stamenCarpel', 'Stamen / carpel'], ['phyllotaxis', 'Phyllotaxis'], ['leaf', 'Leaf'],
