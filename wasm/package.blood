@@ -1,0 +1,26 @@
+Package {
+    name: "blood_client"
+    src: "src"
+    ffi: Ffi { symbols: [
+        "bg_state_size",
+        "bg_frame_size",
+        "bg_init",
+        "bg_set_viewport",
+        "bg_tick",
+        "bg_wheel",
+        "bg_pointer_down",
+        "bg_pointer_move",
+        "bg_pointer_up",
+        "bg_set_time_of_day",
+        "bg_set_tool",
+        "bg_set_wind",
+        "bg_set_turnover",
+        "bg_set_uploading",
+        "bg_set_burning",
+        "bg_play_wave",
+        "bg_select_slot",
+        "bg_reset_view",
+        "bg_parse_fire",
+        "bg_format_specimen"
+    ] }
+}

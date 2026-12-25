@@ -1,0 +1,40 @@
+namespace blood_client
+
+fn parse_fire_packet(packet: [u8], mut fire_state: [u32], mut pioneer_slots: [u32],
+                     mut pioneer_genomes: [u8], mut summary_out: [u32]) -> u32 {
+    if packet.len() < 16 || word(packet, 0) != 0x52464742 || summary_out.len() < 5 { return 0 }
+    let fires = word(packet, 4).to_u64()
+    let pioneers = word(packet, 8).to_u64()
+    let split = 16 + fires * 8
+    if split + pioneers * 20 != packet.len() || pioneers > pioneer_slots.len() ||
+        pioneers * 16 > pioneer_genomes.len() { return 0 }
+
+    // Validate the entire packet before publishing even the first change.
+    let low = 524288u32
+    let high = 0u32
+    let at = 16u64
+    while at < packet.len() {
+        let slot = word(packet, at)
+        if slot >= 524288 || slot.to_u64() >= fire_state.len() { return 0 }
+        low = std.num.min(low, slot)
+        high = std.num.max(high, slot)
+        at += if at < split { 8u64 } else { 20u64 }
+    }
+    for i in 0..fires {
+        let pos = 16 + i * 8
+        fire_state[word(packet, pos).to_u64()] = word(packet, pos + 4)
+    }
+    for i in 0..pioneers {
+        let pos = split + i * 20
+        let slot = word(packet, pos)
+        fire_state[slot.to_u64()] &= 0xfeffffff
+        pioneer_slots[i] = slot
+        for j in 0..16 { pioneer_genomes[i * 16 + j] = packet[pos + 4 + j] }
+    }
+    summary_out[0] = fires.to_u32()
+    summary_out[1] = pioneers.to_u32()
+    summary_out[2] = word(packet, 12)
+    summary_out[3] = low
+    summary_out[4] = high
+    1
+}

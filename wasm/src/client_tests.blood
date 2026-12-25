@@ -1,0 +1,197 @@
+namespace blood_client
+
+test "GPU inks, ramps and balanced void-and-cluster ranks" {
+    let rgba = [0.0f32; 128]
+    let ramps = [0u32; 32]
+    let noise = [0u32; 4096]
+    write_gpu_palette(mut rgba, mut ramps, mut noise)
+    assert rgba[0] == 9.0f32 / 255.0 && rgba[127] == 1.0
+    assert ramps[0] == 8 && ramps[24] == 16 && ramps[31] == 31
+    let counts = [0u32; 256]
+    for value in noise { counts[value.to_u64()] += 1 }
+    for total in counts { assert total == 16 }
+}
+
+test "BGFR validates all records before mutation and clears pioneer death flags" {
+    let packet: [u8; 44] = [66,71,70,82, 1,0,0,0, 1,0,0,0, 6,0,0,0,
+        3,0,0,0, 1,2,3,4, 1,0,0,0, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    let fire = [0x01000000u32; 4]
+    let slots = [0u32; 1]
+    let genomes = [0u8; 16]
+    let summary = [0u32; 5]
+    packet[24] = 4
+    assert bg_parse_fire(packet, mut fire, mut slots, mut genomes, mut summary) == 0
+    assert fire[3] == 0x01000000
+    packet[24] = 1
+    assert bg_parse_fire(packet[0..43], mut fire, mut slots, mut genomes, mut summary) == 0
+    assert bg_parse_fire(packet, mut fire, mut slots, mut genomes, mut summary) == 1
+    assert fire[3] == 0x04030201 && fire[1] == 0
+    assert slots[0] == 1 && genomes[15] == 15
+    assert summary[0] == 1 && summary[1] == 1 && summary[2] == 6
+    assert summary[3] == 1 && summary[4] == 3
+}
+
+fn card(g: [u8]) -> str {
+    format_specimen(g, 42)
+}
+
+test "species key ignores habitat and generation and reports one, two and three differences" {
+    let g: [u8; 16] = [2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,255]
+    let html = card(g)
+    assert html.contains("<i>Leucanthemum vulgare</i>") && html.contains("Oxeye Daisy")
+    assert html.contains("Asteraceae") && html.contains("pappus") && html.contains("28 cm")
+    assert html.contains("2456A14804d1987") && html.contains("Epoch 42 / Gen. 255")
+    g[5] = 2
+    assert card(g).contains("<i>Leucanthemum</i> cf. <i>vulgare</i>")
+    g[6] = 3
+    assert card(g).contains("2 traits differ")
+    g[7] = 1
+    assert card(g).contains("Novel Blood recombination")
+    g[4] = 95
+    assert card(g).contains("µ") && card(g).contains("Cyclamen")
+    g[4] = 80
+    assert card(g).contains("&lt;")
+    g[4] = 96
+    assert card(g).is_empty()
+}
+
+test "frame and placement follow the shader byte layout" {
+    let s = [0u8; 512]
+    let frame = [255u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_set_viewport(mut s, 800.0, 600.0, 1600, 1200, 2.0)
+    bg_set_tool(mut s, 1)
+    bg_set_wind(mut s, -2.0)
+    bg_set_burning(mut s, 1)
+    bg_play_wave(mut s, 71, 2.0, 0.75)
+    assert step_frame(mut s, 0.1, 8.0, mut frame, mut p) == 0
+    assert get(frame, 0) == 0.0 && get(frame, 4) == 0.0 && get(frame, 8) == 1.40625
+    assert get(frame, 12) == 8.0 && get(frame, 16) == 0.1 && get(frame, 20) == 0.1
+    assert get(frame, 24) == 1.0 && (get(frame, 28) + 0.1575).abs() < 0.00001
+    assert word(frame, 32) == 0 && word(frame, 36) == 0 && word(frame, 40) == 0xffffffff
+    assert word(frame, 44) == 0 && word(frame, 48) == 1 && word(frame, 52) == 0
+    assert get(frame, 56) == 0.48 && word(frame, 60) == 5
+    assert get(frame, 64) == 0.5 && get(frame, 68) == 0.45
+    assert get(frame, 72) == 512.0 && get(frame, 76) == 256.0
+    assert frame[80] == 2 && frame[84] == 16 && frame[159] == 1
+    for i in 160..256 { assert frame[i] == 0 }
+    assert get(frame, 256) == 1.0f32 / 30.0 && get(frame, 260) == 0.1
+    assert get(frame, 264) == 2.0 && get(frame, 268) == 0.75
+    assert word(frame, 272) == 1 && word(frame, 276) == 71
+    assert word(frame, 280) == 65536 && word(frame, 284) == 0x100000
+    for i in 288..304 { assert frame[i] == 0 }
+    assert (p[0] + 266.66667).abs() < 0.001 && p[1] == 0.0
+    assert p[2] == 5.0f32 / 3.0 && p[3] == 0.0
+}
+
+test "glide damps a small wheel delta and caps a page at six octaves per second" {
+    let s = [0u8; 512]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_wheel(mut s, -26.0, 0, 640.0, 360.0)
+    assert step_frame(mut s, 0.07, 0.07, mut frame, mut p) == 0
+    assert (get(frame, 8) - 1.469236).abs() < 0.0001
+    bg_wheel(mut s, -1.0, 2, 840.0, 360.0)
+    assert step_frame(mut s, 0.1, 0.17, mut frame, mut p) == 2
+    assert word(frame, 32) == 1 && (get(frame, 8) - 2.226985).abs() < 0.001
+    assert get(frame, 0) == -200.0 && get(frame, 72) > 640.0
+    assert word(frame, 284) == 65536
+}
+
+test "drag suppresses clicks, inspect uses physical pixel centres and lantern only tracks" {
+    let s = [0u8; 512]
+    let hit = [0.0f32; 3]
+    init_camera(mut s)
+    bg_set_viewport(mut s, 800.0, 600.0, 1600, 1200, 2.0)
+    bg_pointer_down(mut s, 100.0, 150.0)
+    assert bg_pointer_move(mut s, 103.0, 154.0) == 1
+    assert bg_pointer_up(mut s, 100.0, 150.0, mut hit) == 0
+    bg_pointer_down(mut s, 100.0, 150.0)
+    assert bg_pointer_move(mut s, 102.0, 150.0) == 0
+    assert bg_pointer_up(mut s, 100.0, 150.0, mut hit) == 1
+    assert hit[0] == 280.0 && hit[1] == 180.0
+    bg_set_tool(mut s, 1)
+    bg_pointer_down(mut s, 100.0, 150.0)
+    assert bg_pointer_up(mut s, 100.0, 150.0, mut hit) == 0
+}
+
+test "fireball arcs then emits one impact and fades" {
+    let s = [0u8; 512]
+    let hit = [0.0f32; 3]
+    let event = [0.0f32; 3]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_set_tool(mut s, 2)
+    bg_pointer_down(mut s, 640.0, 360.0)
+    assert bg_pointer_up(mut s, 640.0, 360.0, mut hit) == 2
+    assert (hit[0] - 512.35556).abs() < 0.0001 && hit[2] == 14.0
+    assert bg_tick(mut s, 0.13, 1.0, mut frame, mut p, mut event) == 0
+    assert get(frame, 288) < hit[0] && get(frame, 292) < hit[1] - 120.0
+    assert bg_tick(mut s, 0.13, 1.13, mut frame, mut p, mut event) == 1
+    assert event[0] == hit[0] && event[1] == hit[1] && event[2] == 14.0
+    assert get(frame, 288) == hit[0] && get(frame, 292) == hit[1]
+    assert get(frame, 296) > 19.0 && get(frame, 300) > 1.0
+    assert bg_tick(mut s, 0.16, 1.29, mut frame, mut p, mut event) == 0
+    assert get(frame, 300) == 0.0
+}
+
+test "selection returns to overview and lifecycle signals are one-shot" {
+    let s = [0u8; 512]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_select_slot(mut s, 1025, 1)
+    bg_set_uploading(mut s, 1)
+    bg_play_wave(mut s, 5, 0.2, 1.0)
+    assert step_frame(mut s, 0.1, 0.25, mut frame, mut p) == 2
+    assert word(frame, 32) == 5 && word(frame, 36) == 1 && word(frame, 40) == 1025
+    bg_set_uploading(mut s, 0)
+    assert step_frame(mut s, 0.1, 0.5, mut frame, mut p) == 12
+    assert word(frame, 280) == 256 && word(frame, 36) == 0
+    bg_select_slot(mut s, -1, 1)
+    assert step_frame(mut s, 0.1, 1.0, mut frame, mut p) == 2
+    assert word(frame, 40) == 0xffffffff && (get(frame, 8) - 1.40625).abs() < 0.00001
+}
+
+test "void-and-cluster suppresses low spatial frequencies across the tile" {
+    let rgba = [0.0f32; 128]
+    let ramps = [0u32; 32]
+    let noise = [0u32; 4096]
+    write_gpu_palette(mut rgba, mut ramps, mut noise)
+    let cosines = [0.0f64; 64]
+    for i in 0..64 { cosines[i] = (i.to_f64() * 0.09817477042468103).cos() }
+    let energy = 0.0f64
+    for v in 0..9 {
+        for k in 0..17 {
+            let u = k.to_i64() - 8
+            if (v == 0 && u <= 0) || u * u + (v * v).to_i64() > 64 { continue }
+            let real = 0.0f64
+            let imag = 0.0f64
+            for i in 0..4096 {
+                let phase = ((u * (i % 64).to_i64() + (v * (i / 64)).to_i64()) & 63).to_u64()
+                let value = noise[i].to_f64() - 127.5
+                real += value * cosines[phase]
+                imag += value * cosines[(phase + 16) % 64]
+            }
+            energy += real * real + imag * imag
+        }
+    }
+    // 98 frequency bins, each with white-noise expectation N * variance.
+    assert energy < 0.1 * 98.0 * 4096.0 * 5461.25
+}
+
+test "a delayed frame still reports the impact on time" {
+    let s = [0u8; 512]
+    let hit = [0.0f32; 3]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    init_camera(mut s)
+    bg_set_tool(mut s, 2)
+    bg_pointer_down(mut s, 640.0, 360.0)
+    assert bg_pointer_up(mut s, 640.0, 360.0, mut hit) == 2
+    assert step_frame(mut s, 0.5, 1.0, mut frame, mut p) == 1
+    assert get(frame, 300) == 0.0 && get(frame, 20) == 0.25
+}

@@ -1,0 +1,467 @@
+namespace blood_client
+
+pub const STATE_BYTES: u64 = 512
+const FRAME_BYTES: u64 = 304
+
+fn word(data: [u8], at: u64) -> u32 { std.bytes.load_u32_le(data, at) }
+fn put(mut data: [u8], at: u64, value: u32) { std.bytes.store_u32_le_slice(mut data, at, value) }
+fn get(data: [u8], at: u64) -> f32 { std.f32.from_bits(word(data, at)) }
+fn set(mut data: [u8], at: u64, value: f32) { put(mut data, at, value.to_bits()) }
+
+const X: u64 = 0
+const Y: u64 = 4
+const Z: u64 = 8
+
+const GLIDE: u64 = 12
+const TARGET: u64 = 16
+const PX: u64 = 20
+const PY: u64 = 24
+const AX: u64 = 28
+const AY: u64 = 32
+const WHEEL_X: u64 = 36
+const WHEEL_Y: u64 = 40
+
+const FLIGHT: u64 = 44
+const FROM_X: u64 = 48
+const FROM_Y: u64 = 52
+const FROM_Z: u64 = 56
+const TO_X: u64 = 60
+const TO_Y: u64 = 64
+const TO_Z: u64 = 68
+const START: u64 = 72
+const DURATION: u64 = 76
+const NOW: u64 = 80
+
+const DRAG: u64 = 84
+const MOVED: u64 = 88
+const DOWN_X: u64 = 92
+const DOWN_Y: u64 = 96
+const CAM_X: u64 = 100
+const CAM_Y: u64 = 104
+
+const CSS_W: u64 = 108
+const CSS_H: u64 = 112
+const PHYS_W: u64 = 116
+const PHYS_H: u64 = 120
+const DPR: u64 = 124
+const LEFT: u64 = 128
+const TOP: u64 = 132
+const SCALE: u64 = 136
+
+const GRID_AX: u64 = 140
+const GRID_AY: u64 = 144
+const GRID_X: u64 = 148
+const GRID_Y: u64 = 152
+const PITCH: u64 = 156
+const CX: u64 = 160
+const CY: u64 = 164
+const COHORT: u64 = 168
+const RUNG: u64 = 172
+
+const DAY: u64 = 176
+const LANTERN: u64 = 180
+const TOOL: u64 = 184
+const POINTER_X: u64 = 188
+const POINTER_Y: u64 = 192
+const WIND: u64 = 196
+const MORTALITY: u64 = 200
+const SEASON: u64 = 204
+
+const SLOT: u64 = 208
+const RETURN_X: u64 = 212
+const RETURN_Y: u64 = 216
+const RETURN_Z: u64 = 220
+const TURNOVER: u64 = 224
+const WAVE_ID: u64 = 228
+const WAVE_AGE: u64 = 232
+const WAVE_SPAN: u64 = 236
+const WAVE_SHARE: u64 = 240
+const WAVE_ACTIVE: u64 = 244
+const REVISION: u64 = 248
+const UPLOADING: u64 = 252
+const SIGNALS: u64 = 256
+const BURNING: u64 = 260
+const TIME: u64 = 264
+
+const FB_ACTIVE: u64 = 268
+const FB_T: u64 = 272
+const FB_DUR: u64 = 276
+const FB_START_X: u64 = 280
+const FB_START_Y: u64 = 284
+const FB_END_X: u64 = 288
+const FB_END_Y: u64 = 292
+const FB_CUR_X: u64 = 296
+const FB_CUR_Y: u64 = 300
+const FB_RADIUS: u64 = 304
+const FB_INTENSITY: u64 = 308
+const FB_PITCH: u64 = 312
+const FB_SIZE: u64 = 316
+
+const OVERVIEW: f32 = 0.16992500144
+const NONE: u32 = 0xffffffff
+const PLATES: [u8; 80] = [
+    2,4,5,6,16, 1,4,8,0,4,13,1,9,8,7,1,
+    1,3,6,7,34, 3,2,1,0,0,5,1,3,10,9,1,
+    2,3,6,6,20, 4,5,5,1,4,1,4,10,7,6,1,
+    2,4,5,6,33, 4,7,3,5,1,3,5,6,9,10,1,
+    2,4,6,7,50, 6,9,12,10,1,0,0,12,8,8,1
+]
+
+fn init_camera(mut s: [u8]) {
+    for i in 0..STATE_BYTES { s[i] = 0 }
+    set(mut s, X, 512.0)
+    set(mut s, Y, 256.0)
+    set(mut s, Z, OVERVIEW)
+    set(mut s, AX, 512.0)
+    set(mut s, AY, 256.0)
+    set(mut s, GRID_AX, 512.0)
+    set(mut s, GRID_AY, 256.0)
+    set(mut s, PITCH, 1.40625)
+    set(mut s, DAY, 0.48)
+    set(mut s, POINTER_X, 0.5)
+    set(mut s, POINTER_Y, 0.45)
+    set(mut s, WIND, 1.0)
+    set(mut s, MORTALITY, 1.0)
+    set(mut s, SEASON, 8.0)
+    put(mut s, SLOT, NONE)
+    set(mut s, WAVE_SHARE, 1.0)
+    viewport(mut s, 1280.0, 720.0, 1280, 720, 1.0)
+}
+
+fn viewport(mut s: [u8], w: f32, h: f32, pw: u32, ph: u32, dpr: f32) {
+    if w <= 0.0 || h <= 0.0 || pw == 0 || ph == 0 || dpr <= 0.0 { return }
+    put(mut s, GLIDE, 0)
+    set(mut s, CSS_W, w)
+    set(mut s, CSS_H, h)
+    set(mut s, PHYS_W, pw.to_f32())
+    set(mut s, PHYS_H, ph.to_f32())
+    set(mut s, DPR, dpr)
+    let scale = std.num.max(pw.to_f32() / 1280.0, ph.to_f32() / 720.0)
+    set(mut s, SCALE, scale)
+    set(mut s, LEFT, (pw.to_f32() - 1280.0 * scale) * 0.5)
+    set(mut s, TOP, (ph.to_f32() - 720.0 * scale) * 0.5)
+}
+
+fn unit(x: f32) -> f32 { std.num.clamp(x, 0.0f32, 1.0f32) }
+priv fn nearest(x: f32) -> f32 { (x + 0.5).floor() }
+priv fn pitch_at(z: f32) -> f32 { 1.25 * z.exp2() }
+priv fn sx(s: [u8]) -> f32 { get(s, PHYS_W) / get(s, CSS_W) / get(s, SCALE) }
+priv fn sy(s: [u8]) -> f32 { get(s, PHYS_H) / get(s, CSS_H) / get(s, SCALE) }
+
+priv fn point(s: [u8], x: f32, y: f32) -> (f32, f32) {
+    let px = (x * get(s, PHYS_W) / get(s, CSS_W)).floor() + 0.5
+    let py = (y * get(s, PHYS_H) / get(s, CSS_H)).floor() + 0.5
+    ((px - get(s, LEFT)) / get(s, SCALE), (py - get(s, TOP)) / get(s, SCALE))
+}
+
+fn screen_to_virtual(s: [u8], x: f32, y: f32) -> (i32, i32) {
+    let p = point(s, x, y)
+    (std.num.clamp(p.0.floor().to_i32(), 0i32, 1279i32), std.num.clamp(p.1.floor().to_i32(), 0i32, 719i32))
+}
+
+fn screen_to_world(s: [u8], x: f32, y: f32) -> (f32, f32) {
+    let uv = screen_to_virtual(s, x, y)
+    (get(s, GRID_AX) + (get(s, CX) + uv.0.to_f32() - 639.5) / get(s, PITCH),
+     get(s, GRID_AY) + (get(s, CY) + uv.1.to_f32() - 359.5) / get(s, PITCH))
+}
+
+priv fn bounded(mut s: [u8], x: f32, y: f32, z: f32) {
+    let half = 0.5f32 / pitch_at(z)
+    let w = std.num.min(512.0f32, get(s, CSS_W) * sx(s) * half)
+    let h = std.num.min(256.0f32, get(s, CSS_H) * sy(s) * half)
+    set(mut s, X, std.num.clamp(x, w, 1024.0 - w))
+    set(mut s, Y, std.num.clamp(y, h, 512.0 - h))
+    set(mut s, Z, z)
+}
+
+fn revise(mut s: [u8]) {
+    let next = word(s, REVISION) + 1
+    put(mut s, REVISION, next)
+}
+
+fn wheel(mut s: [u8], delta: f32, mode: u32, x: f32, y: f32) {
+    if word(s, DRAG) != 0 || delta == 0.0 { return }
+    let multiplier = match mode { 1 => 16.0f32, 2 => get(s, CSS_H), _ => 1.0f32 }
+    let active = word(s, GLIDE) != 0
+    let base = if active { get(s, TARGET) } else { get(s, Z) }
+    let target = std.num.clamp(base - delta * multiplier / 260.0, OVERVIEW, 6.0f32)
+    let dx = x - get(s, WHEEL_X)
+    let dy = y - get(s, WHEEL_Y)
+    if !active || dx * dx + dy * dy > 0.25 {
+        let px = (x - get(s, CSS_W) * 0.5) * sx(s)
+        let py = (y - get(s, CSS_H) * 0.5) * sy(s)
+        let pitch = pitch_at(get(s, Z))
+        let ax = get(s, X) + px / pitch
+        let ay = get(s, Y) + py / pitch
+        set(mut s, WHEEL_X, x)
+        set(mut s, WHEEL_Y, y)
+        set(mut s, PX, px)
+        set(mut s, PY, py)
+        set(mut s, AX, ax)
+        set(mut s, AY, ay)
+    }
+    if word(s, SLOT) != NONE { put(mut s, SLOT, NONE); revise(mut s) }
+    put(mut s, FLIGHT, 0)
+    put(mut s, GLIDE, 1)
+    set(mut s, TARGET, target)
+}
+
+fn fly(mut s: [u8], x: f32, y: f32, z: f32, duration: f32) {
+    let now = get(s, NOW)
+    for i in 0..3 {
+        let from = get(s, X + i * 4)
+        set(mut s, FROM_X + i * 4, from)
+    }
+    put(mut s, GLIDE, 0)
+    put(mut s, FLIGHT, 1)
+    set(mut s, TO_X, x)
+    set(mut s, TO_Y, y)
+    set(mut s, TO_Z, z)
+    set(mut s, START, now)
+    set(mut s, DURATION, duration)
+}
+
+fn select_slot(mut s: [u8], slot: i32, animate: u32) {
+    if slot < -1 || slot >= 524288 { return }
+    let switching = word(s, SLOT) != NONE
+    if slot == -1 && !switching { return }
+    put(mut s, FLIGHT, 0)
+    put(mut s, GLIDE, 0)
+    revise(mut s)
+    if slot == -1 {
+        put(mut s, SLOT, NONE)
+        if animate != 0 {
+            let x = get(s, RETURN_X)
+            let y = get(s, RETURN_Y)
+            let z = get(s, RETURN_Z)
+            fly(mut s, x, y, z, 0.44)
+        }
+        return
+    }
+    if !switching {
+        for i in 0..3 {
+            let value = get(s, X + i * 4)
+            set(mut s, RETURN_X + i * 4, value)
+        }
+    }
+    put(mut s, SLOT, slot.to_u32())
+    if animate != 0 {
+        let duration = if switching { 0.26f32 } else { 0.5f32 }
+        fly(mut s, (slot % 1024).to_f32() + 0.5, (slot / 1024).to_f32() + 0.5, 5.2, duration)
+    }
+}
+
+priv fn motion(mut s: [u8], dt: f32, now: f32) {
+    set(mut s, NOW, now)
+    if word(s, FLIGHT) != 0 {
+        let t = unit((now - get(s, START)) / get(s, DURATION))
+        let inv = 1.0f32 - t
+        let ease = 1.0f32 - inv * inv * inv
+        let a = get(s, FROM_Z)
+        let b = get(s, TO_Z)
+        let z = a + (b - a) * ease
+        let start = (-a).exp2()
+        let span = (-b).exp2() - start
+        let mix = if span.abs() < 0.000001 { ease } else { ((-z).exp2() - start) / span }
+        let x = get(s, FROM_X) + (get(s, TO_X) - get(s, FROM_X)) * mix
+        let y = get(s, FROM_Y) + (get(s, TO_Y) - get(s, FROM_Y)) * mix
+        set(mut s, X, x)
+        set(mut s, Y, y)
+        set(mut s, Z, z)
+        if t == 1.0 { put(mut s, FLIGHT, 0) }
+    } else if word(s, GLIDE) != 0 {
+        let z = get(s, Z)
+        let goal = get(s, TARGET)
+        let gap = goal - z
+        let limit = 6.0f32 * dt
+        let next = goal
+        if gap.abs() < 0.0001 { put(mut s, GLIDE, 0) } else {
+            next = z + std.num.clamp(gap * (1.0 - (-dt / 0.07).exp()), -limit, limit)
+        }
+        let x = get(s, AX) - get(s, PX) / pitch_at(next)
+        let y = get(s, AY) - get(s, PY) / pitch_at(next)
+        bounded(mut s, x, y, next)
+    }
+}
+
+priv fn track(mut s: [u8], x: f32, y: f32) {
+    let p = point(s, x, y)
+    set(mut s, POINTER_X, unit(p.0 / 1280.0))
+    set(mut s, POINTER_Y, unit(p.1 / 720.0))
+}
+
+fn pointer_down(mut s: [u8], x: f32, y: f32) {
+    track(mut s, x, y)
+    let cx = get(s, X)
+    let cy = get(s, Y)
+    put(mut s, FLIGHT, 0)
+    put(mut s, GLIDE, 0)
+    put(mut s, DRAG, 1)
+    put(mut s, MOVED, 0)
+    set(mut s, DOWN_X, x)
+    set(mut s, DOWN_Y, y)
+    set(mut s, CAM_X, cx)
+    set(mut s, CAM_Y, cy)
+}
+
+fn pointer_move(mut s: [u8], x: f32, y: f32) -> u32 {
+    track(mut s, x, y)
+    if word(s, DRAG) == 0 { return 0 }
+    let dx = x - get(s, DOWN_X)
+    let dy = y - get(s, DOWN_Y)
+    if word(s, MOVED) == 0 && dx * dx + dy * dy < 25.0 { return 0 }
+    put(mut s, MOVED, 1)
+    let z = get(s, Z)
+    let cx = get(s, CAM_X) - dx * sx(s) / pitch_at(z)
+    let cy = get(s, CAM_Y) - dy * sy(s) / pitch_at(z)
+    bounded(mut s, cx, cy, z)
+    1
+}
+
+fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
+    if word(s, DRAG) == 0 { return 0 }
+    let moved = pointer_move(mut s, x, y)
+    put(mut s, DRAG, 0)
+    if moved != 0 || x < 0.0 || x >= get(s, CSS_W) || y < 0.0 || y >= get(s, CSS_H) { return 0 }
+    let tool = word(s, TOOL)
+    if tool == 0 {
+        let uv = screen_to_virtual(s, x, y)
+        hit[0] = uv.0.to_f32()
+        hit[1] = uv.1.to_f32()
+        return 1
+    }
+    if tool != 2 || (word(s, FB_ACTIVE) != 0 && get(s, FB_T) < get(s, FB_DUR)) { return 0 }
+    let world = screen_to_world(s, x, y)
+    let pitch = get(s, PITCH)
+    let radius = nearest(14.0 - get(s, Z) * 8.0 / 6.0)
+    put(mut s, FB_ACTIVE, 1)
+    set(mut s, FB_T, 0.0)
+    set(mut s, FB_DUR, 0.26)
+    set(mut s, FB_PITCH, pitch)
+    set(mut s, FB_START_X, world.0 - 230.0 / pitch)
+    set(mut s, FB_START_Y, world.1 - 180.0 / pitch)
+    set(mut s, FB_END_X, world.0)
+    set(mut s, FB_END_Y, world.1)
+    set(mut s, FB_RADIUS, radius)
+    hit[0] = world.0
+    hit[1] = world.1
+    hit[2] = radius
+    2
+}
+
+priv fn orb(mut s: [u8], dt: f32) -> u32 {
+    if word(s, FB_ACTIVE) == 0 { return 0 }
+    let previous = get(s, FB_T)
+    let age = previous + dt
+    let duration = get(s, FB_DUR)
+    let pitch = get(s, FB_PITCH)
+    let t = unit(age / duration)
+    let fade = unit(1.0 - (age - duration) / 0.15)
+    let flash = if t == 1.0 { fade * fade } else { 0.0f32 }
+    let x = get(s, FB_START_X) * (1.0 - t) + get(s, FB_END_X) * t
+    let y = get(s, FB_START_Y) * (1.0 - t) + get(s, FB_END_Y) * t - 330.0 * t * (1.0 - t) / pitch
+    let size = std.num.clamp(0.35f32 * pitch, 10.0f32, 28.0f32) / pitch
+    set(mut s, FB_T, age)
+    set(mut s, FB_CUR_X, x)
+    set(mut s, FB_CUR_Y, y)
+    set(mut s, FB_SIZE, size * (1.0 + 1.8 * flash))
+    set(mut s, FB_INTENSITY, fade * (0.95 + 0.09 * (age * 120.0).sin() + flash))
+    if fade == 0.0 {
+        put(mut s, FB_ACTIVE, 0)
+        set(mut s, FB_CUR_X, 0.0)
+        set(mut s, FB_CUR_Y, 0.0)
+        set(mut s, FB_SIZE, 0.0)
+    }
+    if previous < duration && age >= duration { 1 } else { 0 }
+}
+
+// Transport the old lattice at its old pitch before zooming around the new pivot.
+priv fn lattice(mut s: [u8], mut placement: [f32]) -> u32 {
+    let ax = get(s, AX)
+    let ay = get(s, AY)
+    let gx = get(s, GRID_X) + (ax - get(s, GRID_AX)) * get(s, PITCH)
+    let gy = get(s, GRID_Y) + (ay - get(s, GRID_AY)) * get(s, PITCH)
+    let pitch = pitch_at(get(s, Z))
+    let dx = (get(s, X) - ax) * pitch
+    let dy = (get(s, Y) - ay) * pitch
+    let cx = nearest(dx)
+    let cy = nearest(dy)
+    set(mut s, GRID_AX, ax)
+    set(mut s, GRID_AY, ay)
+    set(mut s, GRID_X, gx)
+    set(mut s, GRID_Y, gy)
+    set(mut s, PITCH, pitch)
+    set(mut s, CX, cx)
+    set(mut s, CY, cy)
+    let scale = get(s, SCALE)
+    placement[0] = (get(s, PHYS_W) - 1280.0 * scale) * 0.5 - nearest((dx - cx) * scale)
+    placement[1] = (get(s, PHYS_H) - 720.0 * scale) * 0.5 - nearest((dy - cy) * scale)
+    placement[2] = scale
+    placement[3] = 0.0
+    set(mut s, LEFT, placement[0])
+    set(mut s, TOP, placement[1])
+    let phase_x = ((nearest(gx) + cx).to_i32() & 63).to_u32()
+    let phase_y = ((nearest(gy) + cy).to_i32() & 63).to_u32()
+    let cohort = word(s, COHORT)
+    put(mut s, COHORT, (cohort + 1) & 15)
+    phase_x | (phase_y << 8) | (cohort << 16) | (word(s, BURNING) << 20)
+}
+
+fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placement: [f32]) -> u32 {
+    let dt = std.num.clamp(elapsed, 0.0f32, 0.25f32)
+    let time = get(s, TIME) + dt
+    set(mut s, TIME, time)
+    motion(mut s, dt, now)
+    let signals = word(s, SIGNALS)
+    put(mut s, SIGNALS, 0)
+    signals |= orb(mut s, std.num.max(0.0f32, elapsed))
+    if word(s, WAVE_ACTIVE) != 0 {
+        let age = get(s, WAVE_AGE) + dt
+        set(mut s, WAVE_AGE, age)
+        if age >= get(s, WAVE_SPAN) {
+            put(mut s, WAVE_ACTIVE, 0)
+            signals |= 8
+        }
+    }
+    let packed = lattice(mut s, mut placement)
+    let rung = nearest(get(s, Z)).to_u32()
+    if rung != word(s, RUNG) { signals |= 2 }
+    put(mut s, RUNG, rung)
+    let side = 2u32 << std.num.max(1u32, rung)
+    let pitch = get(s, PITCH)
+    set(mut frame, 0, get(s, CX))
+    set(mut frame, 4, get(s, CY))
+    set(mut frame, 8, pitch)
+    set(mut frame, 12, get(s, SEASON))
+    set(mut frame, 16, time)
+    set(mut frame, 20, dt)
+    set(mut frame, 24, get(s, MORTALITY))
+    set(mut frame, 28, get(s, WIND) * 1.6 * pitch * 0.035)
+    put(mut frame, 32, rung)
+    put(mut frame, 36, word(s, UPLOADING))
+    put(mut frame, 40, word(s, SLOT))
+    put(mut frame, 44, 0)
+    put(mut frame, 48, word(s, LANTERN))
+    put(mut frame, 52, 0)
+    set(mut frame, 56, get(s, DAY))
+    put(mut frame, 60, 5)
+    set(mut frame, 64, get(s, POINTER_X))
+    set(mut frame, 68, get(s, POINTER_Y))
+    set(mut frame, 72, get(s, AX))
+    set(mut frame, 76, get(s, AY))
+    for i in 0..80 { frame[80 + i] = PLATES[i] }
+    for i in 160..256 { frame[i] = 0 }
+    set(mut frame, 256, std.num.min(dt, 1.0f32 / 30.0))
+    set(mut frame, 260, get(s, WAVE_AGE))
+    set(mut frame, 264, get(s, WAVE_SPAN))
+    set(mut frame, 268, get(s, WAVE_SHARE))
+    put(mut frame, 272, word(s, TURNOVER))
+    put(mut frame, 276, word(s, WAVE_ID))
+    put(mut frame, 280, 1048576 / (side * side))
+    put(mut frame, 284, packed)
+    set(mut frame, 288, get(s, FB_CUR_X))
+    set(mut frame, 292, get(s, FB_CUR_Y))
+    set(mut frame, 296, get(s, FB_SIZE))
+    set(mut frame, 300, get(s, FB_INTENSITY))
+    signals
+}

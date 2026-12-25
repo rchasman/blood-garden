@@ -100,6 +100,7 @@ pub fn mime_type(path: str) -> str {
     if path.ends_with(".js") { return "text/javascript; charset=utf-8" }
     if path.ends_with(".css") { return "text/css; charset=utf-8" }
     if path.ends_with(".wgsl") { return "text/plain; charset=utf-8" }
+    if path.ends_with(".wasm") { return "application/wasm" }
     if path.ends_with(".json") { return "application/json" }
     "application/octet-stream"
 }

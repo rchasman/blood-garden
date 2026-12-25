@@ -1,0 +1,558 @@
+namespace blood_client
+
+// Catalog snapshot from src/flora.blood. Preserve source order to break distance ties.
+struct Species { epithet: str, common: str, traits: [u8; 10] }
+
+priv fn genus(token: u8) -> (str, u8) {
+    match token {
+        16 => ("Leucanthemum", 0),
+        17 => ("Centaurea", 0),
+        18 => ("Achillea", 0),
+        19 => ("Dactylorhiza", 1),
+        20 => ("Ophrys", 1),
+        21 => ("Orchis", 1),
+        22 => ("Rosa", 2),
+        23 => ("Geum", 2),
+        24 => ("Potentilla", 2),
+        25 => ("Ranunculus", 3),
+        26 => ("Aquilegia", 3),
+        27 => ("Aconitum", 3),
+        28 => ("Lilium", 4),
+        29 => ("Fritillaria", 4),
+        30 => ("Gagea", 4),
+        31 => ("Trifolium", 5),
+        32 => ("Lotus", 5),
+        33 => ("Vicia", 5),
+        34 => ("Daucus", 6),
+        35 => ("Heracleum", 6),
+        36 => ("Eryngium", 6),
+        37 => ("Cardamine", 7),
+        38 => ("Draba", 7),
+        39 => ("Cakile", 7),
+        40 => ("Salvia", 8),
+        41 => ("Thymus", 8),
+        42 => ("Prunella", 8),
+        43 => ("Papaver", 9),
+        44 => ("Corydalis", 9),
+        45 => ("Glaucium", 9),
+        46 => ("Iris", 10),
+        47 => ("Crocus", 10),
+        48 => ("Gladiolus", 10),
+        49 => ("Festuca", 11),
+        50 => ("Briza", 11),
+        51 => ("Nardus", 11),
+        52 => ("Silene", 12),
+        53 => ("Dianthus", 12),
+        54 => ("Stellaria", 12),
+        55 => ("Gentiana", 13),
+        56 => ("Centaurium", 13),
+        57 => ("Gentianella", 13),
+        58 => ("Campanula", 14),
+        59 => ("Phyteuma", 14),
+        60 => ("Jasione", 14),
+        61 => ("Salicornia", 15),
+        62 => ("Beta", 15),
+        63 => ("Atriplex", 15),
+        64 => ("Pinus", 16),
+        65 => ("Picea", 16),
+        66 => ("Larix", 16),
+        67 => ("Quercus", 17),
+        68 => ("Fagus", 17),
+        69 => ("Castanea", 17),
+        70 => ("Betula", 18),
+        71 => ("Alnus", 18),
+        72 => ("Corylus", 18),
+        73 => ("Calluna", 19),
+        74 => ("Erica", 19),
+        75 => ("Rhododendron", 19),
+        76 => ("Dryopteris", 20),
+        77 => ("Polystichum", 20),
+        78 => ("Asplenium", 20),
+        79 => ("Equisetum", 21),
+        80 => ("Sphagnum", 22),
+        81 => ("Polytrichum", 22),
+        82 => ("Hylocomium", 22),
+        83 => ("Drosera", 23),
+        84 => ("Pinguicula", 23),
+        85 => ("Sempervivum", 24),
+        86 => ("Sedum", 24),
+        87 => ("Rhodiola", 24),
+        88 => ("Nymphaea", 25),
+        89 => ("Typha", 25),
+        90 => ("Eriophorum", 25),
+        91 => ("Digitalis", 26),
+        92 => ("Allium", 26),
+        93 => ("Narcissus", 26),
+        94 => ("Primula", 27),
+        95 => ("Cyclamen", 27),
+        _ => ("", 0),
+    }
+}
+
+priv fn family(id: u8) -> (str, str) {
+    match id {
+        0 => ("Asteraceae", "✶ K∞ (pappus) C(5) A(5) G(2), inferior"),
+        1 => ("Orchidaceae", "↓ P3+3 A1 G(3), inferior"),
+        2 => ("Rosaceae", "✶ K5 C5 A∞ G∞, superior"),
+        3 => ("Ranunculaceae", "✶ K5 C5 A∞ G∞, superior"),
+        4 => ("Liliaceae", "✶ P3+3 A3+3 G(3), superior"),
+        5 => ("Fabaceae", "↓ K(5) C1+2+(2) A(9)+1 G1, superior"),
+        6 => ("Apiaceae", "✶ K5 C5 A5 G(2), inferior"),
+        7 => ("Brassicaceae", "✶ K2+2 C4 A2+4 G(2), superior"),
+        8 => ("Lamiaceae", "↓ K(5) C(2+3) A2+2 G(2), superior"),
+        9 => ("Papaveraceae", "✶ K2 C2+2 A∞ G(2–∞), superior"),
+        10 => ("Iridaceae", "✶ P3+3 A3 G(3), inferior"),
+        11 => ("Poaceae", "↓ P2 A3 G(2), superior"),
+        12 => ("Caryophyllaceae", "✶ K(5) C5 A5+5 G(2–5), superior"),
+        13 => ("Gentianaceae", "✶ K(5) C(5) A5 G(2), superior"),
+        14 => ("Campanulaceae", "✶ K(5) C(5) A5 G(3), inferior"),
+        15 => ("Amaranthaceae", "✶ P3–5 A1–5 G(2–3), superior"),
+        16 => ("Pinaceae", "Pollen cones and seed cones"),
+        17 => ("Fagaceae", "♂ P4–7 A∞ · ♀ G(3–6), inferior"),
+        18 => ("Betulaceae", "♂ A2–12 · ♀ G(2), inferior"),
+        19 => ("Ericaceae", "✶ K(4–5) C(4–5) A8–10 G(4–5), superior"),
+        20 => ("Dryopteridaceae / Aspleniaceae", "Fronds bearing sori"),
+        21 => ("Equisetaceae", "Terminal strobilus"),
+        22 => ("Sphagnaceae / Polytrichaceae / Hylocomiaceae", "Spore capsule on a seta or pseudopodium"),
+        23 => ("Droseraceae / Lentibulariaceae", "✶ K5 C5 A5 G(3) / ↓ K(5) C(5) A2 G(2), superior"),
+        24 => ("Crassulaceae", "✶ K4–12 C4–12 A4–24 G4–12, superior"),
+        25 => ("Nymphaeaceae / Typhaceae / Cyperaceae", "✶ K4 C∞ A∞ G(∞) / unisexual spikes / reduced florets"),
+        26 => ("Plantaginaceae / Amaryllidaceae", "↓ K(5) C(5) A4 G(2) / ✶ P3+3 A3+3 G(3)"),
+        27 => ("Primulaceae", "✶ K(5) C(5) A5 G(5), superior"),
+        _ => ("", ""),
+    }
+}
+
+priv fn species(token: u8) -> Vec<Species> {
+    match token {
+        16 => [
+            Species { epithet: "vulgare", common: "Oxeye Daisy", traits: [1, 4, 8, 0, 4, 13, 1, 9, 8, 7] },
+            Species { epithet: "adustum", common: "Mountain Oxeye Daisy", traits: [1, 4, 8, 0, 4, 2, 1, 9, 10, 6] },
+        ],
+        17 => [
+            Species { epithet: "cyanus", common: "Cornflower", traits: [1, 4, 7, 0, 0, 1, 5, 3, 9, 10] },
+            Species { epithet: "jacea", common: "Brown Knapweed", traits: [1, 4, 7, 0, 0, 1, 4, 1, 11, 9] },
+            Species { epithet: "scabiosa", common: "Greater Knapweed", traits: [1, 4, 7, 0, 0, 13, 4, 2, 11, 10] },
+        ],
+        18 => [
+            Species { epithet: "millefolium", common: "Yarrow", traits: [8, 4, 8, 0, 0, 5, 1, 9, 10, 9] },
+            Species { epithet: "ptarmica", common: "Sneezewort", traits: [8, 4, 8, 0, 0, 2, 1, 9, 11, 10] },
+            Species { epithet: "moschata", common: "Musk Yarrow", traits: [8, 4, 8, 0, 0, 5, 1, 9, 12, 4] },
+        ],
+        19 => [
+            Species { epithet: "maculata", common: "Heath Spotted Orchid", traits: [5, 5, 5, 1, 0, 1, 4, 6, 9, 8] },
+            Species { epithet: "majalis", common: "Broad-leaved Marsh Orchid", traits: [5, 5, 5, 1, 0, 1, 4, 7, 7, 8] },
+            Species { epithet: "incarnata", common: "Early Marsh Orchid", traits: [5, 5, 5, 1, 0, 1, 4, 5, 8, 9] },
+        ],
+        20 => [
+            Species { epithet: "apifera", common: "Bee Orchid", traits: [4, 5, 5, 1, 4, 1, 6, 10, 8, 8] },
+            Species { epithet: "insectifera", common: "Fly Orchid", traits: [4, 5, 5, 1, 4, 1, 6, 10, 7, 7] },
+            Species { epithet: "sphegodes", common: "Early Spider Orchid", traits: [4, 5, 5, 1, 4, 1, 6, 10, 5, 6] },
+        ],
+        21 => [
+            Species { epithet: "mascula", common: "Early Purple Orchid", traits: [5, 5, 5, 1, 4, 1, 4, 7, 6, 8] },
+            Species { epithet: "militaris", common: "Military Orchid", traits: [5, 5, 5, 1, 4, 1, 4, 7, 7, 8] },
+        ],
+        22 => [
+            Species { epithet: "canina", common: "Dog Rose", traits: [7, 2, 0, 2, 0, 4, 4, 0, 8, 15] },
+            Species { epithet: "spinosissima", common: "Burnet Rose", traits: [0, 2, 0, 2, 0, 4, 1, 0, 7, 10] },
+            Species { epithet: "pendulina", common: "Alpine Rose", traits: [0, 2, 0, 2, 0, 4, 4, 2, 9, 11] },
+        ],
+        23 => [
+            Species { epithet: "rivale", common: "Water Avens", traits: [7, 2, 6, 2, 4, 13, 6, 6, 7, 8] },
+            Species { epithet: "urbanum", common: "Wood Avens", traits: [7, 2, 0, 2, 4, 13, 2, 1, 9, 9] },
+            Species { epithet: "montanum", common: "Alpine Avens", traits: [0, 2, 0, 2, 4, 13, 2, 2, 10, 5] },
+        ],
+        24 => [
+            Species { epithet: "erecta", common: "Tormentil", traits: [0, 1, 0, 2, 0, 7, 2, 3, 9, 6] },
+            Species { epithet: "reptans", common: "Creeping Cinquefoil", traits: [0, 2, 0, 2, 0, 6, 2, 1, 10, 4] },
+            Species { epithet: "aurea", common: "Golden Cinquefoil", traits: [7, 2, 0, 2, 4, 6, 2, 3, 10, 4] },
+        ],
+        25 => [
+            Species { epithet: "acris", common: "Meadow Buttercup", traits: [7, 2, 0, 2, 0, 6, 2, 1, 7, 9] },
+            Species { epithet: "repens", common: "Creeping Buttercup", traits: [7, 2, 0, 2, 0, 7, 2, 2, 8, 6] },
+            Species { epithet: "glacialis", common: "Glacier Buttercup", traits: [0, 2, 0, 2, 4, 6, 1, 12, 12, 3] },
+        ],
+        26 => [
+            Species { epithet: "vulgaris", common: "Common Columbine", traits: [6, 2, 9, 3, 4, 7, 5, 1, 8, 10] },
+            Species { epithet: "alpina", common: "Alpine Columbine", traits: [7, 2, 9, 3, 4, 7, 5, 2, 10, 8] },
+        ],
+        27 => [
+            Species { epithet: "napellus", common: "Monkshood", traits: [4, 7, 10, 3, 0, 6, 5, 2, 11, 12] },
+            Species { epithet: "lycoctonum", common: "Wolf's-bane", traits: [4, 7, 10, 3, 0, 6, 2, 0, 10, 12] },
+        ],
+        28 => [
+            Species { epithet: "martagon", common: "Martagon Lily", traits: [4, 0, 0, 4, 3, 1, 4, 7, 10, 11] },
+            Species { epithet: "bulbiferum", common: "Orange Lily", traits: [0, 0, 0, 4, 0, 1, 6, 7, 9, 10] },
+        ],
+        29 => [
+            Species { epithet: "meleagris", common: "Snake's-head Fritillary", traits: [0, 0, 6, 4, 0, 0, 4, 8, 4, 7] },
+            Species { epithet: "pyrenaica", common: "Pyrenean Fritillary", traits: [0, 0, 6, 4, 0, 1, 6, 8, 7, 7] },
+        ],
+        30 => [
+            Species { epithet: "lutea", common: "Yellow Star-of-Bethlehem", traits: [2, 0, 1, 4, 4, 0, 2, 1, 3, 5] },
+            Species { epithet: "villosa", common: "Hairy Star-of-Bethlehem", traits: [2, 0, 1, 4, 4, 0, 2, 0, 2, 4] },
+        ],
+        31 => [
+            Species { epithet: "pratense", common: "Red Clover", traits: [9, 7, 3, 5, 0, 7, 4, 1, 9, 7] },
+            Species { epithet: "repens", common: "White Clover", traits: [9, 7, 3, 5, 0, 7, 1, 0, 9, 5] },
+            Species { epithet: "alpinum", common: "Alpine Clover", traits: [9, 7, 3, 5, 4, 7, 4, 6, 10, 4] },
+        ],
+        32 => [
+            Species { epithet: "corniculatus", common: "Bird's-foot Trefoil", traits: [2, 7, 3, 5, 0, 7, 2, 12, 9, 5] },
+            Species { epithet: "pedunculatus", common: "Greater Bird's-foot Trefoil", traits: [2, 7, 3, 5, 0, 7, 2, 1, 10, 8] },
+        ],
+        33 => [
+            Species { epithet: "cracca", common: "Tufted Vetch", traits: [4, 7, 3, 5, 0, 3, 5, 6, 10, 11] },
+            Species { epithet: "sepium", common: "Bush Vetch", traits: [4, 7, 3, 5, 0, 3, 4, 6, 7, 9] },
+            Species { epithet: "sylvatica", common: "Wood Vetch", traits: [4, 7, 3, 5, 0, 3, 1, 6, 10, 13] },
+        ],
+        34 => [
+            Species { epithet: "carota", common: "Wild Carrot", traits: [3, 2, 0, 0, 0, 5, 1, 3, 11, 10] },
+            Species { epithet: "aureus", common: "Golden Carrot", traits: [3, 2, 0, 0, 0, 5, 2, 1, 8, 9] },
+        ],
+        35 => [
+            Species { epithet: "sphondylium", common: "Common Hogweed", traits: [3, 2, 0, 0, 0, 6, 1, 0, 10, 14] },
+            Species { epithet: "austriacum", common: "Austrian Hogweed", traits: [3, 2, 0, 0, 0, 6, 1, 0, 11, 9] },
+        ],
+        36 => [
+            Species { epithet: "maritimum", common: "Sea Holly", traits: [9, 2, 0, 0, 0, 12, 5, 15, 11, 8] },
+            Species { epithet: "campestre", common: "Field Eryngo", traits: [9, 2, 0, 0, 0, 12, 1, 15, 11, 9] },
+            Species { epithet: "alpinum", common: "Alpine Sea Holly", traits: [9, 2, 0, 0, 0, 12, 5, 1, 11, 10] },
+        ],
+        37 => [
+            Species { epithet: "pratensis", common: "Cuckooflower", traits: [4, 1, 2, 6, 4, 3, 4, 0, 5, 7] },
+            Species { epithet: "amara", common: "Large Bittercress", traits: [4, 1, 2, 6, 0, 4, 1, 3, 6, 7] },
+            Species { epithet: "hirsuta", common: "Hairy Bittercress", traits: [4, 1, 2, 6, 4, 3, 1, 0, 3, 4] },
+        ],
+        38 => [
+            Species { epithet: "aizoides", common: "Yellow Whitlowgrass", traits: [4, 1, 2, 6, 4, 0, 2, 1, 5, 3] },
+            Species { epithet: "dubia", common: "Rock Whitlowgrass", traits: [4, 1, 2, 6, 4, 1, 1, 0, 11, 2] },
+        ],
+        39 => [
+            Species { epithet: "maritima", common: "European Sea Rocket", traits: [4, 1, 2, 6, 0, 13, 4, 0, 10, 6] },
+            Species { epithet: "arctica", common: "Arctic Sea Rocket", traits: [4, 1, 2, 6, 0, 1, 1, 0, 11, 5] },
+        ],
+        40 => [
+            Species { epithet: "pratensis", common: "Meadow Clary", traits: [10, 8, 4, 14, 2, 8, 5, 2, 8, 10] },
+            Species { epithet: "glutinosa", common: "Sticky Sage", traits: [10, 8, 4, 14, 2, 8, 2, 7, 11, 11] },
+            Species { epithet: "verticillata", common: "Whorled Clary", traits: [10, 8, 4, 14, 2, 8, 5, 1, 10, 9] },
+        ],
+        41 => [
+            Species { epithet: "serpyllum", common: "Breckland Thyme", traits: [10, 8, 4, 7, 2, 1, 4, 1, 11, 3] },
+            Species { epithet: "pulegioides", common: "Broad-leaved Thyme", traits: [10, 8, 4, 7, 2, 1, 4, 5, 10, 4] },
+            Species { epithet: "praecox", common: "Creeping Thyme", traits: [10, 8, 4, 7, 2, 1, 4, 2, 9, 2] },
+        ],
+        42 => [
+            Species { epithet: "vulgaris", common: "Selfheal", traits: [10, 8, 4, 7, 2, 1, 5, 5, 10, 5] },
+            Species { epithet: "grandiflora", common: "Large-flowered Selfheal", traits: [10, 8, 4, 7, 2, 1, 5, 4, 10, 6] },
+        ],
+        43 => [
+            Species { epithet: "rhoeas", common: "Common Poppy", traits: [0, 1, 0, 8, 0, 13, 3, 3, 8, 9] },
+            Species { epithet: "dubium", common: "Long-headed Poppy", traits: [0, 1, 0, 8, 0, 13, 3, 1, 8, 8] },
+            Species { epithet: "alpinum", common: "Alpine Poppy", traits: [0, 1, 0, 8, 4, 5, 1, 4, 11, 4] },
+        ],
+        44 => [
+            Species { epithet: "cava", common: "Hollow-rooted Corydalis", traits: [4, 6, 9, 6, 0, 7, 4, 12, 4, 6] },
+            Species { epithet: "solida", common: "Bird-in-a-bush", traits: [4, 6, 9, 6, 0, 7, 5, 4, 3, 5] },
+        ],
+        45 => [
+            Species { epithet: "flavum", common: "Yellow Horned Poppy", traits: [0, 1, 0, 8, 0, 13, 2, 1, 10, 9] },
+            Species { epithet: "corniculatum", common: "Red Horned Poppy", traits: [0, 1, 0, 8, 0, 13, 3, 3, 7, 8] },
+        ],
+        46 => [
+            Species { epithet: "pseudacorus", common: "Yellow Flag", traits: [7, 0, 11, 9, 1, 10, 2, 5, 8, 12] },
+            Species { epithet: "sibirica", common: "Siberian Iris", traits: [7, 0, 11, 9, 1, 10, 5, 6, 8, 10] },
+            Species { epithet: "pumila", common: "Dwarf Iris", traits: [0, 0, 11, 9, 1, 10, 5, 5, 4, 4] },
+        ],
+        47 => [
+            Species { epithet: "vernus", common: "Spring Crocus", traits: [0, 0, 7, 9, 4, 0, 5, 6, 4, 4] },
+            Species { epithet: "tommasinianus", common: "Early Crocus", traits: [0, 0, 7, 9, 4, 0, 5, 0, 1, 3] },
+            Species { epithet: "nudiflorus", common: "Autumn Crocus", traits: [0, 0, 7, 9, 4, 0, 5, 1, 15, 5] },
+        ],
+        48 => [
+            Species { epithet: "palustris", common: "Marsh Gladiolus", traits: [5, 5, 7, 9, 1, 10, 4, 5, 9, 9] },
+            Species { epithet: "imbricatus", common: "Turkish Marsh Gladiolus", traits: [5, 5, 7, 9, 1, 10, 4, 4, 10, 10] },
+        ],
+        49 => [
+            Species { epithet: "rubra", common: "Red Fescue", traits: [6, 9, 12, 10, 1, 0, 0, 12, 9, 9] },
+            Species { epithet: "ovina", common: "Sheep's Fescue", traits: [6, 9, 12, 10, 1, 14, 0, 15, 8, 6] },
+            Species { epithet: "altissima", common: "Wood Fescue", traits: [6, 9, 12, 10, 1, 0, 0, 1, 10, 12] },
+        ],
+        50 => [
+            Species { epithet: "media", common: "Quaking Grass", traits: [6, 9, 12, 10, 1, 0, 4, 14, 9, 8] },
+            Species { epithet: "maxima", common: "Greater Quaking Grass", traits: [6, 9, 12, 10, 1, 0, 0, 14, 7, 9] },
+            Species { epithet: "minor", common: "Lesser Quaking Grass", traits: [6, 9, 12, 10, 1, 0, 0, 0, 7, 7] },
+        ],
+        51 => [
+            Species { epithet: "stricta", common: "Mat-grass (heath)", traits: [5, 9, 12, 10, 1, 14, 0, 1, 8, 6] },
+            Species { epithet: "stricta", common: "Mat-grass (alpine pasture)", traits: [5, 9, 12, 10, 1, 14, 4, 2, 11, 4] },
+        ],
+        52 => [
+            Species { epithet: "vulgaris", common: "Bladder Campion", traits: [7, 2, 0, 11, 2, 1, 1, 14, 9, 9] },
+            Species { epithet: "dioica", common: "Red Campion", traits: [7, 2, 0, 11, 2, 1, 4, 4, 7, 10] },
+            Species { epithet: "acaulis", common: "Moss Campion", traits: [0, 2, 0, 11, 2, 0, 4, 4, 11, 0] },
+        ],
+        53 => [
+            Species { epithet: "carthusianorum", common: "Carthusian Pink", traits: [9, 2, 0, 11, 2, 0, 4, 2, 10, 8] },
+            Species { epithet: "deltoides", common: "Maiden Pink", traits: [7, 2, 0, 11, 2, 0, 4, 3, 10, 6] },
+            Species { epithet: "superbus", common: "Fringed Pink", traits: [7, 2, 0, 11, 2, 0, 4, 0, 11, 9] },
+        ],
+        54 => [
+            Species { epithet: "media", common: "Common Chickweed", traits: [7, 2, 1, 11, 2, 1, 1, 0, 4, 4] },
+            Species { epithet: "holostea", common: "Greater Stitchwort", traits: [7, 2, 1, 11, 2, 1, 1, 0, 5, 8] },
+            Species { epithet: "nemorum", common: "Wood Stitchwort", traits: [7, 2, 1, 11, 2, 8, 1, 0, 8, 8] },
+        ],
+        55 => [
+            Species { epithet: "acaulis", common: "Stemless Gentian", traits: [0, 2, 7, 12, 4, 1, 5, 7, 8, 2] },
+            Species { epithet: "verna", common: "Spring Gentian", traits: [0, 2, 1, 12, 4, 1, 5, 4, 6, 1] },
+            Species { epithet: "lutea", common: "Great Yellow Gentian", traits: [10, 2, 1, 12, 2, 1, 2, 1, 10, 12] },
+        ],
+        56 => [
+            Species { epithet: "erythraea", common: "Common Centaury", traits: [7, 2, 1, 12, 2, 1, 4, 4, 11, 6] },
+            Species { epithet: "littorale", common: "Seaside Centaury", traits: [7, 2, 1, 12, 2, 0, 4, 0, 11, 4] },
+        ],
+        57 => [
+            Species { epithet: "campestris", common: "Field Gentian", traits: [7, 1, 7, 12, 2, 1, 5, 0, 12, 5] },
+            Species { epithet: "germanica", common: "Chiltern Gentian", traits: [7, 2, 7, 12, 2, 1, 5, 6, 14, 6] },
+        ],
+        58 => [
+            Species { epithet: "rotundifolia", common: "Harebell", traits: [6, 2, 6, 13, 0, 0, 5, 1, 11, 7] },
+            Species { epithet: "trachelium", common: "Nettle-leaved Bellflower", traits: [4, 2, 6, 13, 0, 2, 5, 6, 11, 10] },
+            Species { epithet: "cochleariifolia", common: "Fairies' Thimbles", traits: [4, 2, 6, 13, 4, 8, 5, 0, 11, 4] },
+        ],
+        59 => [
+            Species { epithet: "spicatum", common: "Spiked Rampion", traits: [5, 2, 7, 13, 0, 8, 1, 0, 7, 9] },
+            Species { epithet: "orbiculare", common: "Round-headed Rampion", traits: [9, 2, 7, 13, 0, 1, 5, 2, 10, 7] },
+        ],
+        60 => [
+            Species { epithet: "montana", common: "Sheep's-bit", traits: [9, 2, 7, 13, 0, 1, 5, 0, 10, 6] },
+            Species { epithet: "laevis", common: "Perennial Sheep's-bit", traits: [9, 2, 7, 13, 0, 1, 5, 1, 11, 7] },
+        ],
+        61 => [
+            Species { epithet: "europaea", common: "Common Glasswort", traits: [11, 9, 13, 15, 5, 15, 7, 12, 13, 5] },
+            Species { epithet: "procumbens", common: "Long-spiked Glasswort", traits: [11, 9, 13, 15, 5, 15, 0, 1, 13, 7] },
+        ],
+        62 => [
+            Species { epithet: "vulgaris", common: "Sea Beet (subsp. maritima)", traits: [5, 9, 13, 15, 0, 2, 0, 1, 10, 10] },
+            Species { epithet: "macrocarpa", common: "Large-fruited Beet", traits: [5, 9, 13, 15, 0, 2, 7, 6, 7, 8] },
+        ],
+        63 => [
+            Species { epithet: "portulacoides", common: "Sea Purslane", traits: [6, 9, 13, 15, 2, 1, 0, 15, 12, 9] },
+            Species { epithet: "prostrata", common: "Spear-leaved Orache", traits: [6, 9, 13, 15, 0, 2, 7, 12, 12, 10] },
+            Species { epithet: "patula", common: "Common Orache", traits: [6, 9, 13, 15, 0, 1, 0, 1, 12, 9] },
+        ],
+        64 => [
+            Species { epithet: "sylvestris", common: "Scots Pine", traits: [12, 10, 14, 10, 0, 14, 0, 15, 6, 15] },
+            Species { epithet: "mugo", common: "Mountain Pine", traits: [12, 10, 14, 10, 0, 14, 0, 1, 7, 12] },
+        ],
+        65 => [
+            Species { epithet: "abies", common: "Norway Spruce", traits: [12, 10, 14, 10, 0, 0, 0, 1, 6, 15] },
+            Species { epithet: "omorika", common: "Serbian Spruce", traits: [12, 10, 14, 10, 0, 0, 0, 15, 7, 15] },
+        ],
+        66 => [
+            Species { epithet: "decidua", common: "European Larch", traits: [12, 10, 14, 10, 3, 0, 4, 12, 5, 15] },
+            Species { epithet: "decidua", common: "European Larch (alpine)", traits: [12, 10, 14, 10, 3, 0, 4, 12, 7, 14] },
+        ],
+        67 => [
+            Species { epithet: "robur", common: "Pedunculate Oak", traits: [12, 9, 14, 10, 0, 9, 0, 1, 6, 15] },
+            Species { epithet: "petraea", common: "Sessile Oak", traits: [12, 9, 14, 10, 0, 9, 0, 1, 7, 15] },
+        ],
+        68 => [
+            Species { epithet: "sylvatica", common: "European Beech", traits: [12, 9, 14, 10, 0, 2, 0, 1, 5, 15] },
+            Species { epithet: "sylvatica", common: "European Beech (montane)", traits: [12, 9, 14, 10, 0, 2, 0, 1, 7, 15] },
+        ],
+        69 => [
+            Species { epithet: "sativa", common: "Sweet Chestnut", traits: [12, 9, 14, 10, 0, 2, 1, 0, 9, 15] },
+            Species { epithet: "sativa", common: "Sweet Chestnut (lowland)", traits: [12, 9, 14, 10, 0, 2, 1, 0, 8, 15] },
+        ],
+        70 => [
+            Species { epithet: "pendula", common: "Silver Birch", traits: [12, 9, 14, 10, 0, 2, 2, 1, 5, 15] },
+            Species { epithet: "nana", common: "Dwarf Birch", traits: [12, 9, 14, 10, 0, 9, 4, 12, 8, 10] },
+        ],
+        71 => [
+            Species { epithet: "glutinosa", common: "Common Alder", traits: [12, 9, 14, 10, 0, 2, 6, 2, 2, 15] },
+            Species { epithet: "viridis", common: "Green Alder", traits: [12, 9, 14, 10, 0, 2, 4, 1, 8, 14] },
+        ],
+        72 => [
+            Species { epithet: "avellana", common: "Hazel", traits: [12, 9, 14, 10, 0, 2, 2, 1, 1, 14] },
+            Species { epithet: "avellana", common: "Hazel (montane)", traits: [12, 9, 14, 10, 0, 2, 2, 1, 4, 13] },
+        ],
+        73 => [
+            Species { epithet: "vulgaris", common: "Heather", traits: [4, 1, 6, 11, 2, 15, 4, 1, 13, 11] },
+            Species { epithet: "vulgaris", common: "Heather (alpine)", traits: [4, 1, 6, 11, 2, 15, 4, 2, 14, 6] },
+        ],
+        74 => [
+            Species { epithet: "tetralix", common: "Cross-leaved Heath", traits: [9, 1, 6, 11, 3, 14, 4, 0, 10, 7] },
+            Species { epithet: "carnea", common: "Winter Heath", traits: [4, 1, 6, 11, 3, 14, 4, 1, 3, 6] },
+        ],
+        75 => [
+            Species { epithet: "ferrugineum", common: "Rusty-leaved Alpenrose", traits: [8, 2, 7, 11, 0, 1, 4, 2, 9, 10] },
+            Species { epithet: "hirsutum", common: "Hairy Alpenrose", traits: [8, 2, 7, 11, 0, 1, 4, 1, 10, 10] },
+        ],
+        76 => [
+            Species { epithet: "filix-mas", common: "Male Fern", traits: [13, 11, 14, 10, 4, 5, 0, 1, 10, 11] },
+            Species { epithet: "dilatata", common: "Broad Buckler Fern", traits: [13, 11, 14, 10, 4, 5, 0, 2, 11, 11] },
+        ],
+        77 => [
+            Species { epithet: "lonchitis", common: "Holly Fern", traits: [13, 11, 14, 10, 4, 4, 0, 2, 8, 8] },
+            Species { epithet: "aculeatum", common: "Hard Shield Fern", traits: [13, 11, 14, 10, 4, 4, 0, 2, 10, 10] },
+        ],
+        78 => [
+            Species { epithet: "trichomanes", common: "Maidenhair Spleenwort", traits: [13, 11, 14, 10, 4, 3, 0, 1, 9, 5] },
+            Species { epithet: "ruta-muraria", common: "Wall-rue", traits: [13, 11, 14, 10, 4, 5, 0, 15, 10, 4] },
+        ],
+        79 => [
+            Species { epithet: "arvense", common: "Field Horsetail", traits: [13, 11, 14, 10, 3, 15, 6, 1, 3, 8] },
+            Species { epithet: "palustre", common: "Marsh Horsetail", traits: [13, 11, 14, 10, 3, 15, 0, 1, 8, 9] },
+            Species { epithet: "fluviatile", common: "Water Horsetail", traits: [13, 11, 14, 10, 3, 15, 0, 1, 9, 11] },
+        ],
+        80 => [
+            Species { epithet: "palustre", common: "Blunt-leaved Bog-moss", traits: [14, 12, 14, 10, 0, 1, 0, 0, 9, 4] },
+            Species { epithet: "capillifolium", common: "Red Bog-moss", traits: [14, 12, 14, 10, 0, 1, 4, 12, 10, 3] },
+        ],
+        81 => [
+            Species { epithet: "commune", common: "Common Haircap", traits: [14, 12, 14, 10, 0, 0, 0, 2, 8, 6] },
+            Species { epithet: "juniperinum", common: "Juniper Haircap", traits: [14, 12, 14, 10, 0, 14, 0, 12, 7, 3] },
+        ],
+        82 => [
+            Species { epithet: "splendens", common: "Glittering Wood-moss", traits: [14, 12, 14, 10, 0, 5, 0, 1, 8, 4] },
+            Species { epithet: "splendens", common: "Glittering Wood-moss (montane)", traits: [14, 12, 14, 10, 0, 5, 0, 2, 10, 3] },
+        ],
+        83 => [
+            Species { epithet: "rotundifolia", common: "Round-leaved Sundew", traits: [15, 15, 0, 12, 4, 9, 1, 0, 10, 5] },
+            Species { epithet: "anglica", common: "Great Sundew", traits: [15, 15, 0, 12, 4, 1, 1, 0, 10, 6] },
+        ],
+        84 => [
+            Species { epithet: "vulgaris", common: "Common Butterwort", traits: [15, 15, 9, 14, 4, 1, 5, 5, 7, 5] },
+            Species { epithet: "alpina", common: "Alpine Butterwort", traits: [15, 15, 9, 14, 4, 1, 1, 5, 8, 4] },
+        ],
+        85 => [
+            Species { epithet: "tectorum", common: "Common Houseleek", traits: [15, 14, 1, 11, 4, 1, 4, 12, 9, 8] },
+            Species { epithet: "arachnoideum", common: "Cobweb Houseleek", traits: [15, 14, 1, 11, 4, 1, 4, 1, 10, 4] },
+        ],
+        86 => [
+            Species { epithet: "acre", common: "Biting Stonecrop", traits: [15, 14, 1, 11, 0, 11, 2, 1, 9, 3] },
+            Species { epithet: "album", common: "White Stonecrop", traits: [15, 14, 1, 11, 0, 11, 1, 0, 10, 4] },
+        ],
+        87 => [
+            Species { epithet: "rosea", common: "Roseroot", traits: [15, 14, 1, 11, 0, 1, 2, 1, 8, 8] },
+            Species { epithet: "rosea", common: "Roseroot (scree)", traits: [15, 14, 1, 11, 0, 1, 2, 12, 9, 5] },
+        ],
+        88 => [
+            Species { epithet: "alba", common: "White Water Lily", traits: [15, 13, 15, 2, 4, 9, 1, 0, 10, 0] },
+            Species { epithet: "candida", common: "Small White Water Lily", traits: [15, 13, 15, 2, 4, 9, 1, 0, 11, 0] },
+        ],
+        89 => [
+            Species { epithet: "latifolia", common: "Broadleaf Cattail", traits: [5, 9, 13, 10, 4, 10, 6, 2, 9, 15] },
+            Species { epithet: "angustifolia", common: "Narrowleaf Cattail", traits: [5, 9, 13, 10, 4, 10, 6, 2, 10, 15] },
+        ],
+        90 => [
+            Species { epithet: "vaginatum", common: "Hare’s-tail Cotton Grass", traits: [9, 9, 12, 10, 1, 0, 1, 0, 7, 8] },
+            Species { epithet: "angustifolium", common: "Common Cotton Grass", traits: [9, 9, 12, 10, 1, 0, 1, 0, 8, 9] },
+        ],
+        91 => [
+            Species { epithet: "purpurea", common: "Foxglove", traits: [4, 7, 6, 7, 0, 2, 4, 7, 9, 13] },
+            Species { epithet: "grandiflora", common: "Yellow Foxglove", traits: [4, 7, 6, 7, 0, 1, 2, 7, 9, 11] },
+        ],
+        92 => [
+            Species { epithet: "schoenoprasum", common: "Chives", traits: [2, 0, 0, 4, 4, 0, 4, 1, 7, 7] },
+            Species { epithet: "ursinum", common: "Wild Garlic", traits: [2, 0, 0, 4, 4, 1, 1, 0, 5, 7] },
+        ],
+        93 => [
+            Species { epithet: "poeticus", common: "Poet’s Daffodil", traits: [0, 0, 15, 9, 4, 0, 1, 3, 5, 8] },
+            Species { epithet: "pseudonarcissus", common: "Wild Daffodil", traits: [0, 0, 15, 9, 4, 0, 2, 1, 3, 7] },
+        ],
+        94 => [
+            Species { epithet: "veris", common: "Cowslip", traits: [2, 2, 7, 15, 4, 2, 2, 1, 5, 5] },
+            Species { epithet: "farinosa", common: "Bird’s-eye Primrose", traits: [2, 2, 7, 15, 4, 1, 4, 4, 7, 5] },
+            Species { epithet: "minima", common: "Dwarf Primrose", traits: [0, 2, 7, 15, 4, 1, 4, 4, 10, 0] },
+        ],
+        95 => [
+            Species { epithet: "purpurascens", common: "Purple Cyclamen", traits: [0, 2, 1, 15, 4, 8, 4, 3, 11, 5] },
+            Species { epithet: "hederifolium", common: "Ivy-leaved Cyclamen", traits: [0, 2, 1, 15, 4, 9, 4, 3, 14, 5] },
+        ],
+        _ => [],
+    }
+}
+
+priv fn trait_labels(index: u64) -> Vec<str> {
+    match index {
+        0 => ["Solitary", "Capitulum", "Simple umbel", "Compound umbel", "Raceme", "Spike", "Panicle", "Cyme", "Corymb", "Globose head", "Verticillaster", "Succulent spike", "Woody cone / catkin", "Fern frond / sori", "Moss sporophyte", "Rosette / aquatic pad"],
+        1 => ["Radial · 3", "Radial · 4", "Radial · 5", "Radial · 6", "Radial · many", "Bilateral · 3", "Bilateral · 4", "Bilateral · 5", "Bilateral · two lips", "Reduced · wind", "Conifer spiral", "Bilateral frond", "Moss radial tuft", "Aquatic radial", "Succulent spiral", "Carnivorous radial"],
+        2 => ["Free-petalled cup", "Rotate star", "Cruciform", "Papilionaceous", "Bilabiate", "Orchid labellum", "Campanulate", "Tubular funnel", "Ray and disc", "Spurred", "Hooded galea", "Iris falls", "Glume and lemma", "Apetalous bract", "Cone / frond / capsule", "Corona / floating cup"],
+        3 => ["A5 G(2) inferior", "A1 G(3) inferior · column", "A∞ G∞ superior", "A∞ G5 superior", "A6 G(3) superior", "A(9)+1 G1 superior", "A4+2 G(2) superior · tetradynamous", "A4 G(2) superior · didynamous", "A∞ G1 superior", "A3 G(3) inferior", "Wind / spore dispersal (A3 G1 superior in grasses)", "A10 G(2) superior", "A5 G(2) superior", "A5 G(3) inferior", "A2 G(2) superior", "A5 G1 superior"],
+        4 => ["Spiral 137.5°", "Distichous 180°", "Decussate 90°", "Whorled", "Basal rosette", "Articulated stem"],
+        5 => ["Linear entire", "Lanceolate entire", "Ovate serrate", "Pinnate entire", "Pinnate serrate", "Bipinnate lacy", "Palmate lobed", "Trifoliate", "Cordate crenate", "Orbicular lobed", "Ensiform sword", "Succulent terete", "Spiny pinnatifid", "Lyrate pinnatifid", "Narrow revolute", "Reduced scale"],
+        6 => ["Chlorophyll green", "Flavonol white", "Carotenoid gold", "Pelargonidin scarlet", "Cyanidin crimson", "Delphinidin indigo", "Anthocyanin over carotenoid", "Betacyanin magenta"],
+        7 => ["Solid pale", "Solid mid", "Solid deep", "Dark central eye", "Pale centre halo", "Nectar guides", "Veined", "Spotted", "Checker tessellation", "Bicolour disc and ray", "Metallic speculum", "Picotee rim", "Flushed tip", "Marbled", "Translucent pale", "Glaucous bloom"],
+        8 => ["Early Feb", "Late Feb", "Early Mar", "Late Mar", "Early Apr", "Late Apr", "Early May", "Late May", "Early Jun", "Late Jun", "Early Jul", "Late Jul", "Early Aug", "Late Aug", "Early Sep", "Late Sep"],
+        _ => [],
+    }
+}
+
+priv fn genome_text(g: [u8]) -> str {
+    let symbols: Vec<str> = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
+        "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "g", "h", "i", "j", "k", "l",
+        "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "-", "_",
+        "!", "\"", "#", "&#36;", "%", "&amp;", "'", "(", ")", "*", "+", ",", ".", "/", ":", ";",
+        "&lt;", "=", "&gt;", "@", "[", "\\", "]", "^", "`", "{", "|", "}", "~", "£", "§", "µ",
+    ]
+    let text = ""
+    for i in 0..15 { text.push(symbols[g[i].to_u64()]) }
+    text
+}
+
+priv fn match_species(g: [u8], name: str) -> (str, str) {
+    let candidates = species(g[4])
+    let best = 11u64
+    let closest = 0u64
+    for i in 0..candidates.len() {
+        let distance = 0u64
+        for k in 0..10 {
+            if candidates[i].traits[k] != g[5 + k] { distance += 1 }
+        }
+        if distance < best { best = distance; closest = i }
+    }
+    if best > 2 { return ("<i>$name</i> sp.", "Novel Blood recombination") }
+    let epithet = candidates[closest].epithet.clone()
+    if best == 0 { return ("<i>$name $epithet</i>", candidates[closest].common.clone()) }
+    let note = if best == 1 { "1 trait differs" } else { "2 traits differ" }
+    ("<i>$name</i> cf. <i>$epithet</i>", "Closest species: $name $epithet ($note)")
+}
+
+fn format_specimen(g: [u8], epoch: u32) -> str {
+    if g.len() != 16 || g[4] < 16 || g[4] > 95 || g[14] >= 16 { return "" }
+    let taxon = genus(g[4])
+    let family_info = family(taxon.1)
+    let id = match_species(g, taxon.0)
+    let html = "<div class=\"line\"><span class=\"family\">${family_info.0}</span><button class=\"close\" aria-label=\"Close specimen plate\" aria-keyshortcuts=\"Escape\">×</button></div>"
+    html.push("<h2 id=\"binomial\">${id.0}</h2><p class=\"identification\">${id.1}</p><p class=\"formula\">${family_info.1}</p>")
+    html.push("<h3>Ellenberg coordinates</h3><div class=\"coordinates\">")
+    let axes: Vec<str> = ["Elev", "Moisture F", "Soil R", "Light L"]
+    for i in 0..4 {
+        if g[i] >= 8 { return "" }
+        let level = (g[i].to_u64() + 1) * 125
+        html.push("<div>${axes[i]}<span style=\"--level:${level / 10}.${level % 10}%\"></span><b>${g[i]}</b></div>")
+    }
+    html.push("</div><table aria-label=\"Specimen morphology\"><tbody>")
+    let fields: Vec<str> = ["Inflorescence", "Symmetry", "Corolla", "Stamen / carpel", "Phyllotaxis", "Leaf", "Pigment chemistry", "Pattern", "Peak bloom"]
+    for i in 0..9 {
+        let labels = trait_labels(i)
+        let token = g[5 + i].to_u64()
+        if token >= labels.len() { return "" }
+        html.push("<tr><th scope=\"row\">${fields[i]}</th><td>${labels[token]}</td></tr>")
+    }
+    let heights: [u64; 16] = [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220]
+    let cm = heights[g[14].to_u64()]
+    let extents: [u64; 7] = [5, 10, 25, 50, 100, 200, 250]
+    let extent = 0u64
+    for value in extents { if value >= cm { extent = value; break } }
+    let height = 1000 * cm / extent
+    html.push("<tr><th scope=\"row\">Stature</th><td>$cm cm</td></tr></tbody></table>")
+    html.push("<div class=\"scale\" aria-label=\"Stature scale\" style=\"--height:${height / 10}.${height % 10}%\"><span>0</span><i></i><span>$extent cm</span></div>")
+    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span></div>")
+    html
+}
