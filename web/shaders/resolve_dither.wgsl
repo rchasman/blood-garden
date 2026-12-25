@@ -3,33 +3,6 @@ fn studio() -> bool { return frame.plateSlot>=0; }
 fn worldPx(p: vec2i) -> vec2i { return p + vec2i(i32(frame.packed & 63u), i32((frame.packed >> 8u) & 63u)); }
 fn worldAt(p: vec2i) -> vec2f { return frame.anchor + (frame.cameraPx + vec2f(p-screen/2) + 0.5)/frame.pitch; }
 fn inGarden(w: vec2f) -> bool { return all(w>=vec2f(0.)) && all(w<vec2f(1024.,512.)); }
-fn habitatAt(c: vec2i) -> u32 {
-    let cell = clamp(c,vec2i(0),vec2i(1023,511));
-    let slot = cell.y*1024+cell.x;
-    let g = pendingGenomes[slot];
-    if g.w==0u { return habitat[slot]; }
-    return g.x;
-}
-fn ground(p: vec2i) -> u32 {
-    if studio() || !inGarden(worldAt(p)) { return 0u; }
-    let h = habitatAt(vec2i(worldAt(p)));
-    let elev = h & 255u;
-    let moist = (h >> 8u) & 255u;
-    let soil = (h >> 16u) & 255u;
-    let sun = h >> 24u;
-    let lattice = vec2u(worldPx(p));
-    let test = bayer[(lattice.x & 3u) + (lattice.y & 3u) * 4u];
-    // The habitat already encodes meanders, canopy gaps and limestone strata.
-    // Dither their exposure at the world-locked pitch, not by screen region.
-    if (moist >= 6u && elev <= 1u) { return select(7u, 1u, test < 3u); }
-    let exposure = i32(soil + sun) - i32(moist);
-    if (elev >= 6u) {
-        let scree = exposure + 1 + (i32(elev) - 6) * 5;
-        return select(4u, 5u, i32(test) < clamp(scree, 2, 14));
-    }
-    if (elev == 5u) { return select(2u, 3u, i32(test) < exposure); }
-    return select(1u, 2u, i32(test) < exposure + 3);
-}
 fn stipple(p: vec2i, seed: u32) -> f32 {
     let q = vec2u(p) + vec2u(seed, seed >> 8u);
     return (f32(noise[(q.x & 63u) + (q.y & 63u) * 64u]) + 0.5) / 256.;
@@ -90,8 +63,8 @@ fn illumination(p: vec2i, key: u32, grain: f32) -> Light {
     var lamp = 0.;
     if frame.lanternOn != 0u {
         let d = (frame.pointer*vec2f(screen)-vec2f(p))/lampRadius();
-        lamp = 1./(1.+dot(d,d));
-        if canCast() && lamp>0.035 { lamp *= 1.-0.91*castShadow(foot,height,skip,lampSlope(foot,frame.pointer*vec2f(screen)),grain); }
+        lamp = 1.-smoothstep(0.,2.25,dot(d,d));
+        if canCast() && lamp>0. { lamp *= 1.-0.72*castShadow(foot,height,skip,lampSlope(foot,frame.pointer*vec2f(screen)),grain); }
     }
     if canCast() {
         sun *= 1.-0.78*castShadow(foot,height,skip,sunSlope,grain);
@@ -104,13 +77,31 @@ fn illumination(p: vec2i, key: u32, grain: f32) -> Light {
     return Light(sun,lamp);
 }
 fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
-    let paper = ground(p);
-    if paper==0u { return 0u; }
-    let warmth = light.lamp*light.lamp;
-    if grain<0.085*warmth { return select(15u,13u,grain<0.014*warmth); }
+    let w = worldAt(p);
+    if studio() || !inGarden(w) { return 0u; }
+    let cell = vec2i(w);
+    let h = pendingGenomes[cell.y*1024+cell.x].x;
+    let elev = h & 255u;
+    let moist = (h >> 8u) & 255u;
+    let soil = (h >> 16u) & 255u;
+    let sun = h >> 24u;
+    let lattice = vec2u(worldPx(p));
+    let test = (f32(bayer[(lattice.x & 3u) + (lattice.y & 3u) * 4u]) + 0.5) / 16.;
+    if (moist >= 7u || (moist >= 6u && elev <= 1u)) {
+        let ripple = sin(dot(w,vec2f(1.7,5.3)) + frame.time*2.);
+        if test < 0.04 && ripple > 0.65 && light.sun > 0.65 { return 24u; }
+        return select(7u, 1u, test < 0.1875 + 0.055*ripple);
+    }
+    let lit = light.lamp*light.lamp;
     let shade = 0.76*(1.-light.sun)*(1.-0.74*light.lamp);
-    if grain<shade { return select(0u,7u,paper==7u); }
-    return paper;
+    if grain<shade { return 0u; }
+    let exposure = f32(soil + sun) - f32(moist) + 0.95*lit;
+    if elev >= 6u {
+        let scree = exposure + 1. + (f32(elev) - 6.) * 5.;
+        return select(4u, 5u, test*16. < clamp(scree, 2., 14.));
+    }
+    if elev == 5u { return select(2u, 3u, test*16. < exposure); }
+    return select(1u, 2u, test*16. < exposure + 3.);
 }
 // Clear picks only for actual holes. A lit plant can share its paper's ink.
 fn revealPaper(p: vec2i, paper: u32) -> u32 {
@@ -172,8 +163,8 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         let n = normalize(vec3f(perp,0.18+f32(inkLayer(m))/255.));
         let delta = frame.pointer*vec2f(screen)-vec2f(p);
         let shine = max(0.,dot(n,normalize(vec3f(delta,38.))));
-        if grain<light.lamp*shine*0.12 { return 13u; }
-        density -= light.lamp*(0.19+0.32*shine);
+        if ramp==0u && grain<light.lamp*shine*0.025 { return 13u; }
+        density -= light.lamp*(0.075+0.12*shine);
     }
     // Ramps are ordered light to dark. Dim reflected light, not ink density.
     var tone = 1. - clamp(density, 0., 1.);
@@ -184,7 +175,6 @@ fn fireAt(c: vec2i) -> u32 {
     if any(c<vec2i(0)) || any(c>=vec2i(1024,512)) { return 0u; }
     return fireState[c.y*1024+c.x];
 }
-fn empireAt(c: vec2i) -> u32 { return (fireAt(c) >> 25u) & 7u; }
 fn flameInk(power: f32, grain: f32) -> u32 {
     let ramp = array<u32,5>(18u,17u,14u,13u,12u);
     return ramp[u32(clamp(power*4.3+grain,0.,4.))];
@@ -221,13 +211,6 @@ fn fireInk(p: vec2i, key: u32, base: u32, grain: f32) -> u32 {
             ink = select(6u,0u,grain>0.48);
             if grain>0.85 { ink = 1u; }
             if heat>10u && ash>100. && grain<f32(heat)*0.00038 { ink = select(18u,15u,grain<0.016); }
-        }
-        let emp = empireAt(cell);
-        if emp!=0u && emp<=6u && grain<0.36 {
-            if empireAt(cell+vec2i(1,0))!=emp || empireAt(cell+vec2i(-1,0))!=emp ||
-               empireAt(cell+vec2i(0,1))!=emp || empireAt(cell+vec2i(0,-1))!=emp {
-                ink = array<u32,6>(14u,17u,21u,25u,8u,29u)[emp-1u];
-            }
         }
     } else {
         let scorch = fireState[slot] & 255u;

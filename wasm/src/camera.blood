@@ -58,7 +58,6 @@ const CY: u64 = 164
 const COHORT: u64 = 168
 const RUNG: u64 = 172
 
-const LANTERN: u64 = 180
 const TOOL: u64 = 184
 const POINTER_X: u64 = 188
 const POINTER_Y: u64 = 192
@@ -85,8 +84,6 @@ const TIME: u64 = 264
 const ORBS: u64 = 268
 const ORB_COUNT: u64 = 8
 const ORB_BYTES: u64 = 20
-const STAMP_X: u64 = ORBS + ORB_COUNT * ORB_BYTES
-const STAMP_Y: u64 = STAMP_X + 4
 const AGE: u64 = 0
 const END_X: u64 = 4
 const END_Y: u64 = 8
@@ -279,18 +276,8 @@ priv fn track(mut s: [u8], x: f32, y: f32) {
     set(mut s, POINTER_Y, unit(p.1 / 720.0))
 }
 
-priv fn painting(s: [u8]) -> bool {
-    let tool = word(s, TOOL)
-    tool == 4 || tool == 5
-}
-
 priv fn inside(s: [u8], x: f32, y: f32) -> bool {
     x >= 0.0 && x < get(s, CSS_W) && y >= 0.0 && y < get(s, CSS_H)
-}
-
-priv fn stamp_origin(mut s: [u8], world: (f32, f32)) {
-    set(mut s, STAMP_X, world.0)
-    set(mut s, STAMP_Y, world.1)
 }
 
 fn pointer_down(mut s: [u8], x: f32, y: f32) {
@@ -301,11 +288,6 @@ fn pointer_down(mut s: [u8], x: f32, y: f32) {
     put(mut s, GLIDE, 0)
     put(mut s, DRAG, 1)
     put(mut s, MOVED, 0)
-    if painting(s) {
-        let world = screen_to_world(s, x, y)
-        stamp_origin(mut s, world)
-        return
-    }
     set(mut s, DOWN_X, x)
     set(mut s, DOWN_Y, y)
     set(mut s, CAM_X, cx)
@@ -315,7 +297,6 @@ fn pointer_down(mut s: [u8], x: f32, y: f32) {
 fn pointer_move(mut s: [u8], x: f32, y: f32) -> u32 {
     track(mut s, x, y)
     if word(s, DRAG) == 0 { return 0 }
-    if painting(s) { return 0 }
     let dx = x - get(s, DOWN_X)
     let dy = y - get(s, DOWN_Y)
     if word(s, MOVED) == 0 && dx * dx + dy * dy < 25.0 { return 0 }
@@ -325,25 +306,6 @@ fn pointer_move(mut s: [u8], x: f32, y: f32) -> u32 {
     let cy = get(s, CAM_Y) - dy * sy(s) / pitch_at(z)
     bounded(mut s, cx, cy, z)
     1
-}
-
-priv fn brush_hit(s: [u8], world: (f32, f32), mut hit: [f32]) -> u32 {
-    hit[0] = world.0
-    hit[1] = world.1
-    hit[2] = std.num.clamp(26.0f32 / (get(s, Z).exp2() * 0.35), 8.0f32, 42.0f32)
-    word(s, TOOL)
-}
-
-fn pointer_move_tool(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
-    let pan = pointer_move(mut s, x, y)
-    if !painting(s) || word(s, DRAG) == 0 || !inside(s, x, y) { return pan }
-    let world = screen_to_world(s, x, y)
-    let dx = world.0 - get(s, STAMP_X)
-    let dy = world.1 - get(s, STAMP_Y)
-    if dx * dx + dy * dy < 2.5 * 2.5 { return 0 }
-    stamp_origin(mut s, world)
-    put(mut s, MOVED, 1)
-    brush_hit(s, world, mut hit)
 }
 
 fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
@@ -358,11 +320,16 @@ fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
         hit[1] = uv.1.to_f32()
         return 1
     }
-    if tool >= 3 { return brush_hit(s, screen_to_world(s, x, y), mut hit) }
-    if tool != 2 { return 0 }
+    let world = screen_to_world(s, x, y)
+    hit[0] = world.0
+    hit[1] = world.1
+    if tool == 2 { return 3 }
+    if tool == 3 {
+        hit[2] = std.num.clamp(26.0f32 / (get(s, Z).exp2() * 0.35), 8.0f32, 42.0f32)
+        return 4
+    }
     let slot = available_orb(s)
     if slot == STATE_BYTES { return 0 }
-    let world = screen_to_world(s, x, y)
     let radius = nearest(14.0 - get(s, Z) * 8.0 / 6.0)
     let pitch = get(s, PITCH)
     set(mut s, slot + AGE, 0.0)
@@ -370,8 +337,6 @@ fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
     set(mut s, slot + END_Y, world.1)
     set(mut s, slot + RADIUS, radius)
     set(mut s, slot + LAUNCH_PITCH, pitch)
-    hit[0] = world.0
-    hit[1] = world.1
     hit[2] = radius
     2
 }
@@ -495,7 +460,7 @@ fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placemen
     put(mut frame, 32, rung)
     put(mut frame, 36, word(s, UPLOADING))
     put(mut frame, 40, word(s, SLOT))
-    put(mut frame, 48, word(s, LANTERN))
+    put(mut frame, 48, if word(s, TOOL) == 0 { 1u32 } else { 0u32 })
     put(mut frame, 52, 0)
     put(mut frame, 56, 0)
     put(mut frame, 60, 0)

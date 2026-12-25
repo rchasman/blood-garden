@@ -1,7 +1,5 @@
 namespace blood_client
 
-const WITHOUT_EMPIRE: u32 = 0xf1ffffff
-
 priv fn copy_genome(packet: [u8], at: u64, mut genomes: [u8], i: u64) {
     for j in 0..16 { genomes[i * 16 + j] = packet[at + j] }
 }
@@ -22,40 +20,6 @@ pub fn bg_parse_patch(packet: [u8], mut slots_out: [u32], mut genomes_out: [u8],
     }
     for i in 0..3 { summary_out[i] = word(packet, 4 + i * 4) }
     count.to_u32()
-}
-
-@export("bg_parse_empires")
-pub fn bg_parse_empires(packet: [u8], mut fire_state: [u32], mut slots_out: [u32],
-                        mut genomes_out: [u8], mut summary_out: [u32]) -> u32 {
-    if packet.len() < 40 || word(packet, 0) != 0x4d454742 || summary_out.len() < 11 { return 0 }
-    let count = word(packet, 4).to_u64()
-    if packet.len() != 40 + count * 24 || count > slots_out.len() || count * 16 > genomes_out.len() { return 0 }
-    let low = 524288u32
-    let high = 0u32
-    for i in 0..count {
-        let slot = word(packet, 40 + i * 24)
-        if slot >= 524288 || slot.to_u64() >= fire_state.len() { return 0 }
-        low = std.num.min(low, slot)
-        high = std.num.max(high, slot)
-    }
-    for i in 0..count {
-        let at = 40 + i * 24
-        let slot = word(packet, at).to_u64()
-        let owner = packet[at + 4].to_u32() & 7
-        fire_state[slot] = (fire_state[slot] & WITHOUT_EMPIRE) | (owner << 25)
-        slots_out[i] = slot.to_u32()
-        copy_genome(packet, at + 8, mut genomes_out, i)
-    }
-    for i in 0..3 { summary_out[i] = word(packet, 4 + i * 4) }
-    summary_out[3] = low
-    summary_out[4] = high
-    for i in 0..6 { summary_out[5 + i] = word(packet, 16 + i * 4) }
-    count.to_u32()
-}
-
-@export("bg_clear_empires")
-pub fn bg_clear_empires(mut fire_state: [u32]) {
-    for value in mut fire_state { value &= WITHOUT_EMPIRE }
 }
 
 fn parse_fire_packet(packet: [u8], mut fire_state: [u32], mut pioneer_slots: [u32],

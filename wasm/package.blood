@@ -10,7 +10,6 @@ Package {
         "bg_wheel",
         "bg_pointer_down",
         "bg_pointer_move",
-        "bg_pointer_move_tool",
         "bg_pointer_up",
         "bg_set_tool",
         "bg_set_wind",
@@ -22,8 +21,6 @@ Package {
         "bg_reset_view",
         "bg_parse_fire",
         "bg_parse_patch",
-        "bg_parse_empires",
-        "bg_clear_empires",
         "bg_format_specimen",
         "bg_format_tape_line"
     ] }

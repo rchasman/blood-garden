@@ -51,7 +51,7 @@ async function boot() {
   const eventLen = 25, eventOut = alloc(eventLen * 4);
   const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
   const fireState = alloc(COUNT * 4), patchSlots = alloc(COUNT * 4), patchGenomes = alloc(COUNT * 16);
-  const patchSummary = alloc(12), empireSummary = alloc(44), tapeOut = alloc(96);
+  const patchSummary = alloc(12), tapeOut = alloc(96);
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
   wasm.bg_init(...state, paletteRgba, 128, ramps, 32, noiseOut, 4096);
@@ -74,7 +74,6 @@ async function boot() {
   const indirect = buffer('Dispatches', 24, B.STORAGE | B.INDIRECT);
   const atlas = texture('Material plates', [4096, 2048, 6], 'r32uint', '2d-array');
   const visibility = buffer('Visibility', WIDTH * HEIGHT * 4);
-  const habitat = buffer('Habitat', COUNT * 4);
   const fire = buffer('fireState', COUNT * 4);
   const noise = buffer('Stipple', 4096 * 4);
   const inks = buffer('Inks', 640, uniform);
@@ -84,7 +83,7 @@ async function boot() {
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
     buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
-    habitat, noise, inks, resolved, fire];
+    noise, inks, resolved, fire];
   const write = (target, ptr, size, offset = 0) =>
     device.queue.writeBuffer(target, offset, wasm.memory.buffer, ptr, size);
   write(inks, paletteRgba, 512);
@@ -105,12 +104,12 @@ async function boot() {
   }
   device.pushErrorScope('validation');
   await Promise.all([
-    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,15]),
+    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14]),
     compute(modules.cull_recruit, 'prepareDispatch', [0,5,7]),
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,15]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14]),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -250,6 +249,17 @@ async function boot() {
     clearTimeout(fade);
     fade = setTimeout(() => $('tape').classList.remove('live'), 1400);
   }
+  function sampleTape(garden) {
+    const count = garden.length / 16;
+    const start = Math.floor(Math.random() * count);
+    for (let i = 0; i < count; i++) {
+      const offset = ((start + i) % count) * 16;
+      if (!garden[offset + 15]) continue;
+      bytes(genome16, 16).set(garden.subarray(offset, offset + 16));
+      tape(genome16);
+      break;
+    }
+  }
   function telemetry(headers, growing) {
     epoch = Number(headers.get('X-Epoch'));
     step = Number(headers.get('X-Step'));
@@ -274,7 +284,7 @@ async function boot() {
   }
 
   let stream, debounce, upload, wave, growing = false;
-  let session = new AbortController(), pending = Promise.resolve(), battleTimer, fireTimer;
+  let session = new AbortController(), pending = Promise.resolve(), fireTimer;
   // Keep sparse writes in server order, including across a staged checkpoint swap.
   function enqueue(work, signal = session.signal) {
     const task = pending.then(() => {
@@ -288,8 +298,6 @@ async function boot() {
   }
   function stopSession() {
     session.abort();
-    clearTimeout(battleTimer);
-    battleTimer = undefined;
     clearTimeout(fireTimer);
     cancel();
   }
@@ -336,15 +344,7 @@ async function boot() {
     published ^= 1;
     wasm.bg_set_uploading(...state, 0);
     telemetry(headers, training);
-    const garden = new Uint8Array(data);
-    const start = Math.floor(Math.random() * COUNT);
-    for (let i = 0; i < COUNT; i++) {
-      const offset = ((start + i) % COUNT) * 16;
-      if (!garden[offset + 15]) continue;
-      bytes(genome16, 16).set(garden.subarray(offset, offset + 16));
-      tape(genome16);
-      break;
-    }
+    sampleTape(new Uint8Array(data));
     if (id === undefined) upload.resolve();
     else {
       message(id === 0 ? 'Step 0 · Bare soil' : '');
@@ -360,8 +360,7 @@ async function boot() {
   function clearFire() {
     clearTimeout(fireTimer);
     fireTimer = undefined;
-    const cells = words(fireState, COUNT);
-    for (let i = 0; i < COUNT; i++) cells[i] &= 0xfe000000;
+    words(fireState, COUNT).fill(0);
     write(fire, fireState, COUNT * 4);
     wasm.bg_set_burning(...state, 0);
   }
@@ -370,8 +369,6 @@ async function boot() {
     session = new AbortController();
     return runStream(async signal => {
       growing = true;
-      wasm.bg_clear_empires(fireState, COUNT);
-      $('empires-bar').hidden = true;
       clearFire();
       closePlate();
       step = 0;
@@ -393,26 +390,17 @@ async function boot() {
     });
   }
 
-  const territories = [14, 17, 21, 25, 8, 29].map((ink, i) => {
-    const segment = document.createElement('span');
-    const rgb = Array.from(floats(paletteRgba + ink * 16, 3), n => Math.round(255 * n));
-    segment.style.setProperty('--empire', `rgb(${rgb.join(' ')})`);
-    segment.title = `Empire ${i + 1}`;
-    $('territories').append(segment);
-    return segment;
-  });
   function packet(data) {
     if (data.byteLength > capacity) throw new Error('Packet exceeds capacity');
     bytes(packetScratch, data.byteLength).set(new Uint8Array(data));
     return [packetScratch, data.byteLength];
   }
   const records = [patchSlots, COUNT, patchGenomes, COUNT * 16];
-  function publishPatch(count, headers, min = COUNT, max = 0) {
-    if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
+  function publishPatch(count, headers) {
     for (const [i, slot] of words(patchSlots, count).entries()) {
       write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
     }
-    if (count) tape(patchGenomes + Math.floor(Math.random() * count) * 16);
+    if (count) sampleTape(bytes(patchGenomes, count * 16));
     tokens(headers);
   }
   async function fireUpdate(url, signal) {
@@ -423,7 +411,8 @@ async function boot() {
       throw new Error('Invalid fire packet');
     }
     const [, count, remaining, min, max] = words(fireSummary, 5);
-    publishPatch(count, headers, min, max);
+    if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
+    publishPatch(count, headers);
     wasm.bg_set_burning(...state, remaining);
     if (remaining) {
       const timer = setTimeout(() => enqueue(next => {
@@ -436,62 +425,26 @@ async function boot() {
     if (growing) cancel();
     enqueue(signal => fireUpdate(`/api/fire/ignite?x=${x}&y=${y}&radius=${radius}`, signal));
   }
-  async function terraform(url, signal) {
-    const { data, headers } = await post(url, signal);
+  async function spring(x, y, signal) {
+    const { data, headers } = await post(`/api/spring?x=${x}&y=${y}`, signal);
     words(patchSummary, 1)[0] = COUNT + 1;
     const count = wasm.bg_parse_patch(...packet(data), ...records, patchSummary, 3);
-    if (count > COUNT || count !== words(patchSummary, 1)[0]) throw new Error('Invalid terrain packet');
+    if (count > COUNT || count !== words(patchSummary, 1)[0]) throw new Error('Invalid spring packet');
+    // Remove old plants immediately. Generation zero stays bare; banks recruit at growth zero.
+    const empty = new Uint32Array(4);
+    for (const slot of words(patchSlots, count)) device.queue.writeBuffer(active, slot * 16, empty);
     publishPatch(count, headers);
   }
-  async function empires(url, signal) {
-    const start = performance.now();
-    const { data, headers } = await post(url, signal);
-    words(empireSummary, 1)[0] = COUNT + 1;
-    const count = wasm.bg_parse_empires(...packet(data), fireState, COUNT, ...records, empireSummary, 11);
-    const [changes, activeEmpires, , min, max, ...cells] = words(empireSummary, 11);
-    if (changes !== count || activeEmpires > 6) throw new Error('Invalid empire packet');
-    $('empires-bar').hidden = !activeEmpires;
-    if (!activeEmpires) {
-      clearTimeout(battleTimer);
-      battleTimer = undefined;
-      wasm.bg_clear_empires(fireState, COUNT);
-      write(fire, fireState, COUNT * 4);
-      return;
-    }
-    publishPatch(count, headers, min, max);
-    for (const [i, segment] of territories.entries()) {
-      segment.hidden = i >= activeEmpires;
-      segment.textContent = `${(100 * cells[i] / COUNT).toFixed(1)}%`;
-    }
-    if (battleTimer === undefined) {
-      const timer = setTimeout(() => enqueue(next => {
-        if (battleTimer !== timer) return;
-        battleTimer = undefined;
-        return empires('/api/empires/step', next);
-      }, signal), Math.max(0, start + 125 - performance.now()));
-      battleTimer = timer;
-    }
-  }
-  $('clear-empires').onclick = () => enqueue(signal => empires('/api/empires/clear', signal));
-  function brush(action) {
-    if (growing) cancel();
-    const [x, y, radius] = floats(hitOut, 3);
-    const query = `x=${x}&y=${y}&radius=${radius}`;
-    if (action === 3) {
-      closePlate();
-      runStream(signal => enqueue(async () => {
-        message('Breeding 524,288 descendants from brushed flora…');
-        const garden = await post(`/api/breed?${query}`, signal);
-        clearFire();
-        await queueGenomes(garden, signal, total);
-        pace();
-      }, signal));
-    } else if (action === 6) {
-      enqueue(signal => empires(`/api/empires/seed?${query}`, signal));
-    } else {
-      const kind = action === 4 ? 'river' : 'ridge';
-      enqueue(signal => terraform(`/api/terraform?kind=${kind}&${query}`, signal));
-    }
+  function breed(x, y, radius) {
+    closePlate();
+    runStream(signal => enqueue(async () => {
+      const garden = await post(`/api/breed?x=${x}&y=${y}&radius=${radius}`, signal);
+      const focus = garden.headers.get('X-Breed-Focus') || 'brushed flora';
+      message(`Evolving 524,288 descendants from ${focus}…`);
+      clearFire();
+      await queueGenomes(garden, signal, total);
+      pace();
+    }, signal));
   }
 
   const resize = new ResizeObserver(([{ contentRect: { width, height } }]) => {
@@ -518,9 +471,8 @@ async function boot() {
   };
   canvas.onpointermove = event => {
     if (!event.isPrimary) return;
-    const action = wasm.bg_pointer_move_tool(...state, event.offsetX, event.offsetY, hitOut, 3);
-    canvas.classList.toggle('dragging', action === 1);
-    if (action === 4 || action === 5) brush(action);
+    const pan = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
+    canvas.classList.toggle('dragging', pan === 1);
   };
   function release(x, y) {
     canvas.classList.remove('dragging');
@@ -528,7 +480,14 @@ async function boot() {
     if (action === 1) {
       const [u, v] = floats(hitOut, 3);
       inspect(u, v).catch(error => message(error.message));
-    } else if (action >= 3 && action <= 6) brush(action);
+    } else if (action === 3) {
+      if (growing) cancel();
+      const [x, y] = floats(hitOut, 2);
+      enqueue(signal => spring(x, y, signal));
+    } else if (action === 4) {
+      const [x, y, radius] = floats(hitOut, 3);
+      breed(x, y, radius);
+    }
   }
   canvas.onpointerup = event => {
     if (canvas.hasPointerCapture(event.pointerId)) release(event.offsetX, event.offsetY);
@@ -596,7 +555,7 @@ async function boot() {
   window.addEventListener('keydown', event => {
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (/^[1-7]$/.test(key)) return selectTool(Number(key) - 1);
+    if (/^[1-4]$/.test(key)) return selectTool(Number(key) - 1);
     if (key === 'r') $('grow').click();
     else if (key === 'h') { pick++; document.body.classList.toggle('expanded'); }
     else if (key === 'escape') {

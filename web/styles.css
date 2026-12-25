@@ -76,11 +76,6 @@ h1 { font: italic 26px/1 var(--serif); letter-spacing: -.035em; }
 #scope { stroke: var(--blood); stroke-width: 1.4; fill: none; stroke-linejoin: round; }
 #tape { color: var(--stone); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .58; transition: opacity 1.6s; }
 #tape.live { opacity: 1; transition-duration: .1s; }
-#empires-bar, #territories { display: flex; align-items: center; gap: 5px; }
-#empires-bar { font-size: clamp(8px, 2.5vw, 10px); color: var(--stone); }
-#territories span { display: inline-flex; align-items: center; gap: 3px; border-top: 1px solid var(--empire); padding-top: 2px; }
-#territories span::before { content: ''; background: var(--empire); width: 5px; height: 5px; border-radius: 50%; }
-#clear-empires { pointer-events: auto; padding: 0 5px; min-height: 26px; text-shadow: inherit; }
 #training { gap: 10px; margin-top: 4px; }
 #sparkline { width: 68px; height: 18px; stroke: var(--ink); stroke-width: 2; fill: none; }
 .actions { right: var(--edge); border-radius: 40px; padding: 4px; }
@@ -159,9 +154,11 @@ td { padding-left: 8px; text-align: right; overflow-wrap: anywhere; }
   #plate { top: auto; bottom: calc(var(--edge) + var(--dock) + 10px); max-height: 36dvh; }
 }
 #tools #fireball[aria-pressed=true] svg { color: #ff9675; }
-@media (max-width: 650px) {
-  #tools { padding: 4px; gap: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
-  #tools button { flex-direction: column; gap: 3px; font-size: clamp(8px, 2.4vw, 10px); min-height: 54px; padding-inline: 0; min-width: 0; width: min(12.8vw, 65px); border-radius: 18px; }
+#tools #spring[aria-pressed=true] svg { color: #9edaff; }
+#tools #breed[aria-pressed=true] svg { color: #bbde91; }
+@media (max-width: 400px) {
+  #tools { padding: 4px; gap: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #tools button { flex-direction: column; gap: 3px; font-size: clamp(8px, 2.4vw, 10px); min-height: 54px; padding-inline: 0; min-width: 0; width: min(21vw, 76px); border-radius: 18px; }
 }
 @media (max-width: 520px) {
   :root { --dock: 72px; }
@@ -175,7 +172,6 @@ td { padding-left: 8px; text-align: right; overflow-wrap: anywhere; }
 @media (max-width: 365px) {
   #telemetry .line { gap: 3px; }
   h1 { font-size: 18px; }
-  #territories { gap: 3px; }
 }
 @media (max-height: 550px) {
   #plate, #ecology { top: var(--edge); bottom: auto; max-height: calc(100dvh - 2 * var(--edge)); width: min(348px, 45vw); z-index: 1; }

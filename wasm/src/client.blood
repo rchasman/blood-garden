@@ -30,10 +30,9 @@ pub fn bg_set_viewport(mut state: [u8], css_w: f32, css_h: f32, phys_w: u32, phy
 
 @export("bg_set_tool")
 pub fn bg_set_tool(mut state: [u8], tool: u32) {
-    if tool > 6 { return }
+    if tool > 3 { return }
     if word(state, TOOL) != tool { put(mut state, DRAG, 0) }
     put(mut state, TOOL, tool)
-    put(mut state, LANTERN, if tool == 1 { 1u32 } else { 0u32 })
 }
 
 @export("bg_set_wind")
@@ -96,11 +95,6 @@ pub fn bg_pointer_down(mut state: [u8], css_x: f32, css_y: f32) {
 @export("bg_pointer_move")
 pub fn bg_pointer_move(mut state: [u8], css_x: f32, css_y: f32) -> u32 {
     pointer_move(mut state, css_x, css_y)
-}
-
-@export("bg_pointer_move_tool")
-pub fn bg_pointer_move_tool(mut state: [u8], css_x: f32, css_y: f32, mut hit_out: [f32]) -> u32 {
-    pointer_move_tool(mut state, css_x, css_y, mut hit_out)
 }
 
 @export("bg_pointer_up")

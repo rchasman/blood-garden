@@ -27,13 +27,12 @@ struct Jobs {
 @group(0) @binding(8) var atlasOut: texture_storage_2d_array<r32uint, write>;
 @group(0) @binding(9) var atlas: texture_2d_array<u32>;
 @group(0) @binding(10) var<storage, read_write> visibility: array<atomic<u32>>;
-@group(0) @binding(11) var<storage, read> habitat: array<u32>;
-@group(0) @binding(12) var<storage, read> noise: array<u32>;
+@group(0) @binding(11) var<storage, read> noise: array<u32>;
 struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
-@group(0) @binding(13) var<uniform> inks: Inks;
-@group(0) @binding(14) var resolved: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(12) var<uniform> inks: Inks;
+@group(0) @binding(13) var resolved: texture_storage_2d<rgba8unorm, write>;
 
-@group(0) @binding(15) var<storage, read> fireState: array<u32>;
+@group(0) @binding(14) var<storage, read> fireState: array<u32>;
 
 const screen = vec2i(1280, 720);
 fn hash(n: u32) -> u32 {

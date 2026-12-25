@@ -9,8 +9,8 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(WebAssembly.Module.imports(module)).toEqual([]);
   const wasm = instance.exports;
   for (const name of ['state_size', 'frame_size', 'init', 'set_viewport', 'tick', 'wheel', 'pointer_down',
-    'pointer_move', 'pointer_move_tool', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
-    'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'parse_patch', 'parse_empires', 'clear_empires',
+    'pointer_move', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
+    'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'parse_patch',
     'format_tape_line', 'format_specimen']) {
     expect(typeof wasm[`bg_${name}`]).toBe('function');
   }
@@ -55,17 +55,22 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(plate).toContain('class="close"');
 
   const hit = alloc(12);
-  for (const tool of [3, 4, 5, 6]) {
+  const dock = (await asset('index.html').text()).split('id="tools"')[1];
+  const buttons = [...dock.matchAll(/aria-keyshortcuts="(\d)".*?<\/svg>(\w+)<\/button>/g)];
+  expect(buttons.map(([, key, name]) => [key, name])).toEqual([
+    ['1', 'Inspect'], ['2', 'Fireball'], ['3', 'Spring'], ['4', 'Breed'],
+  ]);
+  for (const [tool, action] of [1, 2, 3, 4].entries()) {
     wasm.bg_set_tool(...state, tool);
+    wasm.bg_tick(...state, 1 / 60, 2, frame, 304, placement, 4, event, 25);
+    expect(words(frame + 48, 1)[0]).toBe(Number(tool === 0));
     wasm.bg_pointer_down(...state, 640, 360);
-    expect(wasm.bg_pointer_up(...state, 640, 360, hit, 3)).toBe(tool);
-    if (tool === 4 || tool === 5) {
-      wasm.bg_pointer_down(...state, 640, 360);
-      expect(wasm.bg_pointer_move_tool(...state, 680, 360, hit, 3)).toBe(tool);
-      expect(wasm.bg_pointer_up(...state, 680, 360, hit, 3)).toBe(0);
-    }
+    expect(wasm.bg_pointer_up(...state, 640, 360, hit, 3)).toBe(action);
+    wasm.bg_pointer_down(...state, 640, 360);
+    expect(wasm.bg_pointer_move(...state, 680, 360)).toBe(1);
+    expect(wasm.bg_pointer_up(...state, 680, 360, hit, 3)).toBe(0);
   }
-  const patch = alloc(64), summaryOut = alloc(44);
+  const patch = alloc(36), summaryOut = alloc(12);
   words(patch, 5).set([0x54504742, 1, 15, 1, 33]);
   bytes(patch + 20, 16).set(genome);
   expect(wasm.bg_parse_patch(patch, 36, slots, 1, pioneer, 16, summaryOut, 3)).toBe(1);
@@ -73,16 +78,9 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect([...words(summaryOut, 3)]).toEqual([1, 15, 1]);
   const n = wasm.bg_format_tape_line(pioneer, 16, html, 96);
   expect(new TextDecoder().decode(bytes(html, n))).toMatch(/^.{15} · Leucanthemum vulgare$/);
-  words(patch, 12).set([0x4d454742, 1, 1, 15, 1, 0, 0, 0, 0, 0, 3, 1]);
-  bytes(patch + 48, 16).set(genome);
-  expect(wasm.bg_parse_empires(patch, 64, fire, 524288, slots, 1, pioneer, 16, summaryOut, 11)).toBe(1);
-  expect([...words(summaryOut, 11)]).toEqual([1, 1, 15, 3, 3, 1, 0, 0, 0, 0, 0]);
-  expect(words(fire, 4)[3]).toBe(0x03070809);
-  wasm.bg_clear_empires(fire, 524288);
-  expect(words(fire, 4)[3]).toBe(0x01070809);
 });
 
-test('WebGPU compiles the frontier lookup and garden shaders', async () => {
+test('WebGPU compiles the garden shaders', async () => {
   const names = ['common', 'cull_recruit', 'bake_atlas', 'splat_vis', 'resolve_dither', 'blit'];
   const sources = Object.fromEntries(await Promise.all(names.map(async name =>
     [name, await asset(`shaders/${name}.wgsl`).text()])));
@@ -102,5 +100,4 @@ test('WebGPU compiles the frontier lookup and garden shaders', async () => {
     device.destroy();
   `], { stdin: new Blob([JSON.stringify(sources)]), stderr: 'inherit' });
   expect(await compiler.exited).toBe(0);
-  expect(sources.resolve_dither).toContain('empireAt(cell)');
 }, 30000);
