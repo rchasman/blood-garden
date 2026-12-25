@@ -178,19 +178,16 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
     var wiltTip = tip;
     var slump = 0.;
     if w>0.001 {
-        slump = smoothstep(0.,0.85,w);
+        slump = smoothstep(0.,0.96,w);
         let H = max(125.-apex.y,1.);
-        let s = clamp((125.-P.y)/H,0.,1.);
-        if w>0.68 {
-            let sink = smoothstep(0.68,1.,w);
-            let edge = 0.16*(dna01(v.tile,u32(P.x/3.))-0.5);
-            if s>1.-sink*1.15+edge { return 0u; }
-        }
+        let heightLeft = max(0.05,1.-0.93*pow(slump,1.8));
+        let collapsedY = 125.-(125.-P.y)/heightLeft;
+        let s = clamp((125.-collapsedY)/H,0.,1.);
         let sideSign = select(-1.,1.,(v.tile & 1u)!=0u);
-        let downDroop = slump*slump*s*s*H*0.42;
-        let sideDroop = sideSign*slump*s*s*18.;
-        stem -= vec2f(sideDroop,downDroop);
-        wiltTip += vec2f(sideSign*slump*18.,slump*slump*H*0.42);
+        let sideDroop = sideSign*slump*s*s*28.;
+        stem = vec2f(P.x-sideDroop,collapsedY);
+        let tipH = max(0.,125.-tip.y);
+        wiltTip = vec2f(tip.x+sideSign*slump*28.,125.-tipH*heightLeft);
     }
     if wr.y==0. { return seedlingInk(stem,vec2f(64.,125.),min(v.growth,0.14),0.,side); }
     if sb.x>0. {

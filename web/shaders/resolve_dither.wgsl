@@ -162,17 +162,17 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         }
     }
     if w>0.04 {
-        if grain<smoothstep(0.76,0.94,w) { return 1u; }
+        if w>0.88 && grain<smoothstep(0.88,1.,w) { return paper; }
         if usedRung<=1u {
             if grain<smoothstep(0.08,0.55,w) { return select(15u,4u,grain<smoothstep(0.35,0.74,w)); }
         } else if organ==4u || (m & HEAD)!=0u {
             density += 0.42*smoothstep(0.10,0.65,w);
             if w>0.55 {
-                if grain<smoothstep(0.55,0.78,w) { return 5u; }
+                if grain<smoothstep(0.55,0.82,w) { return 5u; }
                 return select(3u,4u,density>grain);
             }
         } else if ramp==0u {
-            if w>0.42 && grain<smoothstep(0.40,0.88,w) { return select(4u,5u,w>0.65 || grain<0.35); }
+            if w>0.42 && grain<smoothstep(0.40,0.86,w) { return select(4u,5u,w>0.68 || grain<0.35); }
             let ochre = smoothstep(0.08,0.48,w)*(1.-smoothstep(0.45,0.78,w))*0.75;
             if grain<ochre { return select(14u,15u,density>0.5); }
         }
