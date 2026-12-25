@@ -184,6 +184,7 @@ fn fireAt(c: vec2i) -> u32 {
     if any(c<vec2i(0)) || any(c>=vec2i(1024,512)) { return 0u; }
     return fireState[c.y*1024+c.x];
 }
+fn empireAt(c: vec2i) -> u32 { return (fireAt(c) >> 25u) & 7u; }
 fn flameInk(power: f32, grain: f32) -> u32 {
     let ramp = array<u32,5>(18u,17u,14u,13u,12u);
     return ramp[u32(clamp(power*4.3+grain,0.,4.))];
@@ -220,6 +221,13 @@ fn fireInk(p: vec2i, key: u32, base: u32, grain: f32) -> u32 {
             ink = select(6u,0u,grain>0.48);
             if grain>0.85 { ink = 1u; }
             if heat>10u && ash>100. && grain<f32(heat)*0.00038 { ink = select(18u,15u,grain<0.016); }
+        }
+        let emp = empireAt(cell);
+        if emp!=0u && emp<=6u && grain<0.36 {
+            if empireAt(cell+vec2i(1,0))!=emp || empireAt(cell+vec2i(-1,0))!=emp ||
+               empireAt(cell+vec2i(0,1))!=emp || empireAt(cell+vec2i(0,-1))!=emp {
+                ink = array<u32,6>(14u,17u,21u,25u,8u,29u)[emp-1u];
+            }
         }
     } else {
         let scorch = fireState[slot] & 255u;

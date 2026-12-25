@@ -50,7 +50,8 @@ async function boot() {
   const state = [alloc(stateLen), stateLen], frameOut = alloc(frameLen), placementOut = alloc(16);
   const eventLen = 25, eventOut = alloc(eventLen * 4);
   const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
-  const fireState = alloc(COUNT * 4), pioneerSlots = alloc(COUNT * 4), pioneerGenomes = alloc(COUNT * 16);
+  const fireState = alloc(COUNT * 4), patchSlots = alloc(COUNT * 4), patchGenomes = alloc(COUNT * 16);
+  const patchSummary = alloc(12), empireSummary = alloc(44), tapeOut = alloc(96);
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
   wasm.bg_init(...state, paletteRgba, 128, ramps, 32, noiseOut, 4096);
@@ -230,14 +231,29 @@ async function boot() {
   const formatCount = n => Number(n).toLocaleString('en-US');
   const millions = n => (Number(n) / 1e6).toFixed(1);
   let step = 0, losses = [];
+  let rates = [], fade;
   function tokens(headers) {
-    $('tokens').textContent = `${millions(headers.get('X-Total-Tokens'))}M tok`;
+    if (headers.has('X-Total-Tokens')) $('tokens').textContent = `${millions(headers.get('X-Total-Tokens'))}M tok`;
+    const rate = Number(headers.get('X-Tok-Per-Sec'));
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    $('speed').textContent = `${millions(rate)}M tok/s`;
+    rates = [...rates.slice(-23), rate];
+    const peak = Math.max(...rates);
+    const points = rates.map((n, i) => `${63 - (rates.length - 1 - i) * 62 / 23},${15 - 14 * n / peak}`);
+    $('scope').querySelector('polyline').setAttribute('points', points.join(' '));
+  }
+  function tape(ptr) {
+    const length = wasm.bg_format_tape_line(ptr, 16, tapeOut, 96);
+    if (!length) return;
+    $('tape').textContent = new TextDecoder().decode(bytes(tapeOut, length));
+    $('tape').classList.add('live');
+    clearTimeout(fade);
+    fade = setTimeout(() => $('tape').classList.remove('live'), 1400);
   }
   function telemetry(headers, growing) {
     epoch = Number(headers.get('X-Epoch'));
     step = Number(headers.get('X-Step'));
     tokens(headers);
-    $('speed').textContent = `${millions(headers.get('X-Tok-Per-Sec'))}M tok/s`;
     $('alive').textContent = `${formatCount(headers.get('X-Alive-Plants'))} alive`;
     $('training').hidden = !growing;
     if (!growing) return;
@@ -257,14 +273,34 @@ async function boot() {
     return { data, headers: response.headers };
   }
 
-  let stream, debounce, upload, wave, shots;
+  let stream, debounce, upload, wave, growing = false;
+  let session = new AbortController(), pending = Promise.resolve(), battleTimer, fireTimer;
+  // Keep sparse writes in server order, including across a staged checkpoint swap.
+  function enqueue(work, signal = session.signal) {
+    const task = pending.then(() => {
+      signal.throwIfAborted();
+      return work(signal);
+    });
+    pending = task.catch(error => {
+      if (!signal.aborted) message(`${error.message}. Select Grow to retry.`);
+    });
+    return task;
+  }
+  function stopSession() {
+    session.abort();
+    clearTimeout(battleTimer);
+    battleTimer = undefined;
+    clearTimeout(fireTimer);
+    cancel();
+  }
   const pace = () => wasm.bg_set_turnover(...state, ecology.querySelector('[value=snap]').checked ? 2 : 0);
   function cancel() {
     clearTimeout(debounce);
     stream?.abort();
     upload?.reject(stream.signal.reason);
     wave?.reject(stream.signal.reason);
-    upload = wave = shots = null;
+    upload = wave = null;
+    growing = false;
     wasm.bg_set_uploading(...state, 0);
     pace();
     $('turbo').setAttribute('aria-pressed', 'false');
@@ -283,23 +319,32 @@ async function boot() {
       message(`${error.message}. Select Grow to retry.`);
     }
   }
-  function queueGenomes({ data, headers }, signal, id) {
+  function queueGenomes({ data, headers }, signal, id, training = false) {
     signal.throwIfAborted();
     if (data.byteLength !== COUNT * 16) throw new Error('Incomplete garden record');
     wasm.bg_set_uploading(...state, 1);
     return new Promise((resolve, reject) => {
-      upload = { data, headers, id, offset: 0, resolve, reject };
+      upload = { data, headers, id, training, offset: 0, resolve, reject };
     });
   }
   function stageChunk() {
-    const { data, headers, id, offset } = upload;
+    const { data, headers, id, training, offset } = upload;
     const chunk = 256 * 1024;
     device.queue.writeBuffer(checkpoints[1 - published], offset, data, offset, chunk);
     upload.offset += chunk;
     if (upload.offset !== data.byteLength) return;
     published ^= 1;
     wasm.bg_set_uploading(...state, 0);
-    telemetry(headers, id !== undefined);
+    telemetry(headers, training);
+    const garden = new Uint8Array(data);
+    const start = Math.floor(Math.random() * COUNT);
+    for (let i = 0; i < COUNT; i++) {
+      const offset = ((start + i) % COUNT) * 16;
+      if (!garden[offset + 15]) continue;
+      bytes(genome16, 16).set(garden.subarray(offset, offset + 16));
+      tape(genome16);
+      break;
+    }
     if (id === undefined) upload.resolve();
     else {
       message(id === 0 ? 'Step 0 · Bare soil' : '');
@@ -313,12 +358,20 @@ async function boot() {
   const params = () => new URLSearchParams({ climate: climate.value, canopy: canopy.value,
     mode: ecology.querySelector('[name=mode]:checked').value });
   function clearFire() {
-    bytes(fireState, COUNT * 4).fill(0);
+    clearTimeout(fireTimer);
+    fireTimer = undefined;
+    const cells = words(fireState, COUNT);
+    for (let i = 0; i < COUNT; i++) cells[i] &= 0xfe000000;
     write(fire, fireState, COUNT * 4);
     wasm.bg_set_burning(...state, 0);
   }
   function grow() {
+    stopSession();
+    session = new AbortController();
     return runStream(async signal => {
+      growing = true;
+      wasm.bg_clear_empires(fireState, COUNT);
+      $('empires-bar').hidden = true;
       clearFire();
       closePlate();
       step = 0;
@@ -327,7 +380,7 @@ async function boot() {
       let current = await post(`/api/grow/start?${params()}`, signal);
       for (const [i, id] of steps.entries()) {
         const next = steps[i + 1];
-        const display = queueGenomes(current, signal, id);
+        const display = queueGenomes(current, signal, id, true);
         if (next === undefined) await display;
         else {
           const url = `/api/grow/step?steps=${next - id}&final=${Number(next === total)}`;
@@ -335,39 +388,110 @@ async function boot() {
         }
       }
       signal.throwIfAborted();
+      growing = false;
       pace();
     });
   }
 
+  const territories = [14, 17, 21, 25, 8, 29].map((ink, i) => {
+    const segment = document.createElement('span');
+    const rgb = Array.from(floats(paletteRgba + ink * 16, 3), n => Math.round(255 * n));
+    segment.style.setProperty('--empire', `rgb(${rgb.join(' ')})`);
+    segment.title = `Empire ${i + 1}`;
+    $('territories').append(segment);
+    return segment;
+  });
+  function packet(data) {
+    if (data.byteLength > capacity) throw new Error('Packet exceeds capacity');
+    bytes(packetScratch, data.byteLength).set(new Uint8Array(data));
+    return [packetScratch, data.byteLength];
+  }
+  const records = [patchSlots, COUNT, patchGenomes, COUNT * 16];
+  function publishPatch(count, headers, min = COUNT, max = 0) {
+    if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
+    for (const [i, slot] of words(patchSlots, count).entries()) {
+      write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
+    }
+    if (count) tape(patchGenomes + Math.floor(Math.random() * count) * 16);
+    tokens(headers);
+  }
+  async function fireUpdate(url, signal) {
+    clearTimeout(fireTimer);
+    const start = performance.now();
+    const { data, headers } = await post(url, signal);
+    if (!wasm.bg_parse_fire(...packet(data), fireState, COUNT, ...records, fireSummary, 5)) {
+      throw new Error('Invalid fire packet');
+    }
+    const [, count, remaining, min, max] = words(fireSummary, 5);
+    publishPatch(count, headers, min, max);
+    wasm.bg_set_burning(...state, remaining);
+    if (remaining) {
+      const timer = setTimeout(() => enqueue(next => {
+        if (fireTimer === timer) return fireUpdate('/api/fire/step?dt=0.05&windX=1.1&windY=0.18', next);
+      }, signal), Math.max(0, start + 50 - performance.now()));
+      fireTimer = timer;
+    }
+  }
   function ignite(x, y, radius) {
-    const url = `/api/fire/ignite?x=${x}&y=${y}&radius=${radius}`;
-    if (shots) return shots.push(url);
-    runStream(async signal => {
-      shots = [url];
-      let remaining = 0;
-      while (shots.length || remaining) {
-        const start = performance.now();
-        const path = shots.shift() ?? '/api/fire/step?dt=0.05&windX=1.1&windY=0.18';
-        const { data, headers } = await post(path, signal);
-        signal.throwIfAborted();
-        if (data.byteLength > capacity) throw new Error('Fire packet exceeds capacity');
-        bytes(packetScratch, data.byteLength).set(new Uint8Array(data));
-        if (!wasm.bg_parse_fire(packetScratch, data.byteLength, fireState, COUNT,
-          pioneerSlots, COUNT, pioneerGenomes, COUNT * 16, fireSummary, 5)) throw new Error('Invalid fire packet');
-        const [, count, activeCount, min, max] = words(fireSummary, 5);
-        if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
-        const slots = words(pioneerSlots, count);
-        for (const [i, slot] of slots.entries()) write(checkpoints[published], pioneerGenomes + i * 16, 16, slot * 16);
-        wasm.bg_set_burning(...state, activeCount);
-        tokens(headers);
-        remaining = activeCount;
-        if (remaining && !shots.length) {
-          await new Promise(resolve => setTimeout(resolve, Math.max(0, start + 50 - performance.now())));
-          signal.throwIfAborted();
-        }
-      }
-      shots = null;
-    });
+    if (growing) cancel();
+    enqueue(signal => fireUpdate(`/api/fire/ignite?x=${x}&y=${y}&radius=${radius}`, signal));
+  }
+  async function terraform(url, signal) {
+    const { data, headers } = await post(url, signal);
+    words(patchSummary, 1)[0] = COUNT + 1;
+    const count = wasm.bg_parse_patch(...packet(data), ...records, patchSummary, 3);
+    if (count > COUNT || count !== words(patchSummary, 1)[0]) throw new Error('Invalid terrain packet');
+    publishPatch(count, headers);
+  }
+  async function empires(url, signal) {
+    const start = performance.now();
+    const { data, headers } = await post(url, signal);
+    words(empireSummary, 1)[0] = COUNT + 1;
+    const count = wasm.bg_parse_empires(...packet(data), fireState, COUNT, ...records, empireSummary, 11);
+    const [changes, activeEmpires, , min, max, ...cells] = words(empireSummary, 11);
+    if (changes !== count || activeEmpires > 6) throw new Error('Invalid empire packet');
+    $('empires-bar').hidden = !activeEmpires;
+    if (!activeEmpires) {
+      clearTimeout(battleTimer);
+      battleTimer = undefined;
+      wasm.bg_clear_empires(fireState, COUNT);
+      write(fire, fireState, COUNT * 4);
+      return;
+    }
+    publishPatch(count, headers, min, max);
+    for (const [i, segment] of territories.entries()) {
+      segment.hidden = i >= activeEmpires;
+      segment.textContent = `${(100 * cells[i] / COUNT).toFixed(1)}%`;
+    }
+    if (battleTimer === undefined) {
+      const timer = setTimeout(() => enqueue(next => {
+        if (battleTimer !== timer) return;
+        battleTimer = undefined;
+        return empires('/api/empires/step', next);
+      }, signal), Math.max(0, start + 125 - performance.now()));
+      battleTimer = timer;
+    }
+  }
+  $('clear-empires').onclick = () => enqueue(signal => empires('/api/empires/clear', signal));
+  function brush(action) {
+    if (growing) cancel();
+    const [x, y, radius] = floats(hitOut, 3);
+    const query = `x=${x}&y=${y}&radius=${radius}`;
+    if (action === 3) {
+      closePlate();
+      runStream(signal => enqueue(async () => {
+        message('Breeding 524,288 descendants from brushed flora…');
+        const garden = await post(`/api/breed?${query}`, signal);
+        clearFire();
+        await queueGenomes(garden, signal, total);
+        pace();
+      }, signal));
+    } else if (action === 6) {
+      enqueue(signal => empires(`/api/empires/seed?${query}`, signal));
+    } else {
+      const kind = action === 4 ? 'river' : 'ridge';
+      enqueue(signal => terraform(`/api/terraform?kind=${kind}&${query}`, signal));
+    }
   }
 
   const resize = new ResizeObserver(([{ contentRect: { width, height } }]) => {
@@ -394,8 +518,9 @@ async function boot() {
   };
   canvas.onpointermove = event => {
     if (!event.isPrimary) return;
-    const dragging = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
-    canvas.classList.toggle('dragging', Boolean(dragging));
+    const action = wasm.bg_pointer_move_tool(...state, event.offsetX, event.offsetY, hitOut, 3);
+    canvas.classList.toggle('dragging', action === 1);
+    if (action === 4 || action === 5) brush(action);
   };
   function release(x, y) {
     canvas.classList.remove('dragging');
@@ -403,7 +528,7 @@ async function boot() {
     if (action === 1) {
       const [u, v] = floats(hitOut, 3);
       inspect(u, v).catch(error => message(error.message));
-    }
+    } else if (action >= 3 && action <= 6) brush(action);
   }
   canvas.onpointerup = event => {
     if (canvas.hasPointerCapture(event.pointerId)) release(event.offsetX, event.offsetY);
@@ -442,8 +567,11 @@ async function boot() {
     if ($('turbo').ariaPressed === 'true') return cancel();
     runStream(async signal => {
       $('turbo').ariaPressed = 'true';
-      clearFire();
-      while (!signal.aborted) await queueGenomes(await post('/api/burst', signal), signal);
+      while (!signal.aborted) await enqueue(async () => {
+        const garden = await post('/api/burst', signal);
+        clearFire();
+        await queueGenomes(garden, signal);
+      }, signal);
     });
   };
   ecology.onchange = ({ target }) => {
@@ -456,10 +584,11 @@ async function boot() {
     cancel();
     debounce = setTimeout(() => {
       if (step < total) return grow();
-      runStream(async signal => {
+      runStream(signal => enqueue(async () => {
+        const garden = await post(`/api/evolve?${params()}&retrain=0`, signal);
         clearFire();
-        await queueGenomes(await post(`/api/evolve?${params()}&retrain=0`, signal), signal);
-      });
+        await queueGenomes(garden, signal);
+      }, signal));
     }, 220);
   };
   $('warm').onclick = () => { climate.value = 2; climate.oninput(); };
@@ -467,7 +596,7 @@ async function boot() {
   window.addEventListener('keydown', event => {
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (['1', '2', '3'].includes(key)) return selectTool(Number(key) - 1);
+    if (/^[1-7]$/.test(key)) return selectTool(Number(key) - 1);
     if (key === 'r') $('grow').click();
     else if (key === 'h') { pick++; document.body.classList.toggle('expanded'); }
     else if (key === 'escape') {
@@ -509,13 +638,13 @@ async function boot() {
   device.lost.then(info => {
     if (info.reason === 'destroyed') return;
     cancelAnimationFrame(request);
-    cancel();
+    stopSession();
     message(`WebGPU device lost: ${info.message}. Reload to retry.`);
   });
   window.addEventListener('pagehide', event => {
     if (event.persisted) return;
     cancelAnimationFrame(request);
-    cancel();
+    stopSession();
     resize.disconnect();
     device.destroy();
   });
