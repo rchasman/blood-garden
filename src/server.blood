@@ -133,7 +133,7 @@ priv fn load_assets(dir: str, mut assets: Map<str, Vec<u8>>) needs { std.sys.Fs 
 }
 
 priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u8],
-               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "") {
+               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "", breed: bool = false) {
     let r = http.begin_response(mut tx, status, date)
     r.header(mut tx, "Access-Control-Allow-Origin", "*")
     if close { r.header(mut tx, "Connection", "close") }
@@ -148,7 +148,8 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     r.header(mut tx, "Cache-Control", "no-store")
     if engine is .Some(e) {
         let t: view Telemetry = e.telemetry
-        r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens")
+        r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens, X-Breed-Focus")
+        if breed { r.header(mut tx, "X-Breed-Focus", t.breed_focus) }
         r.header(mut tx, "X-Epoch", "${t.epoch}")
         r.header(mut tx, "X-Train-Ms", "${t.train_ms}")
         r.header(mut tx, "X-Decode-Ms", "${t.decode_ms}")
@@ -163,7 +164,7 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
         r.header(mut tx, "X-Step", "${e.train_step}")
         r.header(mut tx, "X-Total-Steps", "${e.total_steps}")
         r.header(mut tx, "X-Alive-Plants", "${e.alive_plants}")
-        r.header(mut tx, "X-Total-Tokens", "${e.total_tokens_decoded}")
+        r.header(mut tx, "X-Total-Tokens", "${t.total_tokens_decoded}")
     }
     if head {
         r.header(mut tx, "Content-Length", "${payload.len()}")
@@ -176,21 +177,20 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     http.end_response(mut tx, move body)
 }
 
-priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false) {
-    write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head)
+priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false, breed: bool = false) {
+    write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head, "", breed)
 }
 
-struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>>, empires: EmpireSim = EmpireSim.new() }
+struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
 
-struct Brush { x: f32, y: f32, radius: f32, kind: str }
+@derive(Copy)
+struct Brush { x: f32, y: f32, radius: f32 }
 
-priv fn parse_brush(query: str, terrain: bool) -> Option<Brush> {
+priv fn parse_brush(query: str, breed: bool) -> Option<Brush> {
     let x: Option<f32> = .None
     let y: Option<f32> = .None
     let radius: Option<f32> = .None
-    let kind = ""
     for pair in http.Form.parse(query) {
-        if pair.0 == "kind" { kind = pair.1.clone(); continue }
         let value = std.num.parse_f64(pair.1) ?? { return .None }
         let v = value.to_f32()
         if !v.is_finite() { return .None }
@@ -203,10 +203,9 @@ priv fn parse_brush(query: str, terrain: bool) -> Option<Brush> {
     }
     let .Some(cx) = x else { return .None }
     let .Some(cy) = y else { return .None }
-    let .Some(r) = radius else { return .None }
-    if terrain && kind != "river" && kind != "ridge" { return .None }
+    if breed && radius.is_none() { return .None }
     if cx < 0.0 || cx >= WORLD_W.to_f32() || cy < 0.0 || cy >= WORLD_H.to_f32() { return .None }
-    .Some(Brush { x: cx, y: cy, radius: r, kind })
+    .Some(Brush { x: cx, y: cy, radius: radius ?? 0.0 })
 }
 
 priv fn close_handler(move state: std.sync.Mutex<GardenHandler>) {
@@ -238,9 +237,9 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
     let path = http.path(rx, req.head)
     let fire = path == "/api/fire/ignite" || path == "/api/fire/step"
-    let brush = path == "/api/breed" || path == "/api/terraform" || path == "/api/empires/seed"
-    let empire = path == "/api/empires/step" || path == "/api/empires/clear"
-    let mutation = fire || brush || empire || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
+    let breed = path == "/api/breed"
+    let brush = breed || path == "/api/spring"
+    let mutation = fire || brush || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
     let allow = if mutation { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
     if req.head.method == .Options {
         write_reply(mut tx, 204, "", b"", date, close, .None, false, allow)
@@ -255,26 +254,16 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     if mutation {
         let query = http.query_text(rx, req.head)
         if brush {
-            let .Some(b) = parse_brush(query, path == "/api/terraform") else {
+            let .Some(b) = parse_brush(query, breed) else {
                 write_reply(mut tx, 400, "text/plain", "Invalid brush controls", date, close, .None)
                 return
             }
-            if path == "/api/breed" {
+            if breed {
                 h.engine.breed(b.x, b.y, b.radius)
-                write_garden(h.engine, date, close, mut tx)
+                write_garden(h.engine, date, close, mut tx, false, true)
                 return
             }
-            let packet = if path == "/api/terraform" {
-                h.engine.terraform(b.kind, b.x, b.y, b.radius)
-            } else {
-                h.empires.seed_empire(b.x, b.y, b.radius, mut h.engine)
-            }
-            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
-            return
-        }
-        if empire {
-            let packet = if path == "/api/empires/clear" { h.empires.clear_empires() }
-                         else { h.empires.step_empires(mut h.engine) }
+            let packet = carve_spring(b.x, b.y, mut h.engine)
             write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
             return
         }
@@ -304,7 +293,6 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
                 return
             }
             if path == "/api/grow/start" {
-                let _ = h.empires.clear_empires()
                 h.engine.grow_start(q.climate_shift_c, q.canopy_shade, q.mode)
             } else {
                 h.engine.evolve(q.climate_shift_c, q.canopy_shade, q.mode, q.retrain)

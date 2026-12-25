@@ -1,0 +1,79 @@
+namespace naturgemalde
+
+test "water spring crosses the transect in bends, quenches fire and returns a legal BGPT corridor" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let source = 250 * WORLD_W + 800
+    e.garden_buf[source * 16 + 15] = 1
+    e.alive_plants = 1
+    let _ = e.ignite_fire(800.0, 250.0, 2.0)
+    assert e.fire.heat[source] > 0
+    let p = provide { std.tasks.PoolTasks } { carve_spring(800.0, 250.0, mut e) }
+    assert e.fire.heat[source] == 0 && e.fire.steam[source] == 230 && e.fire.stage[source] == 4
+    assert std.bytes.load_u32_le(p, 0) == 0x54504742
+    let count = std.bytes.load_u32_le(p, 4).to_u64()
+    assert count <= 28000 && p.len() == 16 + count * 20
+    assert std.bytes.load_u32_le(p, 8).to_u64() == count * 15 && std.bytes.load_u32_le(p, 12) == 1
+    assert e.telemetry.total_tokens_decoded == count * 15 && e.telemetry.decode_ms > 0.0 && e.telemetry.tok_per_sec > 0.0
+    let seen = Vec.filled<u8>(PLANT_COUNT, 0)
+    let min_x = WORLD_W
+    let banks = 0u64
+    let open = 0u64
+    let plants = 0u64
+    let low_y = WORLD_H
+    let high_y = 0u64
+    for i in 0..count {
+        let at = 16 + i * 20
+        let slot = std.bytes.load_u32_le(p, at).to_u64()
+        assert seen[slot] == 0
+        seen[slot] = 1
+        let g = p.view_of()[at + 4..at + 20]
+        for k in 0..16u64 { assert e.garden_buf[slot * 16 + k] == g[k] }
+        for k in 0..4u64 { assert e.habitat_buf[slot * 4 + k] == g[k] && e.terrain_override[slot * 4 + k] == g[k] }
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let natural = transect_habitat(x, y, 0.0, 0)
+        assert g[0] == natural[0] && g[2] == natural[2]
+        if g[15] != 0 { check_living_genome(g, e.masks) }
+        if g[1] == 7 {
+            if g[15] == 0 {
+                assert g[3] == 6
+                open += 1
+                min_x = std.num.min(min_x, x)
+                low_y = std.num.min(low_y, y)
+                high_y = std.num.max(high_y, y)
+            } else if natural[1] < 7 {
+                assert g[4] == 46 || g[4] == 61 || g[4] == 88 || g[4] == 89 || g[4] == 90
+                plants += 1
+            }
+        } else {
+            assert g[1] >= 5 && g[1] <= 6 && g[3] == natural[3] && g[15] != 0
+            banks += 1
+        }
+    }
+    assert min_x <= 24 && high_y > low_y + 20
+    let braided = 0u64
+    let rises = 0u64
+    let falls = 0u64
+    let last = 0u64
+    for x in 24u64..801u64 {
+        let runs = 0u64
+        let first = WORLD_H
+        let wet = false
+        for y in 0..WORLD_H {
+            let water = e.channel[y * WORLD_W + x] != 0
+            if water && !wet { runs += 1; first = std.num.min(first, y) }
+            wet = water
+        }
+        assert runs > 0
+        if runs > 1 { braided += 1 }
+        if x >= 580 && x % 20 == 0 {
+            if x > 580 && first > last + 2 { rises += 1 }
+            if x > 580 && first + 2 < last { falls += 1 }
+            last = first
+        }
+    }
+    assert braided > 20 && rises > 0 && falls > 0
+    assert open > 1000 && plants > 500 && banks > 6000 && e.alive_plants == count - open
+    let repeat = provide { std.tasks.PoolTasks } { carve_spring(800.0, 250.0, mut e) }
+    assert repeat.len() == 16 && e.telemetry.total_tokens_decoded == count * 15
+}

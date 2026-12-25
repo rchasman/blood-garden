@@ -19,6 +19,8 @@ pub struct Telemetry {
     masked_legal_pct: f64
     climate_shift_c: f32
     canopy_shade: u64
+    total_tokens_decoded: u64 = 0
+    breed_focus: str = ""
     selection_mode: str
     params: u64
 }
@@ -27,6 +29,7 @@ pub struct GardenEngine {
     layout: Layout
     weights: Vec<f32>
     masks: Vec<u16>
+    channel: Vec<u8>
     terrain_override: Vec<u8>
     habitat_buf: Vec<u8>
     garden_buf: Vec<u8>
@@ -41,7 +44,6 @@ pub struct GardenEngine {
     train_step: u64
     total_steps: u64
     retrain_counter: u64
-    total_tokens_decoded: u64
     alive_plants: u64
 }
 
@@ -69,11 +71,12 @@ fn GardenEngine.new(mode: SelectionMode, seed: u64) -> GardenEngine {
     }
     GardenEngine {
         layout: trainer.layout, weights: trainer.weights.clone(), masks: build_genus_masks(),
+        channel: Vec.filled<u8>(PLANT_COUNT, 0),
         terrain_override: Vec.filled<u8>(PLANT_COUNT * 4, 255),
         habitat_buf: Vec.filled<u8>(PLANT_COUNT * 4, 0), garden_buf: Vec.filled<u8>(PLANT_COUNT * 16, 0),
         fire: FireSim.new(), telemetry: move telemetry, flora_json: flora_catalog_json(), mode, generation: 0,
         trainer: move trainer, corpus_docs: move corpus_docs, tokens_buf: move tokens_buf,
-        train_step: 0, total_steps: TRAIN_STEPS, retrain_counter: 0, total_tokens_decoded: 0, alive_plants: 0,
+        train_step: 0, total_steps: TRAIN_STEPS, retrain_counter: 0, alive_plants: 0,
     }
 }
 
@@ -83,9 +86,10 @@ fn GardenEngine.restart(mut e: GardenEngine, mode: SelectionMode, fresh_seed: bo
     let seed = if e.retrain_counter == 0 { MODEL_SEED } else { 42 + e.retrain_counter * 1009 }
     let next = GardenEngine.new(mode, seed)
     next.retrain_counter = e.retrain_counter
-    next.total_tokens_decoded = e.total_tokens_decoded
+    next.telemetry.total_tokens_decoded = e.telemetry.total_tokens_decoded
     next.generation = e.generation
     next.telemetry.epoch = e.telemetry.epoch
+    next.channel = std.mem.take(mut e.channel)
     next.terrain_override = std.mem.take(mut e.terrain_override)
     e = move next
 }
@@ -96,10 +100,10 @@ struct Conditions {
     enforce_masks: bool = true, bare_if_illegal: bool = false,
 }
 
-fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
+fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8], channel: [u8],
                 first_slot: u64, mut chunk: [u8]) -> u64 {
     let decoder = Decoder.new(layout, weights)
-    let alive = 0u64
+    let legal_count = 0u64
     for local_i in 0..chunk.len() / 16 {
         let slot = first_slot + local_i
         let x = slot % WORLD_W
@@ -109,22 +113,23 @@ fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, ove
         let slot_rng = Rng.new(flora_hash(x, y, c.drift_seed))
         let at = local_i * 16
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u_genus, mut slot_rng,
-            c.enforce_masks, c.generation, mut chunk[at..at + 16])
+            c.enforce_masks, c.generation, mut chunk[at..at + 16], if channel[slot] == 0 { .None } else { .Some(AQUATIC[..]) })
+        if channel[slot] == OPEN_WATER { chunk[at + 15] = 0 }
         if legal {
-            alive += 1
+            legal_count += 1
         } else if c.bare_if_illegal {
             // The decoder already wrote the habitat and genome. Only hide the bloom.
             chunk[at + 15] = 0
         }
     }
-    alive
+    legal_count
 }
 
-fn decode_chunks(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
+fn decode_chunks(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8], channel: [u8],
                  mut garden: [u8]) -> u64 needs { std.tasks.Tasks } {
     let total = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut garden, CHUNK_PLANTS * 16) { idx, mut chunk =>
-        let count = decode_range(layout, weights, masks, c, overrides, idx * CHUNK_PLANTS, mut chunk)
+        let count = decode_range(layout, weights, masks, c, overrides, channel, idx * CHUNK_PLANTS, mut chunk)
         let _ = total.fetch_add(count, .Relaxed)
     }
     std.sync.Atomic.into_inner(move total)
@@ -154,18 +159,20 @@ priv fn GardenEngine.decode_garden_with_mode(mut e: GardenEngine, climate_shift_
     let generation = if e.generation == 255 { 1u8 } else { e.generation + 1 }
     let c = Conditions { climate_shift_c, canopy_shade, generation, drift_seed, enforce_masks, bare_if_illegal }
     let start = std.perf.now_ns()
-    e.alive_plants = decode_chunks(e.layout, e.weights, e.masks, c, e.terrain_override, mut e.garden_buf)
+    let legal_count = decode_chunks(e.layout, e.weights, e.masks, c, e.terrain_override, e.channel, mut e.garden_buf)
+    e.alive_plants = 0
     e.record_decode(start, DECODE_TOKENS)
     for slot in 0..PLANT_COUNT {
+        if e.garden_buf[slot * 16 + 15] != 0 { e.alive_plants += 1 }
         for k in 0..4u64 { e.habitat_buf[slot * 4 + k] = e.garden_buf[slot * 16 + k] }
     }
     e.generation = generation
     e.telemetry.epoch += 1
     e.telemetry.climate_shift_c = climate_shift_c
     e.telemetry.canopy_shade = canopy_shade
-    let legal_pct = e.alive_plants.to_f64() * 100.0 / PLANT_COUNT.to_f64()
+    let legal_pct = legal_count.to_f64() * 100.0 / PLANT_COUNT.to_f64()
     if enforce_masks {
-        assert e.alive_plants == PLANT_COUNT
+        assert legal_count == PLANT_COUNT
         e.telemetry.masked_legal_pct = legal_pct
         e.telemetry.unmasked_legal_pct = e.sample_unmasked(drift_seed, samples)
     } else {
@@ -178,6 +185,7 @@ priv fn GardenEngine.decode_garden_with_mode(mut e: GardenEngine, climate_shift_
 pub fn GardenEngine.grow_start(mut e: GardenEngine, climate_shift_c: f32, canopy_shade: u64,
                                mode: SelectionMode) needs { std.tasks.Tasks } {
     e.restart(mode, true)
+    for b in mut e.channel { b = 0 }
     for b in mut e.terrain_override { b = 255 }
     e.decode_garden_with_mode(climate_shift_c, canopy_shade, DRIFT_SEED, 0, false, true)
 }
@@ -239,7 +247,7 @@ pub fn GardenEngine.status_json(e: GardenEngine) -> str {
     w.field("step", e.train_step)
     w.field("totalSteps", e.total_steps)
     w.field("alivePlants", e.alive_plants)
-    w.field("totalTokens", e.total_tokens_decoded)
+    w.field("totalTokens", t.total_tokens_decoded)
     w.field("trainMs", t.train_ms)
     w.field("decodeMs", t.decode_ms)
     w.field("tokPerSec", t.tok_per_sec)
@@ -265,19 +273,17 @@ fn effective_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64, ov
     slot_habitat(overrides, slot)
 }
 
-fn brush_slots(cx: f32, cy: f32, r: f32, jitter: bool) -> Vec<u32> {
-    let edge = if jitter { r * 1.1 } else { r }
-    let x0 = std.num.clamp(cx - edge, 0.0, WORLD_W.to_f32()).to_u64()
-    let y0 = std.num.clamp(cy - edge, 0.0, WORLD_H.to_f32()).to_u64()
-    let x1 = std.num.clamp(cx + edge + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
-    let y1 = std.num.clamp(cy + edge + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
+fn brush_slots(cx: f32, cy: f32, r: f32) -> Vec<u32> {
+    let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
+    let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
+    let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
+    let y1 = std.num.clamp(cy + r + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
     let slots = Vec.with_capacity<u32>((x1 - x0) * (y1 - y0))
     for y in y0..y1 {
         for x in x0..x1 {
             let dx = x.to_f32() - cx
             let dy = y.to_f32() - cy
-            let scale = if jitter { 0.9 + (flora_hash(x, y, DRIFT_SEED) % 201).to_f32() * 0.001 } else { 1.0 }
-            if dx * dx + dy * dy <= r * r * scale * scale { slots.push((y * WORLD_W + x).to_u32()) }
+            if dx * dx + dy * dy <= r * r { slots.push((y * WORLD_W + x).to_u32()) }
         }
     }
     slots
@@ -285,73 +291,9 @@ fn brush_slots(cx: f32, cy: f32, r: f32, jitter: bool) -> Vec<u32> {
 
 fn GardenEngine.record_decode(mut e: GardenEngine, start: u64, tokens: u64) {
     let ns = std.num.max(1u64, std.perf.now_ns() - start)
-    e.total_tokens_decoded += tokens
+    e.telemetry.total_tokens_decoded += tokens
     e.telemetry.decode_ms = ns.to_f64() / 1e6
     e.telemetry.tok_per_sec = tokens.to_f64() * 1e9 / ns.to_f64()
-}
-
-fn GardenEngine.plant_cell(mut e: GardenEngine, slot: u64, genome: [u8]) {
-    if e.garden_buf[slot * 16 + 15] == 0 { e.alive_plants += 1 }
-    for k in 0..16u64 { e.garden_buf[slot * 16 + k] = genome[k] }
-    for k in 0..4u64 { e.habitat_buf[slot * 4 + k] = genome[k] }
-    if e.fire.stage[slot] == 2 { e.fire.stage[slot] = 3; e.fire.heat[slot] = 0 }
-}
-
-fn native_plant(mut decoder: Decoder, habitat: [u8; 4], masks: [u16], generation: u8,
-                seed: u64, mut record: [u8]) {
-    let rng = Rng.new(seed)
-    let u = rng.uniform().to_f32()
-    let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, true,
-                                       std.num.max(generation, 1u8), mut record)
-    assert legal
-}
-
-priv fn paint_chunk(e: GardenEngine, slots: [u32], mut chunk: [u8]) {
-    let decoder = Decoder.new(e.layout, e.weights)
-    for i in 0..chunk.len() / 16 {
-        let slot = slots[i].to_u64()
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let habitat = effective_habitat(x, y, e.telemetry.climate_shift_c, e.telemetry.canopy_shade, e.terrain_override)
-        native_plant(mut decoder, habitat, e.masks, e.generation, flora_hash(x, y, e.total_tokens_decoded),
-                     mut chunk[i * 16..i * 16 + 16])
-    }
-}
-
-pub fn GardenEngine.terraform(mut e: GardenEngine, kind: str, cx: f32, cy: f32, radius: f32) -> Vec<u8>
-    needs { std.tasks.Tasks } requires kind == "river" || kind == "ridge" {
-    let river = kind == "river"
-    let terrain: [u8; 4] = if river { [1, 7, 5, 6] } else { [7, 1, 6, 7] }
-    let slots = brush_slots(cx, cy, std.num.clamp(radius, 2.0, 40.0), true)
-    let count = slots.len()
-    for id in slots {
-        let slot = id.to_u64()
-        for k in 0..4u64 { e.terrain_override[slot * 4 + k] = terrain[k] }
-        if river { e.fire.quench(slot) }
-    }
-    let records = Vec.filled<u8>(count * 16, 0)
-    let start = std.perf.now_ns()
-    if count > 512 {
-        let size = (count + 17) / 18
-        std.tasks.par_for_chunks_mut(mut records, size * 16) { idx, mut chunk =>
-            paint_chunk(e, slots.view_of()[idx * size..], mut chunk)
-        }
-    } else if count > 0 {
-        paint_chunk(e, slots, mut records)
-    }
-    e.record_decode(start, count * 15)
-    let packet = std.bytes.Bytes.with_capacity(16 + count * 20)
-    packet.push_str("BGPT")
-    packet.push_u32_le(count.to_u32())
-    packet.push_u32_le((count * 15).to_u32())
-    packet.push_u32_le(if river { 1 } else { 2 })
-    for i in 0..count {
-        let g = records.view_of()[i * 16..i * 16 + 16]
-        e.plant_cell(slots[i].to_u64(), g)
-        packet.push_u32_le(slots[i])
-        packet.push_bytes(g)
-    }
-    std.bytes.Bytes.into_vec(move packet)
 }
 
 fn Trainer.train_rows(mut t: Trainer, docs: [u8], mut tokens: Vec<u64>, first: u64, stop: u64,
@@ -380,7 +322,7 @@ priv fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
     let living = Vec.new<u32>()
     while true {
         living.clear()
-        for id in brush_slots(cx, cy, r, false) {
+        for id in brush_slots(cx, cy, r) {
             if garden[id.to_u64() * 16 + 15] != 0 { living.push(id) }
         }
         if living.len() >= 8 || r >= (WORLD_W + WORLD_H).to_f32() { break }
@@ -389,14 +331,26 @@ priv fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
     living
 }
 
-fn GardenEngine.brush_corpus(e: GardenEngine, cx: f32, cy: f32, radius: f32, count: u64,
-                             local_pct: u64, seed: u64) -> Vec<u8> {
-    let living = harvest(e.garden_buf, cx, cy, radius)
+priv fn breed_focus(garden: [u8], living: [u32]) -> str {
+    if living.is_empty() { return "" }
+    let counts = Vec.filled<u64>(NUM_GENERA, 0)
+    let best = 0u64
+    for id in living {
+        let genus = garden[id.to_u64() * 16 + 4].to_u64() - GENUS_OFFSET
+        counts[genus] += 1
+        if counts[genus] > counts[best] { best = genus }
+    }
+    let genera = flora_genera(flora_families())
+    genera[best].name.clone()
+}
+
+priv fn GardenEngine.brush_corpus(e: GardenEngine, living: [u32], seed: u64) -> Vec<u8> {
+    let count = CORPUS_DOCS
     let docs = generate_botanical_corpus(seed, count, .Balanced)
     if living.is_empty() { return docs }
     let rng = Rng.new(seed)
     let donor = Vec.filled<u64>(VOCAB_SIZE, PLANT_COUNT)
-    let remaining = count * local_pct / 100
+    let remaining = count * 70 / 100
     for row in 0..count {
         if rng.next() % (count - row) >= remaining { continue }
         remaining -= 1
@@ -426,7 +380,9 @@ pub fn GardenEngine.breed(mut e: GardenEngine, cx: f32, cy: f32, radius: f32) ne
     e.retrain_counter += 1
     let seed = 42 + e.retrain_counter * 1009
     let rng = Rng.new(seed)
-    e.corpus_docs = e.brush_corpus(cx, cy, std.num.clamp(radius, 4.0, 80.0), CORPUS_DOCS, 70, seed)
+    let living = harvest(e.garden_buf, cx, cy, std.num.clamp(radius, 4.0, 80.0))
+    e.telemetry.breed_focus = breed_focus(e.garden_buf, living)
+    e.corpus_docs = e.brush_corpus(living, seed)
     e.trainer = Trainer.new(VOCAB_SIZE, mut rng)
     e.train_step = 0
     e.total_steps = 22000

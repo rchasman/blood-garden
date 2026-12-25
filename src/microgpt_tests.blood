@@ -55,20 +55,6 @@ priv fn gpt_test_trained() -> Trainer {
     t
 }
 
-test "microgpt plant surprise matches eleven masked targets and prefers training flora" {
-    let t = gpt_test_trained()
-    let m = Decoder.new(t.layout, t.weights)
-    let familiar: [u8; 16] = [2, 4, 5, 6, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 255]
-    let foreign: [u8; 16] = [2, 4, 5, 6, 95, 12, 10, 3, 3, 2, 5, 11, 1, 6, 15, 1]
-    let expected = t.loss_masked(GPT_PLATE[..16], 4) * 11.0
-    let allocations = std.perf.heap_allocs()
-    let score = m.score_plant(familiar)
-    assert std.perf.heap_allocs() == allocations
-    assert (score - expected).abs() < 0.0001
-    assert score < m.score_plant(foreign)
-    assert m.score_plant(familiar) == score
-}
-
 test "microgpt masked mean scores genus through EOS and skips direct prefix gradients" {
     let rng = Rng.new(12)
     let t = Trainer.new(VOCAB_SIZE, mut rng)
@@ -154,7 +140,7 @@ test "microgpt packed decoder reproduces all 97 trained logits at all 16 positio
     assert logits.vals.len() == 100
     for p in 0..16u64 {
         t.forward(GPT_PLATE[p], p)
-        decoder.forward(GPT_PLATE[p], p, mut logits)
+        decoder.forward_strips(GPT_PLATE[p], p, 0, decoder.lm_head.len(), mut logits)
         for k in 0..VOCAB_SIZE {
             assert (t.logits[p * VOCAB_SIZE + k] - logits.vals[k]).abs() < 1e-5
         }
@@ -289,7 +275,7 @@ test "microgpt trained generation matches full forward trace from BOS through st
         assert d.generate_plant(habitat, masks, 1.25, u, mut rng, true, 23, mut record)
         let token = BOS
         for pos in 0..15u64 {
-            trace.forward(token, pos, mut logits)
+            trace.forward_strips(token, pos, 0, trace.lm_head.len(), mut logits)
             token = if pos < 4 {
                 habitat[pos].to_u64()
             } else if pos == 4 {

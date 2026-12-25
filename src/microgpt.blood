@@ -689,13 +689,9 @@ pub struct Logits { vals: [f32; 100] = [0.0; 100] }
     s * std.simd.f32x4.splat(ATTN_SCALE)
 }
 
-pub fn Decoder.forward(mut m: Decoder, token: u64, pos: u64, mut out: Logits) {
-    m.forward_strips(token, pos, 0, m.lm_head.len(), mut out)
-}
-
 // Only project the output strips the sampler can use. For forced targets
 // this single layer only has to populate its cache, not evaluate the MLP.
-priv fn Decoder.forward_strips(mut m: Decoder, token: u64, pos: u64, first: u64, end: u64, mut out: Logits) {
+fn Decoder.forward_strips(mut m: Decoder, token: u64, pos: u64, first: u64, end: u64, mut out: Logits) {
     let x = V16.zero()
     for li in 0..N_LAYER {
         let p = if li == 0 { m.prefixes[token * BLOCK_SIZE + pos] } else { m.layers[li].prefix(x) }
@@ -772,28 +768,6 @@ priv fn Decoder.forward_strips(mut m: Decoder, token: u64, pos: u64, first: u64,
     }
 }
 
-pub fn Decoder.score_plant(mut m: Decoder, genome16: [u8]) -> f32
-    requires m.vocab == VOCAB_SIZE && genome16.len() >= 16 {
-    let logits = Logits {}
-    let prev = BOS
-    for pos in 0..FORCED_PREFIX {
-        m.forward_strips(prev, pos, 0, 0, mut logits)
-        prev = genome16[pos].to_u64()
-    }
-    let surprise = 0.0f32
-    for pos in FORCED_PREFIX..BLOCK_SIZE - 1 {
-        m.forward(prev, pos, mut logits)
-        prev = genome16[pos].to_u64()
-        let peaks = std.simd.f32x4.splat(logits.vals[BOS])
-        for i in 0..BOS / 4 { peaks = std.simd.f32x4.max(peaks, load4(logits.vals, 4 * i)) }
-        let mx = std.simd.f32x4.reduce_max(peaks)
-        let sum = 0.0f32
-        for i in 0..VOCAB_SIZE { sum += (logits.vals[i] - mx).exp() }
-        surprise += mx - logits.vals[prev] + sum.ln()
-    }
-    surprise
-}
-
 @inline fn permits_trait(mask: u16, v: u64) -> bool {
     (mask & (1u16 << v.to_u16())) != 0
 }
@@ -855,7 +829,7 @@ pub fn Decoder.sample_masked_u(m: Decoder, mut logits: Logits, inv_t: f32, u: f3
 }
 
 pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], inv_t: f32,
-    u_genus: f32, mut rng: Rng, enforce_masks: bool, generation: u8, mut out16: [u8]) -> bool
+    u_genus: f32, mut rng: Rng, enforce_masks: bool, generation: u8, mut out16: [u8], allowed_genera: Option<[u64]> = .None) -> bool
     requires m.vocab == VOCAB_SIZE && masks.len() >= NUM_GENERA * NUM_TRAITS && out16.len() >= 16 {
     let logits = Logits {}
     let prev = BOS
@@ -867,7 +841,13 @@ pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], in
     }
     // Position 4 consumes the last habitat symbol and predicts the genus.
     m.forward_strips(prev, FORCED_PREFIX, GENUS_OFFSET / 4, BOS / 4, mut logits)
-    let genus = m.sample_masked_u(mut logits, inv_t, u_genus, GENUS_OFFSET, BOS, 0, false)
+    let genus = if allowed_genera is .Some(genera) {
+        let allowed = Logits {}
+        for i in 0..genera.len() { allowed.vals[i] = logits.vals[GENUS_OFFSET + genera[i]] }
+        GENUS_OFFSET + genera[m.sample_masked_u(mut allowed, inv_t, u_genus, 0, genera.len(), 0, false)]
+    } else {
+        m.sample_masked_u(mut logits, inv_t, u_genus, GENUS_OFFSET, BOS, 0, false)
+    }
     out16[FORCED_PREFIX] = genus.to_u8()
     prev = genus
     let base = (genus - GENUS_OFFSET) * NUM_TRAITS

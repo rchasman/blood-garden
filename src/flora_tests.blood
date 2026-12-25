@@ -335,6 +335,17 @@ fn check_warming(normal: [u8], warm: [u8]) needs { std.test.Asserts } {
     assert transect_habitat(0, 200, 2.0, 0)[0] == 0
 }
 
+priv fn build_habitat_buffer(climate_shift_c: f32, canopy_shade: u64) -> Vec<u8> {
+    let grid = Vec.with_capacity<u8>(PLANT_COUNT * 4)
+    for y in 0..WORLD_H {
+        for x in 0..WORLD_W {
+            let cell = transect_habitat(x, y, climate_shift_c, canopy_shade)
+            for k in 0..4 { grid.push(cell[k]) }
+        }
+    }
+    grid
+}
+
 test "packed habitat is row major with contiguous niches from the marsh to the scree" {
     let grid = build_habitat_buffer(0.0, 0)
     assert grid.len() == 2097152

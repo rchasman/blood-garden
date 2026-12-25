@@ -28,7 +28,7 @@ pub fn cell_fire_props(g: [u8]) -> (u8, u8, bool, bool) {
     let elev = g[0]
     let moist = g[1]
     let stature = g[14]
-    if (moist >= 6 && elev <= 1) || g[6] == 13 { return (0, 0, true, false) }
+    if moist == 7 || (moist == 6 && elev <= 1) || g[6] == 13 { return (0, 0, true, false) }
     if g[15] == 0 { return (0, 0, false, false) }
     if elev >= 6 { return (35 + stature * 2, 45, false, false) }
     if g[6] == 14 || g[10] == 11 { return (80 + stature * 4, 55, false, false) }
@@ -173,7 +173,7 @@ priv fn FireSim.pioneers(mut f: FireSim, slots: [u32], mut e: GardenEngine, mut 
         packet.push_u32_le(id)
         packet.push_bytes(e.garden_buf.view_of()[at..at + 16])
     }
-    e.total_tokens_decoded += slots.len() * 15
+    e.telemetry.total_tokens_decoded += slots.len() * 15
     e.alive_plants += slots.len()
 }
 

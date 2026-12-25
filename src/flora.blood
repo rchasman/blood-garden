@@ -571,17 +571,6 @@ pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64)
     [elev, moist, soil, light]
 }
 
-pub fn build_habitat_buffer(climate_shift_c: f32, canopy_shade: u64) -> Vec<u8> {
-    let grid = Vec.with_capacity<u8>(PLANT_COUNT * 4)
-    for y in 0..WORLD_H {
-        for x in 0..WORLD_W {
-            let cell = transect_habitat(x, y, climate_shift_c, canopy_shade)
-            for k in 0..4 { grid.push(cell[k]) }
-        }
-    }
-    grid
-}
-
 // Box-Muller from two disjoint 23-bit fractions, at bin centres to exclude 0.
 fn flora_normal(x: u64, y: u64, seed: u64) -> f32 {
     let bits = flora_hash(x, y, seed)
