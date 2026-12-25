@@ -69,6 +69,15 @@ priv fn FireSim.activate(mut f: FireSim, slot: u64, biomass: u8, steam: u8, scor
     }
 }
 
+fn FireSim.quench(mut f: FireSim, slot: u64) {
+    if f.heat[slot] == 0 { return }
+    f.heat[slot] = 0
+    f.fuel[slot] = 0
+    f.ash[slot] = 0
+    f.steam[slot] = 230
+    f.stage[slot] = 4
+}
+
 pub fn FireSim.ignite(mut f: FireSim, cx: f32, cy: f32, radius: f32, mut garden_buf: [u8]) -> Vec<u8> {
     let r = std.num.clamp(radius, 2.0, 28.0)
     let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
@@ -151,7 +160,11 @@ priv fn FireSim.pioneers(mut f: FireSim, slots: [u32], mut e: GardenEngine, mut 
     for id in slots {
         let slot = id.to_u64()
         let at = slot * 16
-        let habitat: [u8; 4] = [e.garden_buf[at], e.garden_buf[at + 1], std.num.min(7u8, e.garden_buf[at + 2] + 1), 7]
+        let habitat: [u8; 4] = if e.terrain_override[slot * 4] != 255 {
+            slot_habitat(e.terrain_override, slot)
+        } else {
+            [e.garden_buf[at], e.garden_buf[at + 1], std.num.min(7u8, e.garden_buf[at + 2] + 1), 7]
+        }
         let u = f.rng.uniform().to_f32()
         let legal = decoder.generate_plant(habitat, e.masks, INV_TEMP, u, mut f.rng, true, generation,
                                            mut e.garden_buf.slice_mut(at, at + 16))

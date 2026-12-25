@@ -58,17 +58,6 @@ pub fn Rng.gauss(mut r: Rng, std_dev: f32) -> f32 {
     std_dev * ((-2.0 * u1.ln()).sqrt() * (std.f64.TAU * u2).cos()).to_f32()
 }
 
-pub fn Rng.shuffle<T: Copy>(mut r: Rng, mut xs: [T]) {
-    let i = xs.len()
-    while i > 1 {
-        i -= 1
-        let j = (r.uniform() * (i + 1).to_f64()).to_u64()
-        let tmp = xs[i]
-        xs[i] = xs[j]
-        xs[j] = tmp
-    }
-}
-
 // Corpus rows are binary: 62 ASCII symbols followed by bytes 128..161.
 // Plant records contain raw token IDs instead.
 const SYMBOLS: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz"
@@ -352,10 +341,6 @@ pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64) {
     matvec(w[l.lm_head..], x, mut t.logits.slice_mut(pos * l.vocab, (pos + 1) * l.vocab))
 }
 
-pub fn Trainer.loss(mut t: Trainer, tokens: [u64]) -> f32 {
-    t.loss_masked(tokens, 0)
-}
-
 // Position p consumes tokens[p] and predicts tokens[p+1]. The prefix still
 // supplies keys and values, but only the remaining targets enter the mean.
 pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64) -> f32
@@ -374,10 +359,6 @@ pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64) -> f
     }
     if skip_prefix >= n { return 0.0 }
     total / (n - skip_prefix).to_f32()
-}
-
-pub fn Trainer.backward(mut t: Trainer, tokens: [u64]) {
-    t.backward_masked(tokens, 0)
 }
 
 // Accumulate from the last loss pass on these tokens. Adam clears gradients.
@@ -791,11 +772,29 @@ priv fn Decoder.forward_strips(mut m: Decoder, token: u64, pos: u64, first: u64,
     }
 }
 
-// Clone once per worker, not per plant. Subsequent forwards overwrite the
-// worker's own KV cache from position zero, without touching shared weights.
-pub fn Decoder.clone_for_worker(m: Decoder) -> Decoder { m.clone() }
+pub fn Decoder.score_plant(mut m: Decoder, genome16: [u8]) -> f32
+    requires m.vocab == VOCAB_SIZE && genome16.len() >= 16 {
+    let logits = Logits {}
+    let prev = BOS
+    for pos in 0..FORCED_PREFIX {
+        m.forward_strips(prev, pos, 0, 0, mut logits)
+        prev = genome16[pos].to_u64()
+    }
+    let surprise = 0.0f32
+    for pos in FORCED_PREFIX..BLOCK_SIZE - 1 {
+        m.forward(prev, pos, mut logits)
+        prev = genome16[pos].to_u64()
+        let peaks = std.simd.f32x4.splat(logits.vals[BOS])
+        for i in 0..BOS / 4 { peaks = std.simd.f32x4.max(peaks, load4(logits.vals, 4 * i)) }
+        let mx = std.simd.f32x4.reduce_max(peaks)
+        let sum = 0.0f32
+        for i in 0..VOCAB_SIZE { sum += (logits.vals[i] - mx).exp() }
+        surprise += mx - logits.vals[prev] + sum.ln()
+    }
+    surprise
+}
 
-@inline priv fn permits_trait(mask: u16, v: u64) -> bool {
+@inline fn permits_trait(mask: u16, v: u64) -> bool {
     (mask & (1u16 << v.to_u16())) != 0
 }
 
@@ -883,20 +882,4 @@ pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], in
     }
     out16[15] = generation
     legal
-}
-
-// Tokens per second, including the four forced positions but not a sampled EOS.
-pub fn Decoder.throughput_plants(mut m: Decoder, count: u64, masks: [u16], inv_t: f32, mut rng: Rng) -> f64 {
-    let record: [u8; 16] = [0; 16]
-    let habitat: [u8; 4] = [0; 4]
-    let start = std.perf.now_ns()
-    for _ in 0..count {
-        let bits = rng.next()
-        for i in 0..FORCED_PREFIX { habitat[i] = ((bits >> (3 * i)) & 7).to_u8() }
-        let u = rng.uniform().to_f32()
-        let _ = m.generate_plant(habitat, masks, inv_t, u, mut rng, true, 1, mut record)
-        let _ = record[14].black_box()
-    }
-    let elapsed = std.num.max(std.perf.now_ns() - start, 1u64)
-    count.to_f64() * 15.0e9 / elapsed.to_f64()
 }

@@ -1,0 +1,215 @@
+namespace naturgemalde
+
+pub const MAX_EMPIRES: u64 = 6
+const FRONTIER_LIMIT: u64 = 24000
+
+pub struct Empire {
+    active: bool, id: u8, weights: Vec<f32>, layout: Layout,
+    seed_x: f32, seed_y: f32, territory: u64, train_ms: f64,
+}
+
+pub struct EmpireSim {
+    empires: Vec<Empire>, owner: Vec<u8>, frontier: Vec<u32>, in_frontier: Vec<u8>,
+    step_count: u64, next_id: u8, rng: Rng,
+}
+
+pub fn EmpireSim.new() -> EmpireSim {
+    EmpireSim {
+        empires: [], owner: Vec.filled<u8>(PLANT_COUNT, 0), frontier: [],
+        in_frontier: Vec.filled<u8>(PLANT_COUNT, 0), step_count: 0, next_id: 1, rng: Rng.new(0xe91ae5),
+    }
+}
+
+priv fn EmpireSim.packet(sim: EmpireSim, changes: [u32], tokens: u64, garden: [u8]) -> Vec<u8> {
+    let p = std.bytes.Bytes.with_capacity(40 + changes.len() * 24)
+    p.push_str("BGEM")
+    p.push_u32_le(changes.len().to_u32())
+    p.push_u32_le(sim.empires.len().to_u32())
+    p.push_u32_le(tokens.to_u32())
+    for i in 0..MAX_EMPIRES {
+        p.push_u32_le(if i < sim.empires.len() { sim.empires[i].territory.to_u32() } else { 0 })
+    }
+    for change in changes {
+        let slot = change.to_u64()
+        p.push_u32_le(change)
+        p.push_u32_le(sim.owner[slot].to_u32())
+        p.push_bytes(garden[slot * 16..slot * 16 + 16])
+    }
+    std.bytes.Bytes.into_vec(move p)
+}
+
+pub fn EmpireSim.clear_empires(mut sim: EmpireSim) -> Vec<u8> {
+    sim = EmpireSim.new()
+    sim.packet(sim.frontier, 0, b"")
+}
+
+priv fn neighbours(slot: u64) -> [u64; 4] {
+    let x = slot % WORLD_W
+    [if x == 0 { slot } else { slot - 1 }, if x + 1 == WORLD_W { slot } else { slot + 1 },
+     if slot < WORLD_W { slot } else { slot - WORLD_W },
+     if slot + WORLD_W >= PLANT_COUNT { slot } else { slot + WORLD_W }]
+}
+
+priv fn contenders(owner: [u8], slot: u64) -> u8 {
+    let ids = 1u8 << owner[slot]
+    for n in neighbours(slot) { ids |= 1u8 << owner[n] }
+    ids & 254u8
+}
+
+priv fn EmpireSim.enqueue(mut sim: EmpireSim, slot: u64) {
+    if sim.in_frontier[slot] != 0 { return }
+    let ids = contenders(sim.owner, slot)
+    if ids == 0 || ids == (1u8 << sim.owner[slot]) { return }
+    sim.in_frontier[slot] = 1
+    sim.frontier.push(slot.to_u32())
+}
+
+// Place unprocessed cells first so a long stable border cannot starve the rest.
+priv fn EmpireSim.refresh_frontier(mut sim: EmpireSim, processed: u64, changes: [u32]) {
+    let old = std.mem.take(mut sim.frontier)
+    for id in old { sim.in_frontier[id.to_u64()] = 0 }
+    for i in processed..old.len() { sim.enqueue(old[i].to_u64()) }
+    for i in 0..processed { sim.enqueue(old[i].to_u64()) }
+    for id in changes {
+        sim.enqueue(id.to_u64())
+        for n in neighbours(id.to_u64()) { sim.enqueue(n) }
+    }
+}
+
+priv fn EmpireSim.claim(mut sim: EmpireSim, slot: u64, id: u8) {
+    let previous = sim.owner[slot]
+    if previous != 0 { sim.empires[previous.to_u64() - 1].territory -= 1 }
+    sim.owner[slot] = id
+    sim.empires[id.to_u64() - 1].territory += 1
+}
+
+pub fn EmpireSim.seed_empire(mut sim: EmpireSim, cx: f32, cy: f32, radius: f32, mut engine: GardenEngine) -> Vec<u8> {
+    let r = std.num.clamp(radius, 6.0, 48.0)
+    let docs = engine.brush_corpus(cx, cy, r, 12000, 85, sim.rng.next())
+    let start = std.perf.now_ns()
+    let trainer = Trainer.new(VOCAB_SIZE, mut sim.rng)
+    let tokens = Vec.with_capacity<u64>(BLOCK_SIZE + 1)
+    let _ = trainer.train_rows(docs, mut tokens, 0, 6000, 6000, 0.0)
+    let train_ms = (std.perf.now_ns() - start).to_f64() / 1e6
+    let id = sim.next_id
+    sim.next_id = if id.to_u64() == MAX_EMPIRES { 1 } else { id + 1 }
+    let empire = Empire { active: true, id, weights: trainer.weights.clone(), layout: trainer.layout,
+                          seed_x: cx, seed_y: cy, territory: 0, train_ms }
+    let recycled = Vec.new<u32>()
+    if sim.empires.len() == MAX_EMPIRES {
+        for slot in 0..PLANT_COUNT {
+            if sim.owner[slot] == id {
+                sim.owner[slot] = 0
+                recycled.push(slot.to_u32())
+            }
+        }
+        sim.empires[id.to_u64() - 1] = move empire
+    } else {
+        sim.empires.push(move empire)
+    }
+    let changes = brush_slots(cx, cy, r.min(18.0), false)
+    let decoded = changes.len() * 15
+    let begin = std.perf.now_ns()
+    let decoder = Decoder.new(trainer.layout, trainer.weights)
+    let record: [u8; 16] = [0; 16]
+    for cell in changes {
+        let slot = cell.to_u64()
+        native_plant(mut decoder, slot_habitat(engine.habitat_buf, slot), engine.masks,
+                     engine.generation, sim.rng.next(), mut record)
+        engine.plant_cell(slot, record)
+        sim.claim(slot, id)
+    }
+    engine.record_decode(begin, decoded)
+    engine.telemetry.train_ms = train_ms
+    for cell in recycled {
+        if sim.owner[cell.to_u64()] == 0 { changes.push(cell) }
+    }
+    sim.refresh_frontier(0, changes)
+    sim.packet(changes, decoded, engine.garden_buf)
+}
+
+@derive(Copy)
+struct Contest {
+    winner: u8 = 0, competitors: u8 = 0, tokens: u64 = 0, record: [u8; 16] = [0; 16],
+}
+
+priv fn score_chunk(empires: [Empire], owner: [u8], slots: [u32], engine: GardenEngine,
+                    seed: u64, mut results: [Contest]) {
+    let models = Vec.with_capacity<Decoder>(empires.len())
+    for empire in empires { models.push(Decoder.new(empire.layout, empire.weights)) }
+    for i in 0..results.len() {
+        let slot = slots[i].to_u64()
+        let ids = contenders(owner, slot)
+        let rng = Rng.new(flora_hash(slot, 0, seed))
+        let best = std.f32.INFINITY
+        let winner = owner[slot]
+        let genome = engine.garden_buf.view_of()[slot * 16..slot * 16 + 16]
+        for j in 0..empires.len() {
+            let id = empires[j].id
+            if !empires[j].active || (ids & (1u8 << id)) == 0 { continue }
+            let score = models[j].score_plant(genome) + rng.uniform().to_f32() * 0.001
+            results[i].tokens += 15
+            if score < best { best = score; winner = id }
+        }
+        results[i].winner = winner
+        results[i].competitors = ids
+        if winner != owner[slot] {
+            native_plant(mut models[winner.to_u64() - 1], slot_habitat(engine.habitat_buf, slot), engine.masks,
+                         engine.generation, rng.next(), mut results[i].record)
+            results[i].tokens += 15
+        }
+    }
+}
+
+priv fn EmpireSim.adapt(mut sim: EmpireSim, results: [Contest], garden: [u8]) {
+    let smallest = 0u64
+    for i in 1..sim.empires.len() {
+        if sim.empires[i].territory < sim.empires[smallest].territory { smallest = i }
+    }
+    let id = sim.empires[smallest].id
+    let losses = Vec.new<u32>()
+    for i in 0..results.len() {
+        if results[i].winner != id && (results[i].competitors & (1u8 << id)) != 0 {
+            losses.push(sim.frontier[i])
+        }
+    }
+    if losses.is_empty() { return }
+    let start = std.perf.now_ns()
+    let trainer = Trainer.new(VOCAB_SIZE, mut sim.rng)
+    trainer.weights = sim.empires[smallest].weights.clone()
+    let tokens: [u64; 16] = [BOS; 16]
+    for step in 0..1200u64 {
+        let slot = losses[sim.rng.next() % losses.len()].to_u64()
+        for k in 0..15u64 { tokens[k + 1] = garden[slot * 16 + k].to_u64() }
+        let _ = trainer.step_botanical(tokens, step, 1200)
+    }
+    sim.empires[smallest].weights = trainer.weights.clone()
+    sim.empires[smallest].train_ms = (std.perf.now_ns() - start).to_f64() / 1e6
+}
+
+pub fn EmpireSim.step_empires(mut sim: EmpireSim, mut engine: GardenEngine) -> Vec<u8> needs { std.tasks.Tasks } {
+    let count = std.num.min(FRONTIER_LIMIT, sim.frontier.len())
+    let results = Vec.filled<Contest>(count, Contest {})
+    let seed = sim.rng.next()
+    let size = std.num.max(1u64, (count + 17) / 18)
+    let start = std.perf.now_ns()
+    std.tasks.par_for_chunks_mut(mut results, size) { idx, mut chunk =>
+        score_chunk(sim.empires, sim.owner, sim.frontier.view_of()[idx * size..], engine, seed, mut chunk)
+    }
+    let changes = Vec.with_capacity<u32>(count)
+    let tokens = 0u64
+    for i in 0..count {
+        let slot = sim.frontier[i].to_u64()
+        let result = results[i]
+        tokens += result.tokens
+        if result.winner == sim.owner[slot] { continue }
+        sim.claim(slot, result.winner)
+        engine.plant_cell(slot, result.record)
+        changes.push(slot.to_u32())
+    }
+    engine.record_decode(start, tokens)
+    sim.step_count += 1
+    if sim.step_count % 6 == 0 && sim.empires.len() >= 2 { sim.adapt(results, engine.garden_buf) }
+    sim.refresh_frontier(count, changes)
+    sim.packet(changes, tokens, engine.garden_buf)
+}

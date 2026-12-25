@@ -180,7 +180,34 @@ priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.
     write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head)
 }
 
-struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
+struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>>, empires: EmpireSim = EmpireSim.new() }
+
+struct Brush { x: f32, y: f32, radius: f32, kind: str }
+
+priv fn parse_brush(query: str, terrain: bool) -> Option<Brush> {
+    let x: Option<f32> = .None
+    let y: Option<f32> = .None
+    let radius: Option<f32> = .None
+    let kind = ""
+    for pair in http.Form.parse(query) {
+        if pair.0 == "kind" { kind = pair.1.clone(); continue }
+        let value = std.num.parse_f64(pair.1) ?? { return .None }
+        let v = value.to_f32()
+        if !v.is_finite() { return .None }
+        match pair.0 {
+            "x" => { x = .Some(v) },
+            "y" => { y = .Some(v) },
+            "radius" => { radius = .Some(v) },
+            _ => {},
+        }
+    }
+    let .Some(cx) = x else { return .None }
+    let .Some(cy) = y else { return .None }
+    let .Some(r) = radius else { return .None }
+    if terrain && kind != "river" && kind != "ridge" { return .None }
+    if cx < 0.0 || cx >= WORLD_W.to_f32() || cy < 0.0 || cy >= WORLD_H.to_f32() { return .None }
+    .Some(Brush { x: cx, y: cy, radius: r, kind })
+}
 
 priv fn close_handler(move state: std.sync.Mutex<GardenHandler>) {
     let _ = std.sync.Mutex.into_inner(move state)
@@ -211,7 +238,9 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
     let path = http.path(rx, req.head)
     let fire = path == "/api/fire/ignite" || path == "/api/fire/step"
-    let mutation = fire || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
+    let brush = path == "/api/breed" || path == "/api/terraform" || path == "/api/empires/seed"
+    let empire = path == "/api/empires/step" || path == "/api/empires/clear"
+    let mutation = fire || brush || empire || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
     let allow = if mutation { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
     if req.head.method == .Options {
         write_reply(mut tx, 204, "", b"", date, close, .None, false, allow)
@@ -225,6 +254,30 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
     if mutation {
         let query = http.query_text(rx, req.head)
+        if brush {
+            let .Some(b) = parse_brush(query, path == "/api/terraform") else {
+                write_reply(mut tx, 400, "text/plain", "Invalid brush controls", date, close, .None)
+                return
+            }
+            if path == "/api/breed" {
+                h.engine.breed(b.x, b.y, b.radius)
+                write_garden(h.engine, date, close, mut tx)
+                return
+            }
+            let packet = if path == "/api/terraform" {
+                h.engine.terraform(b.kind, b.x, b.y, b.radius)
+            } else {
+                h.empires.seed_empire(b.x, b.y, b.radius, mut h.engine)
+            }
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
+            return
+        }
+        if empire {
+            let packet = if path == "/api/empires/clear" { h.empires.clear_empires() }
+                         else { h.empires.step_empires(mut h.engine) }
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
+            return
+        }
         if fire {
             let .Some(packet) = fire_request(mut h.engine, path == "/api/fire/ignite", query) else {
                 write_reply(mut tx, 400, "text/plain", "Invalid fire controls", date, close, .None)
@@ -251,6 +304,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
                 return
             }
             if path == "/api/grow/start" {
+                let _ = h.empires.clear_empires()
                 h.engine.grow_start(q.climate_shift_c, q.canopy_shade, q.mode)
             } else {
                 h.engine.evolve(q.climate_shift_c, q.canopy_shade, q.mode, q.retrain)

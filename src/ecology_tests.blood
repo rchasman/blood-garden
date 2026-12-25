@@ -82,7 +82,8 @@ test "ecology HTTP method errors and preflights advertise only methods for that 
     let engine = GardenEngine.new(.Balanced, MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
-        for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve", "/api/fire/ignite", "/api/fire/step"] {
+        for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve", "/api/fire/ignite", "/api/fire/step",
+                     "/api/breed", "/api/terraform", "/api/empires/seed", "/api/empires/step", "/api/empires/clear"] {
             let denied = request_garden(mut h, "GET $path")?.to_str()?
             assert denied.starts_with("HTTP/1.1 405 ")
             assert denied.contains("\r\nAllow: POST, OPTIONS\r\n")
@@ -195,12 +196,14 @@ test "ecology HTTP garden response exposes measured legality and growth counters
 @timeout(ms: 180000)
 test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    e.terrain_override[0] = 7
     e.garden_buf[15] = 1
     let _ = e.ignite_fire(0.0, 0.0, 2.0)
     assert e.fire.active.len() == 1
     provide { std.tasks.PoolTasks } {
         e.grow_start(1.0, 2, .Balanced)
     }
+    assert e.terrain_override[0] == 255
     assert e.fire.active.is_empty() && e.fire.heat[0] == 0
     assert e.train_step == 0 && e.total_steps == TRAIN_STEPS
     assert e.retrain_counter == 1
@@ -260,10 +263,10 @@ test "ecology parallel decode matches sequential records across a chunk boundary
     let conditions = Conditions { climate_shift_c: -0.5, canopy_shade: 2, generation: 17, drift_seed: 901 }
     let bytes = Vec.filled<u8>((CHUNK_PLANTS + 3) * 16, 0)
     provide { std.tasks.PoolTasks } {
-        decode_chunks(model.layout, model.weights, model.masks, conditions, mut bytes)
+        decode_chunks(model.layout, model.weights, model.masks, conditions, model.terrain_override, mut bytes)
     }
     let sequential = Vec.filled<u8>(6 * 16, 0)
-    decode_range(model.layout, model.weights, model.masks, conditions, CHUNK_PLANTS - 3, mut sequential)
+    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override, CHUNK_PLANTS - 3, mut sequential)
     for i in 0..sequential.len() {
         assert bytes[(CHUNK_PLANTS - 3) * 16 + i] == sequential[i]
     }
@@ -335,4 +338,101 @@ test "ecology burst advances the odometer and varies genomes without training" {
         }
         assert changed
     }
+}
+
+fn check_living_genome(g: [u8], masks: [u16]) {
+    assert g[15] != 0 && g[4] >= 16 && g[4] < 96
+    let base = (g[4].to_u64() - 16) * 10
+    for k in 0..10u64 {
+        assert g[5 + k] < 16
+        assert (masks[base + k] & (1u16 << g[5 + k].to_u16())) != 0
+    }
+}
+
+test "ecology terraform river quenches fire and emits masked wetland specimens" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let center = WORLD_W * 40 + 40
+    e.garden_buf[center * 16 + 15] = 1
+    e.alive_plants = 1
+    let _ = e.ignite_fire(40.0, 40.0, 2.0)
+    assert e.fire.heat[center] > 0
+    let p = provide { std.tasks.PoolTasks } { e.terraform("river", 40.0, 40.0, 20.0) }
+    assert e.fire.heat[center] == 0 && e.fire.steam[center] == 230 && e.fire.stage[center] == 4
+    assert std.bytes.load_u32_le(p, 0) == 0x54504742
+    let n = std.bytes.load_u32_le(p, 4).to_u64()
+    assert n > 1000 && n < 1500 && p.len() == 16 + n * 20
+    assert std.bytes.load_u32_le(p, 8).to_u64() == 15 * n && std.bytes.load_u32_le(p, 12) == 1
+    assert e.alive_plants == n && e.total_tokens_decoded == n * 15
+    for i in 0..n {
+        let at = 16 + i * 20
+        let slot = std.bytes.load_u32_le(p, at).to_u64()
+        let g = p.view_of()[at + 4..at + 20]
+        assert g[0] == 1 && g[1] == 7 && g[2] == 5 && g[3] == 6
+        check_living_genome(g, e.masks)
+        for k in 0..16u64 { assert e.garden_buf[slot * 16 + k] == g[k] }
+        for k in 0..4u64 { assert e.habitat_buf[slot * 4 + k] == g[k] }
+    }
+}
+
+@timeout(ms: 180000)
+test "ecology breed retrains from a painted ridge and preserves it across full decode" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let old = e.weights.clone()
+    provide { std.tasks.PoolTasks } {
+        let p = e.terraform("ridge", 50.0, 50.0, 5.0)
+        assert std.bytes.load_u32_le(p, 12) == 2
+        let tokens = e.total_tokens_decoded
+        e.breed(50.0, 50.0, 4.0)
+        assert e.total_tokens_decoded == tokens + 7864320
+    }
+    assert e.weights != old && e.weights == e.trainer.weights
+    assert e.train_step == 22000 && e.retrain_counter == 1
+    assert e.telemetry.epoch == 1 && e.generation == 1 && e.telemetry.train_ms > 0.0
+    assert e.garden_buf.len() == 8388608 && e.alive_plants == 524288
+    let at = (50 * WORLD_W + 50) * 16
+    assert e.garden_buf[at] == 7 && e.garden_buf[at + 1] == 1 && e.garden_buf[at + 2] == 6 && e.garden_buf[at + 3] == 7
+    let ridge_rows = 0u64
+    for i in 0..36000u64 {
+        let j = i * 16
+        if e.corpus_docs[j] == 55 && e.corpus_docs[j + 1] == 49 && e.corpus_docs[j + 2] == 54 && e.corpus_docs[j + 3] == 55 { ridge_rows += 1 }
+    }
+    assert ridge_rows >= 25200 && ridge_rows < 26000
+    for i in 0..PLANT_COUNT { check_living_genome(e.garden_buf.view_of()[i * 16..i * 16 + 16], e.masks) }
+}
+
+test "ecology HTTP brush routes validate controls and frame binary patches" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for path in ["breed?x=1&y=2&radius=nan", "terraform?x=2&y=3&kind=lake&radius=4",
+                     "empires/seed?x=1&radius=2", "terraform?kind=river&x=1e100&y=2&radius=3"] {
+            let bad = request_garden(mut h, "POST /api/$path")?.to_str()?
+            assert bad.starts_with("HTTP/1.1 400 ")
+        }
+        let tx = request_garden(mut h, "POST /api/terraform?kind=river&x=0&y=0&radius=3")?
+        let length = 16 + h.engine.alive_plants * 20
+        let head = std.text.from_utf8_slice(tx.view_of()[..tx.len() - length])?
+        assert head.starts_with("HTTP/1.1 200 ") && head.contains("X-Total-Tokens: ${h.engine.total_tokens_decoded}\r\n")
+        assert std.bytes.load_u32_le(tx.view_of(), tx.len() - length) == 0x54504742
+        for path in ["empires/clear", "empires/step"] {
+            let reply = request_garden(mut h, "POST /api/$path")?
+            assert std.bytes.load_u32_le(reply.view_of(), reply.len() - 40) == 0x4d454742
+            for i in reply.len() - 36..reply.len() { assert reply.view_of()[i] == 0 }
+        }
+    }
+}
+
+test "ecology pioneer regrowth preserves an overridden ridge after fire" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let _ = provide { std.tasks.PoolTasks } { e.terraform("ridge", 0.0, 0.0, 2.0) }
+    e.garden_buf[15] = 0
+    e.alive_plants -= 1
+    e.fire.stage[0] = 2
+    e.fire.ash[0] = 95
+    e.fire.in_active[0] = 1
+    e.fire.active.push(0)
+    let packet = e.step_fire(0.1, 0.0, 0.0)
+    assert std.bytes.load_u32_le(packet, 8) == 1
+    assert e.garden_buf[2] == 6 && e.habitat_buf[2] == 6
+    check_living_genome(e.garden_buf.view_of()[..16], e.masks)
 }

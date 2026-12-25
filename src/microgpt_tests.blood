@@ -55,6 +55,20 @@ priv fn gpt_test_trained() -> Trainer {
     t
 }
 
+test "microgpt plant surprise matches eleven masked targets and prefers training flora" {
+    let t = gpt_test_trained()
+    let m = Decoder.new(t.layout, t.weights)
+    let familiar: [u8; 16] = [2, 4, 5, 6, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 255]
+    let foreign: [u8; 16] = [2, 4, 5, 6, 95, 12, 10, 3, 3, 2, 5, 11, 1, 6, 15, 1]
+    let expected = t.loss_masked(GPT_PLATE[..16], 4) * 11.0
+    let allocations = std.perf.heap_allocs()
+    let score = m.score_plant(familiar)
+    assert std.perf.heap_allocs() == allocations
+    assert (score - expected).abs() < 0.0001
+    assert score < m.score_plant(foreign)
+    assert m.score_plant(familiar) == score
+}
+
 test "microgpt masked mean scores genus through EOS and skips direct prefix gradients" {
     let rng = Rng.new(12)
     let t = Trainer.new(VOCAB_SIZE, mut rng)
@@ -83,13 +97,13 @@ test "microgpt masking the whole sequence gives zero loss and gradients" {
 }
 
 priv fn gpt_test_objective(mut t: Trainer, masked: bool) -> f32 {
-    if masked { t.loss_masked(GPT_PLATE, 4) } else { t.loss(GPT_PLATE) }
+    t.loss_masked(GPT_PLATE, if masked { 4 } else { 0 })
 }
 
 priv fn gpt_test_derivatives(masked: bool) needs { std.test.Asserts } {
     let t = gpt_test_trained()
     gpt_test_objective(mut t, masked)
-    if masked { t.backward_masked(GPT_PLATE, 4) } else { t.backward(GPT_PLATE) }
+    t.backward_masked(GPT_PLATE, if masked { 4 } else { 0 })
     let l = t.layout
     if masked {
         // Unlike the zero-initialized case, later targets now depend on prefix KV.
@@ -241,7 +255,7 @@ test "microgpt worker replay uses caller genus draw and exactly ten trait draws"
     // A zero head makes the categorical quantiles independently predictable.
     for j in t.layout.lm_head..t.layout.layers { t.weights[j] = 0.0 }
     let d = Decoder.new(t.layout, t.weights)
-    let worker = d.clone_for_worker()
+    let worker = Decoder.new(t.layout, t.weights)
     let masks: [u16; 800] = [65535; 800]
     let habitat: [u8; 4] = [5, 6, 7, 1]
     let a: [u8; 16] = [0; 16]
@@ -288,17 +302,11 @@ test "microgpt trained generation matches full forward trace from BOS through st
     }
 }
 
-test "microgpt xorshift64 sequence and shuffle preserve the symbol set" {
+test "microgpt xorshift64 matches the reference sequence" {
     let rng = Rng.new(42)
     assert rng.next() == 45454805674
     assert rng.next() == 11532217803599905471
     assert rng.next() == 10021416941527320954
-    let symbols: Vec<u8> = []
-    for i in 0..BOS { symbols.push(i.to_u8()) }
-    rng.shuffle(mut symbols)
-    assert symbols[0] != 0 || symbols[1] != 1
-    symbols.sort()
-    for i in 0..BOS { assert symbols[i].to_u64() == i }
 }
 
 test "microgpt seeded RNG escapes zero and initializes residual outputs to zero" {
@@ -316,15 +324,4 @@ test "microgpt seeded RNG escapes zero and initializes residual outputs to zero"
     for j in layer.wo..layer.fc1 { assert t.weights[j] == 0.0 }
     for j in layer.fc2..t.layout.total { assert t.weights[j] == 0.0 }
     assert t.weights[layer.wq] != 0.0 && t.weights[layer.fc1] != 0.0
-}
-
-test "microgpt plant throughput reports a positive finite rate for a batch" {
-    let rng = Rng.new(71)
-    let t = Trainer.new(VOCAB_SIZE, mut rng)
-    let d = Decoder.new(t.layout, t.weights)
-    let masks: [u16; 800] = [3; 800]
-    let allocations = std.perf.heap_allocs()
-    let rate = d.throughput_plants(8, masks, 1.0, mut rng)
-    assert std.perf.heap_allocs() == allocations
-    assert rate.is_finite() && rate > 0.0
 }
