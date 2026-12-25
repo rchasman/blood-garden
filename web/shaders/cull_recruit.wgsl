@@ -3,6 +3,7 @@ fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
     return next != 0u && (old == 0u || (delta > 0u && delta <= 127u));
 }
+const SENESCENCE = 2.4;
 fn windAt(g: vec4u, worldX: f32) -> f32 {
     let K = 6.2831853/1100.;
     let phase = 1.15*frame.time-K*worldX;
@@ -66,7 +67,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
         if (state.flags & 2u)!=0u {
-            if state.age>=0.9 && frame.uploading==0u {
+            if state.age>=SENESCENCE && frame.uploading==0u {
                 activeGenomes[slot] = vec4u(0u);
                 state.flags &= ~2u;
                 state.age = 0.;
@@ -143,7 +144,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     }
     let sigma = smoothstep(0.42,0.74,g01);
     let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
-    let wither = select(0.,smoothstep(0.,0.9,state.age),(state.flags & 2u)!=0u && !focused(slot));
+    let wither = select(0.,smoothstep(0.,SENESCENCE,state.age),(state.flags & 2u)!=0u);
     let wind = select(0u,u32(32768.+round(clamp(ambient,-16.,16.)*2047.)),ready);
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
                      pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));

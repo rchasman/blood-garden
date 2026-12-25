@@ -130,8 +130,12 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     let line = 0.5 + 0.46 * sin(dot(vec2f(local), perp) * 2.37 + f32(seed & 7u));
     var density = f32(m & 255u) / 255.;
     var threshold = grain;
+    let w = unpack2x16unorm(v.pose.w).x;
     if (usedRung <= 1u) {
-        let cover = smoothstep(0.,0.30,v.growth)*(1.-unpack2x16unorm(v.pose.w).x);
+        if usedRung==0u && w>0.68 && f32(1-local.y)>1.-1.15*smoothstep(0.68,1.,w) {
+            return revealPaper(p,paper);
+        }
+        let cover = smoothstep(0.,0.30,v.growth);
         if grain>=cover { return revealPaper(p,paper); }
         let head = select(local.y == 0 || (seed & 3u) == 0u, organ == 4u, usedRung == 1u);
         let pigment = token(g, 11u);
@@ -155,6 +159,22 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
             if (organ == 2u && density > 0.84 && light.lamp < 0.1) { return 6u; }
             if (organ == 1u) { density *= 0.62; }
             else if (density < 0.65) { density *= 0.8; }
+        }
+    }
+    if w>0.04 {
+        if grain<smoothstep(0.76,0.94,w) { return 1u; }
+        if usedRung<=1u {
+            if grain<smoothstep(0.08,0.55,w) { return select(15u,4u,grain<smoothstep(0.35,0.74,w)); }
+        } else if organ==4u || (m & HEAD)!=0u {
+            density += 0.42*smoothstep(0.10,0.65,w);
+            if w>0.55 {
+                if grain<smoothstep(0.55,0.78,w) { return 5u; }
+                return select(3u,4u,density>grain);
+            }
+        } else if ramp==0u {
+            if w>0.42 && grain<smoothstep(0.40,0.88,w) { return select(4u,5u,w>0.65 || grain<0.35); }
+            let ochre = smoothstep(0.08,0.48,w)*(1.-smoothstep(0.45,0.78,w))*0.75;
+            if grain<ochre { return select(14u,15u,density>0.5); }
         }
     }
     let dim = select(1.,0.35,ramp==1u);

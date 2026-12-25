@@ -162,38 +162,79 @@ fn seedlingInk(P: vec2f, tip: vec2f, growth: f32, sigma: f32, s: u32) -> u32 {
     if length((P-tip)*vec2f(1.25,0.85))<bud { return green(3u,115u); }
     return 0u;
 }
+fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist: f32) -> u32 {
+    let dx = delta.x/max(0.05,scale*flare)-0.14*twist*delta.y/max(1.,scale*24.);
+    return loadPlate(v,apex+vec2f(dx,delta.y/scale));
+}
 fn grownInk(v: View, pixel: vec2i) -> u32 {
-    let s = plateSide(v);
-    let P = (vec2f(pixel)+0.5)*(128./f32(s));
+    let side = plateSide(v);
+    let P = (vec2f(pixel)+0.5)*(128./f32(side));
     let wr = unpack2x16unorm(v.pose.w);
-    if wr.x>0. && dna01(u32(pixel.x),u32(pixel.y))<=wr.x { return 0u; }
+    let w = wr.x;
     let tip = unpack2x16unorm(v.pose.y)*256.;
+    let apex = unpack2x16unorm(v.pose.x)*256.;
     let sb = unpack2x16unorm(v.pose.z);
-    if wr.y==0. { return seedlingInk(P,vec2f(64.,125.),min(v.growth,0.14),0.,s); }
+    var stem = P;
+    var wiltTip = tip;
+    var slump = 0.;
+    if w>0.001 {
+        slump = smoothstep(0.,0.85,w);
+        let H = max(125.-apex.y,1.);
+        let s = clamp((125.-P.y)/H,0.,1.);
+        if w>0.68 {
+            let sink = smoothstep(0.68,1.,w);
+            let edge = 0.16*(dna01(v.tile,u32(P.x/3.))-0.5);
+            if s>1.-sink*1.15+edge { return 0u; }
+        }
+        let sideSign = select(-1.,1.,(v.tile & 1u)!=0u);
+        let downDroop = slump*slump*s*s*H*0.42;
+        let sideDroop = sideSign*slump*s*s*18.;
+        stem -= vec2f(sideDroop,downDroop);
+        wiltTip += vec2f(sideSign*slump*18.,slump*slump*H*0.42);
+    }
+    if wr.y==0. { return seedlingInk(stem,vec2f(64.,125.),min(v.growth,0.14),0.,side); }
     if sb.x>0. {
-        let apex = unpack2x16unorm(v.pose.x)*256.;
         let o = sb.y;
         let outer = smoothstep(0.10,0.72,o);
         let middle = smoothstep(0.25,0.86,o);
         let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
         let flare = 0.34+0.66*(0.68*outer+0.32*middle);
-        let delta = P-tip;
-        let dx = delta.x/max(0.05,sb.x*flare)-0.14*twist*delta.y/max(1.,sb.x*24.);
-        let head = loadPlate(v,apex+vec2f(dx,delta.y/max(0.05,sb.x)));
-        if (head & HEAD)!=0u {
+        let wiltScale = max(0.05,sb.x*(1.-0.35*smoothstep(0.2,0.9,w)));
+        let wiltFlare = flare*(1.-0.48*smoothstep(0.15,0.80,w));
+        let delta = P-wiltTip;
+        let head = headSample(v,apex,delta,wiltScale,wiltFlare,twist);
+        let shedding = w>0.25;
+        if (head & HEAD)!=0u && !(shedding && inkOrgan(head)==4u) {
             if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) { return head; }
             if (head & BUD_UNDER)!=0u { return green(3u,107u); }
         }
+        // Invert each fall separately so a petal can land on an empty texel.
+        // Adjacent petals share a fall if their baked directions match.
+        if shedding && w<0.82 && sb.y>0. {
+            for (var group=0u; group<4u; group++) {
+                let petalRank = f32(group)/3.;
+                let dropP = smoothstep(0.22+0.32*petalRank,0.82,w);
+                if dropP>0.96 { continue; }
+                let flutter = 3.*dropP*sin(10.*dropP+6.28*dna01(v.tile,group));
+                let fallen = headSample(v,apex,delta-vec2f(flutter,22.*dropP),wiltScale,wiltFlare,twist);
+                if (fallen & HEAD)!=0u && inkOrgan(fallen)==4u && ((fallen >> 19u) & 3u)==group && inkGate(fallen)<=sb.y {
+                    return fallen;
+                }
+            }
+        }
     }
-    let m = loadPlate(v,P);
-    if (m & STEM_UNDER)!=0u && P.y>=tip.y { return green(1u,145u); }
+    let m = loadPlate(v,stem);
+    if (m & STEM_UNDER)!=0u && stem.y>=tip.y { return green(1u,145u); }
     if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
     let young = 1.-smoothstep(0.18,0.75,v.growth);
-    let dx = P.x-64.;
+    let dx = stem.x-64.;
     var leaf = m;
-    if young>0. { leaf = loadPlate(v,P+vec2f(0.30*young*dx,0.40*young*abs(dx))); }
+    if young>0. || slump>0. {
+        let leafSag = slump*abs(dx)*0.45;
+        leaf = loadPlate(v,stem+vec2f(0.30*young*dx,0.40*young*abs(dx)-leafSag));
+    }
     if leaf!=0u && (leaf & HEAD)==0u && inkOrgan(leaf)!=1u && inkGate(leaf)<=v.growth { return leaf; }
-    return seedlingInk(P,tip,v.growth,sb.x,s);
+    return seedlingInk(stem,tip,v.growth,sb.x,side);
 }
 
 struct PlateHit { p: vec2i, ink: u32 }
