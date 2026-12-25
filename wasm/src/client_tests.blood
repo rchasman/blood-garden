@@ -51,7 +51,7 @@ test "species key ignores habitat and generation and reports one, two and three 
     assert card(g).contains("µ") && card(g).contains("Cyclamen")
     g[4] = 80
     assert card(g).contains("&lt;")
-    g[4] = 96
+    g[4] = 128
     assert card(g).is_empty()
 }
 
@@ -299,4 +299,44 @@ test "tape prints fifteen raw symbols and the same species confidence as the pla
     assert bg_format_tape_line(g, mut short) == 0
     g[5] = 255
     assert bg_format_tape_line(g, mut text) == 0
+}
+
+test "high genus tokens identify exact species on the card and tape" {
+    let plants: Vec<([u8; 16], str, str)> = [
+        ([2,3,2,7,96,1,1,7,15,0,1,4,12,9,13,1], "Protea cynaroides", "Proteaceae"),
+        ([1,4,4,6,98,7,5,13,9,1,10,6,9,7,14,1], "Strelitzia reginae", "Strelitziaceae"),
+        ([0,7,1,7,117,15,15,0,12,4,1,1,0,7,6,1], "Dionaea muscipula", "Droseraceae"),
+        ([1,7,5,7,120,15,13,15,2,4,9,4,12,10,12,1], "Nelumbo nucifera", "Nelumbonaceae"),
+        ([1,5,3,2,127,5,1,13,12,0,6,1,0,10,15,1], "Monstera deliciosa", "Araceae"),
+    ]
+    for plant in plants {
+        let html = card(plant.0)
+        assert html.contains("<i>${plant.1}</i>") && html.contains(">${plant.2}</span>")
+        let bytes = [0u8; 96]
+        let n = bg_format_tape_line(plant.0, mut bytes)
+        let line = std.text.from_utf8_slice(bytes[..n.to_u64()])?
+        assert line.ends_with(" · ${plant.1}") && !line.contains("?")
+    }
+}
+
+test "all genus tape glyphs are distinct and printable in fifteen-symbol genomes" {
+    let genome = [0u8; 16]
+    let seen = Set.new<str>()
+    let bytes = [0u8; 96]
+    for token in 16..128 {
+        genome[4] = token.to_u8()
+        let n = bg_format_tape_line(genome, mut bytes)
+        let line = std.text.from_utf8_slice(bytes[..n.to_u64()])?
+        let symbols = line.split(" · ")
+        assert symbols.len() == 2
+        assert seen.insert(symbols[0].clone())
+        let count = 0u64
+        for glyph in symbols[0].chars() {
+            if count == 4 {
+                assert glyph > 32 && glyph != 63 && (glyph < 127 || glyph >= 160)
+            }
+            count += 1
+        }
+        assert count == 15
+    }
 }

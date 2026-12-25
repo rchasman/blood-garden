@@ -1,7 +1,7 @@
 namespace naturgemalde
 
-const TRAIN_STEPS: u64 = 28000
-const CORPUS_DOCS: u64 = 36000
+const TRAIN_STEPS: u64 = 56000
+const CORPUS_DOCS: u64 = 64000
 const MODEL_SEED: u64 = 123456
 const DRIFT_SEED: u64 = 0xc0a57a1
 const INV_TEMP: f32 = 1.0 / 0.40

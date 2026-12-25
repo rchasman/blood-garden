@@ -2,8 +2,8 @@ namespace naturgemalde
 
 const SPRING_LIMIT: u64 = 28000
 const OPEN_WATER: u8 = 2
-// Iris, Salicornia, Nymphaea, Typha, Eriophorum.
-const AQUATIC: [u64; 5] = [30, 45, 72, 73, 74]
+// Iris, Salicornia, Nymphaea, Typha, Eriophorum, Nelumbo.
+const AQUATIC: [u64; 6] = [30, 45, 72, 73, 74, 104]
 
 fn terrain_height(x: f32, y: f32) -> f32 {
     let t = x / 1023.0

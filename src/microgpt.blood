@@ -32,7 +32,7 @@ pub const MLP_DIM: u64 = 4 * N_EMBD
 pub const ATTN_SCALE: f32 = 0.5
 pub const FORCED_PREFIX: u64 = 4
 pub const GENUS_OFFSET: u64 = 16
-pub const NUM_GENERA: u64 = 80
+pub const NUM_GENERA: u64 = 112
 pub const BOS: u64 = GENUS_OFFSET + NUM_GENERA
 pub const VOCAB_SIZE: u64 = BOS + 1
 pub const NUM_TRAITS: u64 = 10
@@ -58,7 +58,7 @@ pub fn Rng.gauss(mut r: Rng, std_dev: f32) -> f32 {
     std_dev * ((-2.0 * u1.ln()).sqrt() * (std.f64.TAU * u2).cos()).to_f32()
 }
 
-// Corpus rows are binary: 62 ASCII symbols followed by bytes 128..161.
+// Corpus rows are binary: 62 ASCII symbols followed by bytes 128..193.
 // Plant records contain raw token IDs instead.
 const SYMBOLS: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz"
 
@@ -72,7 +72,7 @@ pub fn byte_to_sym(b: u8) -> u64 {
     if c >= 97 && c <= 102 { return c - 97 + 10 }
     if c >= 65 && c <= 90 { return c - 65 + GENUS_OFFSET }
     if c >= 103 && c <= 122 { return c - 103 + 42 }
-    if c >= 128 && c <= 161 { return c - 128 + SYMBOLS.len() }
+    if c >= 128 && c < 128 + BOS - SYMBOLS.len() { return c - 128 + SYMBOLS.len() }
     BOS
 }
 
@@ -681,7 +681,7 @@ pub fn Decoder.new(l: Layout, w: [f32]) -> Decoder
 }
 
 // The last output strip contains BOS and three padding lanes.
-pub struct Logits { vals: [f32; 100] = [0.0; 100] }
+pub struct Logits { vals: [f32; 132] = [0.0; 132] }
 
 @inline(always) priv fn score4(q: V16, k: V16) -> simd<f32, 4> {
     let s = std.simd.f32x4.fma(q.b, k.b, q.a * k.a)

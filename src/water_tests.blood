@@ -19,6 +19,8 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
     let banks = 0u64
     let open = 0u64
     let plants = 0u64
+    let lilies = false
+    let lotuses = false
     let low_y = WORLD_H
     let high_y = 0u64
     for i in 0..count {
@@ -42,7 +44,9 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
                 low_y = std.num.min(low_y, y)
                 high_y = std.num.max(high_y, y)
             } else if natural[1] < 7 {
-                assert g[4] == 46 || g[4] == 61 || g[4] == 88 || g[4] == 89 || g[4] == 90
+                assert g[4] == 46 || g[4] == 61 || g[4] == 88 || g[4] == 89 || g[4] == 90 || g[4] == 120
+                if g[4] == 88 { lilies = true }
+                if g[4] == 120 { lotuses = true }
                 plants += 1
             }
         } else {
@@ -50,6 +54,7 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
             banks += 1
         }
     }
+    assert lilies && lotuses
     assert min_x <= 24 && high_y > low_y + 20
     let braided = 0u64
     let rises = 0u64

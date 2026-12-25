@@ -1,24 +1,24 @@
 namespace naturgemalde
 
-test "microgpt botanical model packs 6432 weights without gaps" {
+test "microgpt botanical model packs 7456 weights without gaps" {
     let rng = Rng.new(42)
     let t = Trainer.new(VOCAB_SIZE, mut rng)
-    assert VOCAB_SIZE == 97
-    assert NUM_GENERA == 80
-    assert BOS == 96
-    assert t.layout.wpe == 1552
-    assert t.layout.lm_head == 1808
-    assert t.layout.layers == 3360
+    assert VOCAB_SIZE == 129
+    assert NUM_GENERA == 112
+    assert BOS == 128
+    assert t.layout.wpe == 2064
+    assert t.layout.lm_head == 2320
+    assert t.layout.layers == 4384
     let layer = t.layout.layer(0)
-    assert layer.wq == 3360
-    assert layer.wk == 3616
-    assert layer.wv == 3872
-    assert layer.wo == 4128
-    assert layer.fc1 == 4384
-    assert layer.fc2 == 5408
-    assert t.layout.total == 6432
-    assert t.weights.len() == 6432
-    assert t.grads.len() == 6432
+    assert layer.wq == 4384
+    assert layer.wk == 4640
+    assert layer.wv == 4896
+    assert layer.wo == 5152
+    assert layer.fc1 == 5408
+    assert layer.fc2 == 6432
+    assert t.layout.total == 7456
+    assert t.weights.len() == 7456
+    assert t.grads.len() == 7456
 }
 
 // Leucanthemum vulgare from the wire example, with both document boundaries.
@@ -30,21 +30,21 @@ test "microgpt binary alphabet and document framing match the wire example" {
         assert sym_to_byte(i) == alphabet.byte(i)
         assert byte_to_sym(alphabet.byte(i)) == i
     }
-    for i in 0..34u64 {
+    for i in 0..66u64 {
         let b = (128 + i).to_u8()
         assert byte_to_sym(b) == 62 + i
         assert sym_to_byte(62 + i) == b
     }
-    assert byte_to_sym(127) == BOS && byte_to_sym(162) == BOS
+    assert byte_to_sym(127) == BOS && byte_to_sym(194) == BOS
     assert byte_to_sym(45) == BOS && byte_to_sym(95) == BOS
     let tokens: Vec<u64> = [55]
     encode_genome_bytes("2456A14804d1987", mut tokens)
     assert tokens.len() == 17
     for i in 0..17u64 { assert tokens[i] == GPT_PLATE[i] }
     let row = std.bytes.of_str("2456A14804d1987")
-    row[4] = 161
+    row[4] = 193
     encode_genome_bytes(row, mut tokens)
-    assert tokens[0] == 96 && tokens[5] == 95 && tokens[16] == 96
+    assert tokens[0] == 128 && tokens[5] == 127 && tokens[16] == 128
 }
 
 priv fn gpt_test_trained() -> Trainer {
@@ -105,7 +105,9 @@ priv fn gpt_test_derivatives(masked: bool) needs { std.test.Asserts } {
     let rng = Rng.new(9154)
     for matrix in 0..9u64 {
         // Random magnitudes with signs aligned to avoid cancellation in small Q/K gradients.
-        let h: f32 = if matrix < 2 { 0.0001 } else { 0.001 }
+        // Span several linear segments of fast_exp for the Q/K difference.
+        let attention = matrix == 3 || matrix == 4
+        let h: f32 = if matrix < 2 { 0.0001 } else if attention { 0.03 } else { 0.001 }
         let slope: f32 = 0.0
         for j in offsets[matrix]..offsets[matrix + 1] {
             let d = t.grads[j].signum() * (0.5 + rng.uniform().to_f32())
@@ -120,7 +122,7 @@ priv fn gpt_test_derivatives(masked: bool) needs { std.test.Asserts } {
         // Q/K differentiate through approximate attention exponentials. The other
         // projections have a much tighter error bound on this fixture.
         assert slope > 0.001
-        let tolerance: f32 = if matrix == 3 || matrix == 4 { 0.05 } else { 0.005 }
+        let tolerance: f32 = if attention { 0.05 } else { 0.005 }
         assert (numeric - slope).abs() < tolerance * slope
     }
 }
@@ -133,11 +135,11 @@ test "microgpt masked gradients match directional differences in every matrix" {
     gpt_test_derivatives(true)
 }
 
-test "microgpt packed decoder reproduces all 97 trained logits at all 16 positions" {
+test "microgpt packed decoder reproduces all 129 trained logits at all 16 positions" {
     let t = gpt_test_trained()
     let decoder = Decoder.new(t.layout, t.weights)
     let logits = Logits {}
-    assert logits.vals.len() == 100
+    assert logits.vals.len() == 132
     for p in 0..16u64 {
         t.forward(GPT_PLATE[p], p)
         decoder.forward_strips(GPT_PLATE[p], p, 0, decoder.lm_head.len(), mut logits)
@@ -150,15 +152,15 @@ test "microgpt packed decoder reproduces all 97 trained logits at all 16 positio
 test "microgpt learns distinct genera from earlier habitat despite identical light" {
     // At the genus prediction both inputs are 3. Only attention to the
     // earlier habitat can tell the model which genus to choose.
-    let low: [u64; 17] = [BOS, 0, 1, 2, 3, 95, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, BOS]
+    let low: [u64; 17] = [BOS, 0, 1, 2, 3, 127, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, BOS]
     let high: [u64; 17] = [BOS, 7, 6, 5, 3, 16, 8, 0, 4, 2, 1, 7, 3, 2, 6, 5, BOS]
     let rng = Rng.new(73)
     let t = Trainer.new(VOCAB_SIZE, mut rng)
     let before = t.loss_masked(low, 4)
-    assert t.step_botanical(low, 0, 240) == before
-    for step in 1..240u64 {
+    assert t.step_botanical(low, 0, 480) == before
+    for step in 1..480u64 {
         let tokens = if step % 2 == 0 { low } else { high }
-        t.step_botanical(tokens, step, 240)
+        t.step_botanical(tokens, step, 480)
     }
     for tokens in [low, high] {
         assert t.loss_masked(tokens, 4) < before * 0.1
@@ -194,8 +196,8 @@ test "microgpt inverse CDF respects half-open intervals, temperature and sparse 
     assert d.sample_masked_u(mut cold, 1000.0, 0.0, 0, 16, 4097, true) == 12
     assert cold.vals[1] == 0.0 && cold.vals[0] == 0.0
     let genus = Logits {}
-    genus.vals[95] = 200.0
-    assert d.sample_masked_u(mut genus, 1000.0, 0.0, GENUS_OFFSET, BOS, 0, false) == 95
+    genus.vals[127] = 200.0
+    assert d.sample_masked_u(mut genus, 1000.0, 0.0, GENUS_OFFSET, BOS, 0, false) == 127
     // A logit gap of ln(2) gives weights 1:2 at T=1, 1:4 at T=0.5.
     for inv_t in 1..=2u64 {
         let logits = Logits {}
@@ -211,7 +213,7 @@ test "microgpt 200 plants follow per-genus singleton masks and flag unmasked vio
     let rng = Rng.new(781)
     // Exclude pigment 7, which is restricted to Amaranthaceae.
     let counts: [u64; 10] = [16, 16, 16, 16, 6, 16, 7, 16, 16, 16]
-    let masks: [u16; 800] = [0; 800]
+    let masks: [u16; 1120] = [0; 1120]
     for g in 0..NUM_GENERA {
         for k in 0..10u64 { masks[g * 10 + k] = 1u16 << ((g + k) % counts[k]).to_u16() }
     }
@@ -221,7 +223,7 @@ test "microgpt 200 plants follow per-genus singleton masks and flag unmasked vio
         let u = (i.to_f32() + 0.5) / 200.0
         assert d.generate_plant(habitat, masks, 1.0, u, mut rng, true, 37, mut record)
         for p in 0..4u64 { assert record[p] == habitat[p] }
-        assert record[4] >= 16 && record[4] < 96
+        assert record[4] >= 16 && record[4] < 128
         let g = record[4].to_u64() - 16
         for k in 0..10u64 { assert record[5 + k].to_u64() == (g + k) % counts[k] }
         assert record[15] == 37
@@ -242,7 +244,7 @@ test "microgpt worker replay uses caller genus draw and exactly ten trait draws"
     for j in t.layout.lm_head..t.layout.layers { t.weights[j] = 0.0 }
     let d = Decoder.new(t.layout, t.weights)
     let worker = Decoder.new(t.layout, t.weights)
-    let masks: [u16; 800] = [65535; 800]
+    let masks: [u16; 1120] = [65535; 1120]
     let habitat: [u8; 4] = [5, 6, 7, 1]
     let a: [u8; 16] = [0; 16]
     let b: [u8; 16] = [0; 16]
@@ -267,7 +269,7 @@ test "microgpt trained generation matches full forward trace from BOS through st
     let rng = Rng.new(7701)
     let draws = Rng.new(7701)
     let record: [u8; 16] = [0; 16]
-    let masks: [u16; 800] = [21845; 800]
+    let masks: [u16; 1120] = [21845; 1120]
     let logits = Logits {}
     for i in 0..16u64 {
         let habitat: [u8; 4] = [(i % 8).to_u8(), 7, 5, (i / 2).to_u8()]

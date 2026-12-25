@@ -180,7 +180,7 @@ test "ecology HTTP garden response exposes measured legality and growth counters
     assert head.contains("Content-Length: 3\r\n")
     assert head.contains("X-Masked-Legal-Pct: 100.0\r\n")
     assert head.contains("X-Unmasked-Legal-Pct: 95.5\r\n")
-    assert head.contains("X-Params: 6432\r\n")
+    assert head.contains("X-Params: 7456\r\n")
     assert head.contains("X-Step: 8000\r\n")
     assert head.contains("X-Total-Steps: $TRAIN_STEPS\r\n")
     assert head.contains("X-Alive-Plants: 500695\r\n")
@@ -207,8 +207,8 @@ test "ecology growth starts with bare soil and preserves habitat in dormant slot
     assert e.fire.active.is_empty() && e.fire.heat[0] == 0
     assert e.train_step == 0 && e.total_steps == TRAIN_STEPS
     assert e.retrain_counter == 1
-    // An untrained head should start close to uniform over all 97 tokens.
-    assert (e.telemetry.loss - 97.0f32.ln()).abs() < 0.2
+    // An untrained head should start close to uniform over all 129 tokens.
+    assert (e.telemetry.loss - 129.0f32.ln()).abs() < 0.2
     assert e.alive_plants < PLANT_COUNT / 20
     assert e.telemetry.total_tokens_decoded == 7864320
     let alive = 0u64
@@ -305,7 +305,7 @@ test "ecology warming reuses weights, shifts the elevation bands and wraps gener
     assert status.field("climateShiftC")?.as_f64()? == 2.0
     assert status.field("canopyShade")?.as_u64()? == 0
     assert status.field("selectionMode")?.as_str()? == "balanced"
-    assert status.field("params")?.as_u64()? == 6432
+    assert status.field("params")?.as_u64()? == 7456
     assert status.field("trainMs")?.as_f64()? == 0.0
     assert status.field("decodeMs")?.as_f64()? > 0.0
     assert status.field("tokPerSec")?.as_f64()? > 0.0
@@ -341,7 +341,7 @@ test "ecology burst advances the odometer and varies genomes without training" {
 }
 
 fn check_living_genome(g: [u8], masks: [u16]) {
-    assert g[15] != 0 && g[4] >= 16 && g[4] < 96
+    assert g[15] != 0 && g[4] >= 16 && g[4] < 128
     let base = (g[4].to_u64() - 16) * 10
     for k in 0..10u64 {
         assert g[5 + k] < 16

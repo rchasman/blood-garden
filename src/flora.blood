@@ -37,7 +37,26 @@ fn flora_families() -> Vec<FloraFamily> {
         FloraFamily { id: 24, name: "Crassulaceae", formula: "✶ K4–12 C4–12 A4–24 G4–12, superior", notes: "Fleshy leaves store water. Separate carpels mature into follicles; roseroot usually has separate sexes." },
         FloraFamily { id: 25, name: "Nymphaeaceae / Typhaceae / Cyperaceae", formula: "✶ K4 C∞ A∞ G(∞) / unisexual spikes / reduced florets", notes: "Water lilies float on pads, cattails carry cylindrical spikes and cotton grasses bear silky perianth bristles." },
         FloraFamily { id: 26, name: "Plantaginaceae / Amaryllidaceae", formula: "↓ K(5) C(5) A4 G(2) / ✶ P3+3 A3+3 G(3)", notes: "Foxgloves bear spotted tubes. Onion umbels have superior ovaries; daffodils have inferior ovaries and a corona." },
-        FloraFamily { id: 27, name: "Primulaceae", formula: "✶ K(5) C(5) A5 G(5), superior", notes: "Stamens stand opposite the corolla lobes. Primroses often have two style lengths; cyclamen petals reflex." }
+        FloraFamily { id: 27, name: "Primulaceae", formula: "✶ K(5) C(5) A5 G(5), superior", notes: "Stamens stand opposite the corolla lobes. Primroses often have two style lengths; cyclamen petals reflex." },
+        FloraFamily { id: 28, name: "Proteaceae", formula: "✶ or ↓ P(4) A4 G1, superior", notes: "Four tepals carry the anthers. Long styles project from dense heads or spikes." },
+        FloraFamily { id: 29, name: "Strelitziaceae", formula: "↓ K3 C3 A5 G(3), inferior", notes: "Two joined petals enclose the stamens and style above a boat-shaped bract." },
+        FloraFamily { id: 30, name: "Heliconiaceae", formula: "↓ P(5)+1 A5 G(3), inferior", notes: "A sterile sixth stamen faces the free tepal. Coloured bracts shelter the flowers." },
+        FloraFamily { id: 31, name: "Passifloraceae", formula: "✶ K5 C5 A5 G(3), superior", notes: "A filament corona surrounds the stalk bearing stamens and three styles." },
+        FloraFamily { id: 32, name: "Araceae", formula: "✶ P0–6 A1–6 G(1–3), superior", notes: "A spathe surrounds a spadix of small bisexual or separate male and female flowers." },
+        FloraFamily { id: 33, name: "Hydrangeaceae", formula: "✶ K4–5 C4–5 A8–10 G(2–5), inferior", notes: "Enlarged sepals mark sterile flowers around the fertile florets." },
+        FloraFamily { id: 34, name: "Amaryllidaceae", formula: "✶ P(3+3) A3+3 G(3), superior", notes: "Agapanthus bears an umbel of funnel-shaped flowers above strap leaves." },
+        FloraFamily { id: 35, name: "Paeoniaceae", formula: "✶ K5 C5–10 A∞ G2–5, superior", notes: "A disc surrounds free carpels that develop into follicles." },
+        FloraFamily { id: 36, name: "Theaceae", formula: "✶ K5 C5–∞ A∞ G(3–5), superior", notes: "Outer stamens unite at the base and attach to the petals." },
+        FloraFamily { id: 37, name: "Magnoliaceae", formula: "✶ P3+3+3–∞ A∞ G∞, superior", notes: "Tepals surround numerous stamens and free carpels on an elongated receptacle." },
+        FloraFamily { id: 38, name: "Nepenthaceae", formula: "♂ P4 A(4–24) · ♀ P4 G(4), superior", notes: "Male and female racemes occur on separate plants. Leaf tips form pitchers." },
+        FloraFamily { id: 39, name: "Sarraceniaceae", formula: "✶ K5 C5 A∞ G(5), superior", notes: "An umbrella-shaped style shelters the stamens above the pitcher leaves." },
+        FloraFamily { id: 40, name: "Droseraceae", formula: "✶ K5 C5 A10–20 G(3–5), superior", notes: "Dionaea bears white flowers above hinged leaf traps." },
+        FloraFamily { id: 41, name: "Onagraceae", formula: "✶ K4 C4 A4+4 G(4), inferior", notes: "Fuchsia has a long floral tube and four spreading sepals." },
+        FloraFamily { id: 42, name: "Malvaceae", formula: "✶ K(5) C5 A(∞) G(5), superior", notes: "The staminal column surrounds five style branches in Hibiscus." },
+        FloraFamily { id: 43, name: "Nelumbonaceae", formula: "✶ K4–5 C∞ A∞ G∞, superior", notes: "Free carpels sit in pits in the broad receptacle. Leaves rise above water." },
+        FloraFamily { id: 44, name: "Convolvulaceae", formula: "✶ K5 C(5) A5 G(2–3), superior", notes: "Five folded corolla lobes open into a funnel." },
+        FloraFamily { id: 45, name: "Asphodelaceae", formula: "✶ P(3+3) A3+3 G(3), superior", notes: "Kniphofia bears a dense raceme of hanging tubular flowers." },
+        FloraFamily { id: 46, name: "Plantaginaceae", formula: "↓ K5 C(5) A4 G(2), superior", notes: "A swollen lower lip closes the mouth of the snapdragon corolla." }
     ]
 }
 
@@ -86,7 +105,39 @@ fn flora_genera(families: [FloraFamily]) -> Vec<FloraGenus> {
         (24, "Crassulaceae", "Sempervivum", "Houseleek"), (24, "Crassulaceae", "Sedum", "Stonecrop"), (24, "Crassulaceae", "Rhodiola", "Roseroot"),
         (25, "Nymphaeaceae", "Nymphaea", "Water Lily"), (25, "Typhaceae", "Typha", "Cattail"), (25, "Cyperaceae", "Eriophorum", "Cotton Grass"),
         (26, "Plantaginaceae", "Digitalis", "Foxglove"), (26, "Amaryllidaceae", "Allium", "Onion"), (26, "Amaryllidaceae", "Narcissus", "Daffodil"),
-        (27, "Primulaceae", "Primula", "Primrose"), (27, "Primulaceae", "Cyclamen", "Cyclamen")
+        (27, "Primulaceae", "Primula", "Primrose"), (27, "Primulaceae", "Cyclamen", "Cyclamen"),
+        (28, "Proteaceae", "Protea", "King Protea"),
+        (28, "Proteaceae", "Banksia", "Banksia"),
+        (29, "Strelitziaceae", "Strelitzia", "Bird of Paradise"),
+        (30, "Heliconiaceae", "Heliconia", "Lobster-claw"),
+        (31, "Passifloraceae", "Passiflora", "Passionflower"),
+        (9, "Papaveraceae", "Lamprocapnos", "Bleeding Heart"),
+        (32, "Araceae", "Zantedeschia", "Calla Lily"),
+        (32, "Araceae", "Anthurium", "Flamingo Flower"),
+        (32, "Araceae", "Spathiphyllum", "Peace Lily"),
+        (33, "Hydrangeaceae", "Hydrangea", "Hydrangea"),
+        (34, "Amaryllidaceae", "Agapanthus", "African Lily"),
+        (0, "Asteraceae", "Dahlia", "Dahlia"),
+        (0, "Asteraceae", "Zinnia", "Zinnia"),
+        (0, "Asteraceae", "Helianthus", "Sunflower"),
+        (0, "Asteraceae", "Tagetes", "Marigold"),
+        (35, "Paeoniaceae", "Paeonia", "Peony"),
+        (36, "Theaceae", "Camellia", "Camellia"),
+        (37, "Magnoliaceae", "Magnolia", "Magnolia"),
+        (1, "Orchidaceae", "Cypripedium", "Lady’s Slipper"),
+        (38, "Nepenthaceae", "Nepenthes", "Tropical Pitcher Plant"),
+        (39, "Sarraceniaceae", "Sarracenia", "Trumpet Pitcher"),
+        (40, "Droseraceae", "Dionaea", "Venus Flytrap"),
+        (41, "Onagraceae", "Fuchsia", "Fuchsia"),
+        (42, "Malvaceae", "Hibiscus", "Hibiscus"),
+        (43, "Nelumbonaceae", "Nelumbo", "Lotus"),
+        (44, "Convolvulaceae", "Ipomoea", "Morning Glory"),
+        (5, "Fabaceae", "Wisteria", "Wisteria"),
+        (5, "Fabaceae", "Lupinus", "Lupine"),
+        (3, "Ranunculaceae", "Delphinium", "Larkspur"),
+        (45, "Asphodelaceae", "Kniphofia", "Red Hot Poker"),
+        (46, "Plantaginaceae", "Antirrhinum", "Snapdragon"),
+        (32, "Araceae", "Monstera", "Monstera")
     ]
     for entry in move additions {
         let id = result.len()
@@ -120,7 +171,7 @@ fn taxon(genus_id: u64, move epithet: str, move common: str,
 // available SPEC class (e.g. class 8 for the many stamens of a poppy).
 // Each row: genus, epithet, common, E/F/R/L, ten tokens, alternate colour, pattern.
 pub fn flora_species() -> Vec<SpeciesSpec> {
-    let s = Vec.with_capacity<SpeciesSpec>(187)
+    let s = Vec.with_capacity<SpeciesSpec>(260)
     s.push(taxon(0, "vulgare", "Oxeye Daisy", [0,5], [2,5], [3,6], [5,7], [1,4,8,0,4,13,1,9,8,7], 1,9))
     s.push(taxon(0, "adustum", "Mountain Oxeye Daisy", [3,7], [1,4], [4,7], [5,7], [1,4,8,0,4,2,1,9,10,6], 1,9))
     s.push(taxon(1, "cyanus", "Cornflower", [0,4], [1,4], [2,6], [6,7], [1,4,7,0,0,1,5,3,9,10], 4,2))
@@ -339,6 +390,111 @@ pub fn flora_species() -> Vec<SpeciesSpec> {
     s.push(taxon(78, "minima", "Dwarf Primrose", [5,7], [3,5], [0,3], [5,7], [0,2,7,15,4,1,4,4,10,0], 1,0))
     s.push(taxon(79, "purpurascens", "Purple Cyclamen", [1,5], [3,5], [4,7], [1,4], [0,2,1,15,4,8,4,3,11,5], 1,4))
     s.push(taxon(79, "hederifolium", "Ivy-leaved Cyclamen", [0,3], [1,4], [3,7], [1,5], [0,2,1,15,4,9,4,3,14,5], 1,4))
+
+    s.push(taxon(80, "cynaroides", "King Protea", [0,4], [1,4], [0,2], [5,7], [1,1,7,15,0,1,4,12,9,13], 1,1))
+    s.push(taxon(80, "neriifolia", "Oleander-leaf Protea", [1,5], [1,3], [0,3], [5,7], [1,1,7,15,0,1,4,2,8,14], 1,12))
+    s.push(taxon(80, "repens", "Sugarbush", [0,4], [1,3], [0,3], [5,7], [1,1,7,15,0,1,4,1,10,15], 1,12))
+
+    s.push(taxon(81, "integrifolia", "Coast Banksia", [0,3], [1,4], [2,5], [5,7], [5,1,7,15,0,1,2,1,10,15], 1,0))
+    s.push(taxon(81, "coccinea", "Scarlet Banksia", [0,2], [1,3], [0,2], [6,7], [5,1,7,15,0,1,3,9,11,15], 6,1))
+    s.push(taxon(81, "serrata", "Old Man Banksia", [0,4], [1,4], [0,3], [5,7], [5,1,7,15,0,1,2,2,12,15], 6,1))
+
+    s.push(taxon(82, "reginae", "Bird of Paradise", [0,3], [4,5], [2,6], [5,7], [7,5,13,9,1,10,6,9,7,14], 3,9))
+    s.push(taxon(82, "nicolai", "Giant White Bird of Paradise", [0,2], [4,6], [2,6], [4,6], [7,5,13,9,1,10,1,0,9,15], 1,4))
+
+    s.push(taxon(83, "rostrata", "Hanging Lobster-claw", [0,1], [5,7], [2,4], [3,5], [4,5,5,9,1,10,3,9,11,15], 6,12))
+    s.push(taxon(83, "bihai", "Wild Plantain", [0,2], [5,7], [2,4], [4,6], [4,5,5,9,1,10,6,12,10,15], 3,1))
+
+    s.push(taxon(84, "caerulea", "Blue Passionflower", [0,4], [3,6], [2,5], [4,7], [0,2,15,13,0,6,4,6,9,15], 1,5))
+    s.push(taxon(84, "incarnata", "Maypop", [1,4], [3,5], [2,5], [5,7], [0,2,15,13,0,6,5,6,11,15], 4,4))
+    s.push(taxon(84, "edulis", "Purple Granadilla", [0,3], [4,6], [2,4], [5,7], [0,2,15,13,0,6,1,3,10,15], 4,4))
+
+    s.push(taxon(85, "spectabilis", "Bleeding Heart", [2,5], [4,6], [2,4], [2,4], [4,6,1,11,0,3,4,12,6,9], 1,0))
+    s.push(taxon(85, "spectabilis", "Bleeding Heart (alpine)", [4,6], [4,6], [2,4], [3,5], [4,6,1,11,0,3,4,12,8,7], 1,0))
+
+    s.push(taxon(86, "aethiopica", "White Calla Lily", [0,3], [5,7], [3,5], [4,7], [5,1,13,12,4,8,1,0,7,12], 1,4))
+    s.push(taxon(86, "elliottiana", "Golden Calla Lily", [1,4], [3,5], [2,5], [5,7], [5,1,13,12,4,8,2,1,9,10], 2,4))
+
+    s.push(taxon(87, "andraeanum", "Flamingo Flower", [0,2], [5,6], [2,4], [2,4], [5,1,13,12,0,8,3,1,10,12], 4,1))
+    s.push(taxon(87, "scherzerianum", "Pigtail Anthurium", [1,4], [4,6], [2,4], [2,4], [5,1,13,12,0,1,3,12,9,9], 6,1))
+
+    s.push(taxon(88, "wallisii", "Peace Lily", [0,2], [5,7], [2,4], [1,3], [5,0,13,4,4,1,1,0,7,8], 0,0))
+    s.push(taxon(88, "cochlearispathum", "Spoon-leaf Peace Lily", [0,2], [5,7], [2,4], [2,4], [5,0,13,4,4,1,1,0,9,13], 0,4))
+
+    s.push(taxon(89, "macrophylla", "Bigleaf Hydrangea", [0,4], [4,6], [1,4], [3,5], [8,1,0,11,2,2,5,4,9,13], 4,1))
+    s.push(taxon(89, "paniculata", "Panicle Hydrangea", [1,5], [4,6], [1,5], [4,6], [6,1,0,11,2,2,1,0,11,15], 4,12))
+
+    s.push(taxon(90, "praecox", "Early African Lily", [1,4], [3,5], [2,5], [5,7], [2,0,7,4,4,0,5,1,9,12], 1,4))
+    s.push(taxon(90, "africanus", "African Lily", [0,3], [1,4], [0,3], [5,7], [2,0,7,4,4,0,5,2,10,9], 1,4))
+
+    s.push(taxon(91, "pinnata", "Garden Dahlia", [2,5], [3,5], [2,5], [5,7], [1,4,8,0,2,4,4,11,12,11], 3,1))
+    s.push(taxon(91, "imperialis", "Tree Dahlia", [2,6], [3,6], [2,5], [4,7], [1,4,8,0,2,4,4,1,15,15], 1,11))
+    s.push(taxon(91, "coccinea", "Scarlet Dahlia", [2,5], [3,5], [2,5], [5,7], [1,4,8,0,2,4,3,9,11,13], 6,1))
+
+    s.push(taxon(92, "elegans", "Elegant Zinnia", [0,3], [2,4], [3,5], [6,7], [1,4,8,0,2,1,4,1,11,10], 3,1))
+    s.push(taxon(92, "haageana", "Mexican Zinnia", [1,4], [1,3], [3,5], [6,7], [1,4,8,0,2,1,6,9,12,8], 2,3))
+
+    s.push(taxon(93, "annuus", "Common Sunflower", [0,4], [2,5], [3,6], [6,7], [1,4,8,0,0,2,2,9,11,15], 6,9))
+    s.push(taxon(93, "tuberosus", "Jerusalem Artichoke", [0,5], [4,6], [3,6], [5,7], [1,4,8,0,0,2,2,9,14,15], 2,1))
+    s.push(taxon(93, "debilis", "Beach Sunflower", [0,3], [1,4], [3,7], [6,7], [1,4,8,0,0,2,2,9,12,10], 6,1))
+
+    s.push(taxon(94, "erecta", "Aztec Marigold", [0,4], [2,4], [3,6], [5,7], [1,4,8,0,2,4,6,1,11,11], 2,1))
+    s.push(taxon(94, "patula", "French Marigold", [0,4], [2,4], [3,6], [5,7], [1,4,8,0,2,4,6,9,12,7], 2,3))
+
+    s.push(taxon(95, "officinalis", "Common Peony", [1,5], [2,5], [4,7], [4,6], [0,2,2,3,0,3,4,2,7,10], 1,11))
+    s.push(taxon(95, "lactiflora", "Chinese Peony", [2,5], [3,5], [3,6], [5,7], [0,2,2,3,0,3,4,1,8,11], 1,0))
+
+    s.push(taxon(96, "japonica", "Japanese Camellia", [0,4], [4,6], [1,3], [2,4], [0,2,2,3,0,2,4,1,3,15], 1,11))
+    s.push(taxon(96, "sinensis", "Tea Plant", [0,6], [4,6], [1,3], [3,5], [0,2,2,3,0,2,1,0,15,15], 1,4))
+    s.push(taxon(96, "sasanqua", "Autumn Camellia", [0,3], [4,6], [1,3], [3,5], [0,2,2,3,0,2,4,11,14,15], 1,0))
+
+    s.push(taxon(97, "grandiflora", "Southern Magnolia", [0,3], [4,6], [2,5], [4,6], [0,4,0,2,0,1,1,0,9,15], 1,4))
+    s.push(taxon(97, "stellata", "Star Magnolia", [1,4], [4,6], [2,5], [4,6], [0,4,0,2,0,1,1,0,4,15], 4,12))
+
+    s.push(taxon(98, "calceolus", "Lady’s Slipper Orchid", [2,6], [4,6], [5,7], [2,4], [0,5,5,1,0,1,2,9,7,8], 6,4))
+    s.push(taxon(98, "reginae", "Showy Lady’s Slipper", [1,5], [5,7], [4,7], [3,5], [0,5,5,1,0,1,4,12,9,10], 1,0))
+    s.push(taxon(98, "acaule", "Pink Lady’s Slipper", [1,5], [4,6], [0,2], [2,4], [0,5,5,1,0,1,4,1,6,8], 1,6))
+
+    s.push(taxon(99, "alata", "Winged Pitcher Plant", [0,4], [5,7], [1,3], [3,5], [4,15,13,15,0,1,6,7,10,15], 4,1))
+    s.push(taxon(99, "truncata", "Truncate Pitcher Plant", [1,5], [5,6], [1,3], [3,5], [4,15,13,15,0,8,4,7,11,15], 0,1))
+    s.push(taxon(99, "rafflesiana", "Raffles’ Pitcher Plant", [0,2], [5,7], [0,2], [4,6], [4,15,13,15,0,1,4,6,7,15], 6,1))
+
+    s.push(taxon(100, "purpurea", "Purple Pitcher Plant", [0,5], [6,7], [0,2], [5,7], [15,15,0,8,4,1,4,6,6,8], 0,1))
+    s.push(taxon(100, "flava", "Yellow Pitcher Plant", [0,2], [6,7], [0,2], [6,7], [15,15,0,8,4,1,2,1,5,12], 0,6))
+
+    s.push(taxon(101, "muscipula", "Venus Flytrap", [0,1], [6,7], [0,2], [6,7], [15,15,0,12,4,1,1,0,7,6], 1,0))
+    s.push(taxon(101, "muscipula", "Venus Flytrap (bog)", [0,2], [7,7], [0,1], [5,7], [15,15,0,12,4,1,1,0,8,5], 1,4))
+
+    s.push(taxon(102, "magellanica", "Hardy Fuchsia", [0,5], [4,6], [2,5], [3,6], [0,1,7,9,0,2,4,9,11,15], 3,1))
+    s.push(taxon(102, "triphylla", "Honeysuckle Fuchsia", [1,4], [4,6], [1,4], [3,5], [4,1,7,9,3,2,3,1,10,13], 6,12))
+
+    s.push(taxon(103, "rosa-sinensis", "Chinese Hibiscus", [0,2], [4,6], [2,5], [5,7], [0,2,0,3,0,2,3,1,9,15], 4,1))
+    s.push(taxon(103, "syriacus", "Rose of Sharon", [0,4], [3,5], [2,6], [5,7], [0,2,0,3,0,6,4,3,12,15], 1,3))
+    s.push(taxon(103, "moscheutos", "Swamp Rose Mallow", [0,3], [6,7], [3,6], [6,7], [0,2,0,3,0,2,1,3,11,15], 4,3))
+
+    s.push(taxon(104, "nucifera", "Sacred Lotus", [0,3], [7,7], [3,6], [6,7], [15,13,15,2,4,9,4,12,10,12], 1,0))
+    s.push(taxon(104, "lutea", "American Lotus", [0,4], [7,7], [3,6], [6,7], [15,13,15,2,4,9,2,1,11,12], 1,0))
+
+    s.push(taxon(105, "purpurea", "Common Morning Glory", [0,4], [3,5], [3,6], [5,7], [0,2,7,12,0,8,5,4,11,15], 4,1))
+    s.push(taxon(105, "alba", "Moonflower", [0,2], [4,6], [2,5], [5,7], [0,2,7,12,0,8,1,0,12,15], 1,4))
+
+    s.push(taxon(106, "sinensis", "Chinese Wisteria", [0,4], [3,6], [2,6], [5,7], [4,7,3,5,0,3,5,1,6,15], 1,0))
+    s.push(taxon(106, "floribunda", "Japanese Wisteria", [1,4], [3,6], [2,5], [5,7], [4,7,3,5,0,3,5,1,7,15], 4,1))
+
+    s.push(taxon(107, "polyphyllus", "Large-leaved Lupine", [1,6], [4,6], [1,4], [5,7], [4,7,3,5,0,6,5,5,9,13], 4,1))
+    s.push(taxon(107, "luteus", "Yellow Lupine", [0,3], [1,4], [0,3], [6,7], [4,7,3,5,0,6,2,5,7,9], 2,1))
+
+    s.push(taxon(108, "elatum", "Alpine Delphinium", [3,7], [4,5], [3,6], [4,6], [4,7,9,3,0,6,5,2,10,15], 1,4))
+    s.push(taxon(108, "grandiflorum", "Siberian Larkspur", [2,5], [3,5], [3,6], [5,7], [4,7,9,3,0,6,5,1,9,9], 1,4))
+
+    s.push(taxon(109, "uvaria", "Red Hot Poker", [1,4], [4,6], [2,5], [6,7], [4,0,7,4,4,0,6,12,11,14], 2,1))
+    s.push(taxon(109, "caulescens", "Alpine Poker", [5,7], [6,7], [3,5], [6,7], [4,0,7,4,4,0,6,12,9,12], 2,1))
+
+    s.push(taxon(110, "majus", "Garden Snapdragon", [0,3], [1,3], [4,7], [6,7], [4,8,4,7,0,1,3,5,10,12], 4,1))
+    s.push(taxon(110, "orontium", "Lesser Snapdragon", [0,4], [2,4], [3,6], [6,7], [4,8,4,7,0,1,4,5,8,8], 1,5))
+
+    s.push(taxon(111, "deliciosa", "Swiss Cheese Plant", [0,3], [5,6], [2,4], [1,3], [5,1,13,12,0,6,1,0,10,15], 0,4))
+    s.push(taxon(111, "adansonii", "Monkey Mask", [0,2], [5,7], [2,4], [1,3], [5,1,13,12,0,6,1,0,9,13], 0,4))
     s
 }
 
@@ -409,7 +565,7 @@ fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
         },
         .WetlandSurge => {
             if sp.moist[1] < 6 { return 1 }
-            if g == 30 || g == 3 || g == 21 || g == 45 || g == 63 || g == 64 || g == 67 || (g >= 72 && g <= 74) { 16 } else { 5 }
+            if g == 30 || g == 3 || g == 21 || g == 45 || g == 63 || g == 64 || g == 67 || (g >= 72 && g <= 74) || g == 104 { 16 } else { 5 }
         },
         .MeadowFire => {
             if g == 27 || g == 1 || g == 15 || g == 57 || g == 75 || (g == 33 && sp.light[1] == 7) { return 16 }

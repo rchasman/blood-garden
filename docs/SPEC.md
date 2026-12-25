@@ -7,13 +7,13 @@ This specification freezes the binary, taxonomic, HTTP, and renderer contracts s
 - Slot index: `slot = y * 1024 + x`, where `x in [0, 1024)` (transect axis: `x = 0` sea-level salt marsh -> `x = 1023` 2400m alpine scree) and `y in [0, 512)` (cross-transect variation: moisture channels, limestone vs granite soil bands, woodland canopy light patches).
 - Virtual pixel canvas: `1280 x 720` (`921,600` pixels), integer-upscaled nearest-neighbour to the viewport.
 
-## 2. 97-Token Botanical Vocabulary & 15-Symbol Genome
-`VOCAB_SIZE = 97`, `BOS = EOS = 96`. The model has **6,432 parameters** (25,728 bytes of fp32 weights).
+## 2. 129-Token Botanical Vocabulary & 15-Symbol Genome
+`VOCAB_SIZE = 129`, `BOS = EOS = 128`. The model has **7,456 parameters** (29,824 bytes of fp32 weights).
 Corpus rows contain 15 binary symbols and one LF, not UTF-8 text. Ranges below are inclusive:
 - Traits and habitat: `0..9` map to `0..9` digits, `10..15` to `a..f`.
-- Genera: `16..41` map to `A..Z`, `42..61` to `g..z`, `62..95` to bytes `128..161`.
-- The catalog has 80 genera in 28 family groups. Five groups span multiple families; `genera[].botanicalFamily` identifies the 35 botanical families. The 187 accessions represent 179 species, counting ecotypes only once.
-- Training uses 28,000 two-row updates over 36,000 documents. The corpus varies pigment and pattern by accession, and bloom and stature by up to one bin. `bench` checks 20,000 unmasked samples at the same temperature (0.40) as the masked garden.
+- Genera: `16..41` map to `A..Z`, `42..61` to `g..z`, `62..127` to bytes `128..193`.
+- The catalog has 112 genera in 47 family groups. Five groups span multiple families; `genera[].botanicalFamily` identifies the 51 botanical families. The 260 accessions represent 250 species, counting ecotypes only once.
+- Training uses 56,000 two-row updates over 64,000 documents. The corpus varies pigment and pattern by accession, and bloom and stature by up to one bin. `bench` checks 20,000 unmasked samples at the same temperature (0.40) as the masked garden.
 
 ### Exact 15-Symbol Genome Layout (`pos 0..14`, encoded as `[BOS, s0..s14, BOS]`, `BLOCK_SIZE = 16`)
 | Pos | Field | Range | Count | Notes |
@@ -22,7 +22,7 @@ Corpus rows contain 15 binary symbols and one LF, not UTF-8 text. Ranges below a
 | 1 | Moisture (Ellenberg F) | `0..7` | 8 | **Forced prefix** (0=xeric scree .. 7=submerged/salt marsh). Zero training loss. |
 | 2 | Soil reaction (Ellenberg R) | `0..7` | 8 | **Forced prefix** (0=strongly acid granite .. 7=calcareous/saline). Zero training loss. |
 | 3 | Light (Ellenberg L) | `0..7` | 8 | **Forced prefix** (0=deep woodland shade .. 7=full exposed sun). Zero training loss. |
-| 4 | Genus | `16..95` | 80 | `genus_idx = s4 - 16` in `0..79`. Look up `familyId` in the catalog. |
+| 4 | Genus | `16..127` | 112 | `genus_idx = s4 - 16` in `0..111`. Look up `familyId` in the catalog. |
 | 5 | Inflorescence | `0..15` | 16 | `0=solitary, 1=capitulum, 2=simple_umbel, 3=compound_umbel, 4=raceme, 5=spike, 6=panicle, 7=cyme, 8=corymb, 9=head_globose, 10=verticillaster, 11=succulent_spike, 12=cone_catkin, 13=frond_sori, 14=moss_sporophyte, 15=rosette_pad` |
 | 6 | Symmetry + merosity | `0..15` | 16 | `0=actino_3, 1=actino_4, 2=actino_5, 3=actino_6, 4=actino_inf, 5=zygo_3, 6=zygo_4, 7=zygo_5, 8=zygo_bilab, 9=reduced_wind, 10=conifer_spiral, 11=bilateral_frond, 12=moss_tuft, 13=aquatic_radial, 14=succulent_spiral, 15=carnivorous_radial` |
 | 7 | Corolla form + fusion | `0..15` | 16 | `0=choripetalous_cup, 1=rotate_star, 2=cruciform, 3=papilionaceous, 4=bilabiate, 5=labellate_orchid, 6=campanulate, 7=tubular_funnel, 8=ligulate_ray_disc, 9=spurred, 10=hooded_galea, 11=iris_falls, 12=glume_lemma, 13=apetalous_bract, 14=cone_frond_capsule, 15=corona_floating_cup` |
@@ -34,15 +34,15 @@ Corpus rows contain 15 binary symbols and one LF, not UTF-8 text. Ranges below a
 | 13 | Peak bloom / spore release | `0..15` | 16 | Half-months from Early Feb (`0`) to Late Sep (`15`). |
 | 14 | Stature | `0..15` | 16 | Logarithmic display scale (`0 = 3 cm` alpine cushion .. `15 = 220 cm` or taller, including canopy trees). |
 
-### Per-Genus Logit Mask (1,600 bytes)
-- `masks: [u16; 800]` = `80 genera * 10 trait positions (pos 5..14)`.
-- For `genus_idx = s4 - 16` (`0..79`) and trait index `k = pos - 5` (`0..9`):
+### Per-Genus Logit Mask (2,240 bytes)
+- `masks: [u16; 1120]` = `112 genera * 10 trait positions (pos 5..14)`.
+- For `genus_idx = s4 - 16` (`0..111`) and trait index `k = pos - 5` (`0..9`):
   - Bit `v` (`0..15`) of `masks[genus_idx * 10 + k]` is `1` iff trait value `v` is botanically legal for that genus.
-- At position `4` (Genus), only tokens `16..95` are legal.
+- At position `4` (Genus), only tokens `16..127` are legal.
 
 ### 16-Byte Packed Plant Record (Wire & GPU Storage Buffer)
 Every plant slot `0..524,287` is stored as exactly **16 bytes** (`vec4<u32>` in WGSL):
-- Bytes `0..14`: token IDs `s0..s14` (`u8`, values in `0..95`)
+- Bytes `0..14`: token IDs `s0..s14` (`u8`, values in `0..127`)
 - Byte `15`: `generation` (`u8`, increments on epoch/recruitment; `0` = empty/uninitialized)
 - Total buffer size for 524,288 plants = `8,388,608` bytes (**8 MiB**).
 - No positions are transmitted; world `(x, y)` is derived deterministically from `slot`: `x = slot & 1023`, `y = slot >> 10`.
@@ -109,7 +109,7 @@ Every plant slot `0..524,287` is stored as exactly **16 bytes** (`vec4<u32>` in 
     "climateShiftC": 0.0,
     "canopyShade": 0,
     "selectionMode": "balanced",
-    "params": 6432
+    "params": 7456
   }
   ```
 - `GET /api/garden.bin` -> Raw `8,388,608` bytes (`524,288 * 16` bytes) of current epoch genomes (`Content-Type: application/octet-stream`), with response headers:
