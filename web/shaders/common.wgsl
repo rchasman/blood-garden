@@ -3,13 +3,16 @@ struct Frame {
     cameraPx: vec2f, pitch: f32, season: f32,
     time: f32, dt: f32, mortalityRate: f32, windPx: f32,
     rung: u32, immediateRecruit: u32, plateSlot: i32, plateGalleryMode: u32,
-    overlay: u32, custom: u32, padding: vec2u,
-    plates: array<vec4u, 6>,
+    overlay: u32, custom: u32, lightMode: u32, plateCount: u32,
+    pointer: vec2f, padding: vec2u,
+    plates: array<vec4u, 10>,
+    preview: vec4u,
 }
 struct PlantState { age: f32, lifespan: f32, seed: u32, flags: u32 }
 struct View { origin: vec2i, tile: u32, growth: f32 }
 struct Jobs {
     visibleCount: atomic<u32>, missCount: atomic<u32>, recruitedTotal: atomic<u32>,
+    left: atomic<u32>, top: atomic<u32>, right: atomic<u32>, bottom: atomic<u32>,
     visible: array<u32, 524288>, misses: array<u32, 524288>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,7 +46,7 @@ fn focused(slot: u32) -> bool {
 }
 fn genome(slot: u32) -> vec4u {
     if (frame.plateGalleryMode != 0u) { return frame.plates[slot]; }
-    if (frame.custom != 0u && focused(slot)) { return frame.plates[5]; }
+    if (frame.custom != 0u && focused(slot)) { return frame.preview; }
     return activeGenomes[slot];
 }
 fn openness(g: vec4u, slot: u32) -> f32 {
@@ -70,8 +73,6 @@ fn sway(slot: u32, row: i32) -> i32 {
 }
 fn material(v: View, local: vec2i) -> u32 {
     let s = i32(side());
-    let root = vec2i(s / 2, s - 1);
-    let p = root + vec2i(round(vec2f(local - root) / v.growth));
-    if (any(p < vec2i(0)) || any(p >= vec2i(s))) { return 0u; }
-    return textureLoad(atlas, tileBase(v.tile) + vec2u(p), 0).x;
+    if (any(local < vec2i(0)) || any(local >= vec2i(s))) { return 0u; }
+    return textureLoad(atlas, tileBase(v.tile) + vec2u(local), 0).x;
 }

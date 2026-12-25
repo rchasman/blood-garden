@@ -21,10 +21,6 @@ function bytes(data, length) {
 
 function camera(state) {
   if (state.plateGalleryMode) return { x: 512, y: 256, zoomOctave: 6 };
-  if (state.plateSlot >= 0) {
-    const { x, y } = cellToWorld(state.plateSlot);
-    return { x: x + 0.5, y: y + 0.5, zoomOctave: 6 };
-  }
   return { x: state.cameraX, y: state.cameraY, zoomOctave: state.zoomOctave };
 }
 
@@ -32,6 +28,7 @@ export function createGardenRenderer(canvas, options = {}) {
   const state = {
     season: 8, windSpeed: 1, mortalityRate: 1, cameraX: 512, cameraY: 256,
     zoomOctave: 0, plateSlot: -1, showHabitatOverlay: false, plateGalleryMode: false,
+    lightMode: 0, pointerX: 0.5, pointerY: 0.45,
   };
   const stats = { fps: 0, frameMs: 0, visiblePlants: 0, rung: 0, atlasHits: 0,
     atlasMisses: 0, recruitedTotal: 0, backend: 'webgpu' };
@@ -42,7 +39,7 @@ export function createGardenRenderer(canvas, options = {}) {
     custom: null, initial: null, dirtyHabitat: true, dirtyGenomes: false,
     revision: 0, time: 0, scale: 1, destroyed: false,
   };
-  if (garden.plates.length !== 5) throw new RangeError('The gallery requires five genomes');
+  if (!garden.plates.length || garden.plates.length > 10) throw new RangeError('Expected 1 to 10 gallery genomes');
   setState(options.state ?? {});
   if (canvas.style) canvas.style.imageRendering = 'pixelated';
   canvas.width = WIDTH;
@@ -97,6 +94,9 @@ export function createGardenRenderer(canvas, options = {}) {
     const { plateSlot, plateGalleryMode } = state;
     Object.assign(state, partial);
     state.zoomOctave = clamp(state.zoomOctave, 0, 6);
+    state.lightMode = clamp(Math.trunc(state.lightMode), 0, 5);
+    state.pointerX = clamp(state.pointerX, 0, 1);
+    state.pointerY = clamp(state.pointerY, 0, 1);
     state.plateSlot = clamp(Math.trunc(state.plateSlot), -1, COUNT - 1);
     state.mortalityRate = Math.max(0, state.mortalityRate);
     if (plateSlot !== state.plateSlot) garden.custom = null;
@@ -187,10 +187,12 @@ async function webGPU(canvas, context, device, garden) {
   const buffer = (label, size, usage = storage) => device.createBuffer({ label, size, usage });
   const texture = (label, width, height, format) => device.createTexture({ label, size: [width, height],
     format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }).createView();
-  const frame = buffer('Frame', 160, uniform);
+  // Frame: five 16-byte rows, ten gallery genomes, and one independent preview.
+  const params = new ArrayBuffer(256);
+  const frame = buffer('Frame', params.byteLength, uniform);
   const active = buffer('activeGenomes', COUNT * 16);
   const pending = buffer('pendingGenomes', COUNT * 16);
-  const jobs = buffer('Jobs', 12 + COUNT * 8);
+  const jobs = buffer('Jobs', 28 + COUNT * 8);
   const tags = buffer('Atlas tags', 1024 * 1024 * 8);
   const indirect = buffer('Dispatches', 24, B.STORAGE | B.INDIRECT);
   const atlas = texture('Material plates', 4096, 4096, 'r32uint');
@@ -230,7 +232,7 @@ async function webGPU(canvas, context, device, garden) {
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,4,9,10,11,12,13,14]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,4,5,9,10,11,12,13,14]),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -276,8 +278,7 @@ async function webGPU(canvas, context, device, garden) {
     };
   }
 
-  const params = new ArrayBuffer(160);
-  garden.plates.forEach((g, i) => new Uint8Array(params, 64 + i * 16, 16).set(g));
+  garden.plates.forEach((g, i) => new Uint8Array(params, 80 + i * 16, 16).set(g));
   function draw({ dt, pitch, cx, cy, dx, dy }) {
     const ratio = globalThis.devicePixelRatio || 1;
     // Bound the backing store by the viewport. With intrinsic CSS sizing,
@@ -293,14 +294,16 @@ async function webGPU(canvas, context, device, garden) {
     const wind = clamp(state.windSpeed, -3, 3) * (2 << stats.rung) * 0.035;
     new Float32Array(params).set([cx, cy, pitch, state.season, garden.time, dt, state.mortalityRate, wind]);
     new Uint32Array(params, 32).set([stats.rung, +!!garden.initial, state.plateSlot,
-      +!!state.plateGalleryMode, +!!state.showHabitatOverlay, +!!garden.custom]);
-    if (garden.custom) new Uint8Array(params, 144).set(garden.custom);
+      +!!state.plateGalleryMode, +!!state.showHabitatOverlay, +!!garden.custom, state.lightMode, garden.plates.length]);
+    new Float32Array(params, 64, 2).set([state.pointerX, state.pointerY]);
+    if (garden.custom) new Uint8Array(params, 240).set(garden.custom);
     write(frame, params);
     write(placement, new Float32Array([dx, dy, scale, scale]));
     if (garden.dirtyHabitat) write(habitat, garden.habitat);
     if (garden.dirtyGenomes) write(pending, garden.initial ?? garden.pending);
     const encoder = device.createCommandEncoder();
     encoder.clearBuffer(jobs, 0, 8);
+    encoder.clearBuffer(jobs, 12, 16); // Selected bounds, after the cumulative recruit counter.
     if (rung !== stats.rung || revision !== garden.revision) {
       encoder.clearBuffer(tags);
       revision = garden.revision;
@@ -358,7 +361,9 @@ function software(context, garden) {
     ...RGB.slice(i * 3, i * 3 + 3).map(c => Math.round(c * 255)), 255).buffer)[0]);
   const deaths = new Float32Array(COUNT);
   const bayer = [0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5];
+  const light = new Float32Array(PIXELS);
   let age = 0, last = -1, waiting = false;
+  let left, top, right, bottom;
   context.imageSmoothingEnabled = false;
 
   function advance() {
@@ -375,7 +380,12 @@ function software(context, garden) {
     for (let i = 0; i < COUNT; i++) {
       const at = i * 16;
       const old = active[at + 15], next = garden.pending[at + 15];
-      if (!next || old === next || (old && (next + 255 - old) % 255 > 127)) continue;
+      if (old === next) continue;
+      if (!next) {
+        active.set(garden.pending.subarray(at, at + 16), at);
+        continue;
+      }
+      if (old && (next + 255 - old) % 255 > 127) continue;
       if (old && age <= deaths[i]) { waiting = true; continue; }
       active.set(garden.pending.subarray(at, at + 16), at);
       deaths[i] = age + 12 + (seedFor(i) & 255) * 48 / 255;
@@ -407,6 +417,41 @@ function software(context, garden) {
     }
   }
 
+  // The same screen-height coordinates and thresholds as resolve_dither. Keep
+  // the scalar field for the second pass so stems and paper share one light.
+  function atmosphere() {
+    const mode = state.lightMode, t = garden.time;
+    if (mode < 2) return;
+    const lampX = state.pointerX * WIDTH, lampY = state.pointerY * HEIGHT;
+    const drift = 0.022 * Math.sin(t * 0.34);
+    for (let y = 0; y < HEIGHT; y++) {
+      const v = (y + 0.5) / HEIGHT;
+      for (let x = 0; x < WIDTH; x++) {
+        const i = y * WIDTH + x, u = (x + 0.5) / HEIGHT;
+        const grain = (BLUE_NOISE[(x & 63) + (y & 63) * 64] + 0.5) / 256;
+        if (mode === 2) {
+          const q = u + 0.52 * v + drift;
+          const band = Math.sin(18 * q + t * 0.14) + 0.48 * Math.sin(41 * q - t * 0.23) + 0.19 * Math.cos(127 * q);
+          light[i] = smooth(clamp((band - 0.25) / 1.15, 0, 1)) * (1 - 0.75 * v);
+          const test = (bayer[(x & 3) + (y & 3) * 4] + 0.5) / 16;
+          if (0.58 * grain + 0.42 * test < light[i] * 0.52) pixels[i] = colour[13];
+        } else if (mode === 3) {
+          light[i] = 1 / (1 + ((lampX - x) ** 2 + (lampY - y) ** 2) / (126 * 126));
+          if (light[i] > 0.9985) pixels[i] = colour[12];
+          else if (grain < light[i] * 0.68) pixels[i] = colour[light[i] > 0.58 ? 13 : 15];
+        } else if (mode === 4) {
+          const h = v + 0.05 * Math.sin(u * 6 + t * 0.18) + 0.024 * Math.cos(u * 13 - t * 0.24);
+          light[i] = 0.62 * smooth(clamp((h - 0.24) / 0.64, 0, 1)) * (0.67 + 0.33 * Math.sin(23 * h));
+          if (grain < light[i]) pixels[i] = colour[grain < 0.09 * light[i] ? 24 : 7];
+        } else {
+          const d = Math.sqrt((u - 1.48) ** 2 + (v - 0.25) ** 2) - 0.164;
+          const halo = Math.exp(-Math.abs(d) * 14) * smooth(clamp(1 + d / 0.008, 0, 1));
+          pixels[i] = colour[grain < halo * 1.35 ? 16 + Math.floor(3 * (1 - halo) + 1 - grain) : 0];
+        }
+      }
+    }
+  }
+
   function plant(slot, x, y, size, focus) {
     const record = state.plateGalleryMode ? garden.plates[slot] : focus && garden.custom ? garden.custom : active;
     const offset = record === active ? slot * 16 : 0;
@@ -421,20 +466,51 @@ function software(context, garden) {
     const key = (focus ? 8191 : 1 + (slot >>> 10) * 15) << 19 | slot;
     const neighbour = !focus && state.plateSlot >= 0;
     const sway = focus || size < 8 ? 0 : Math.sin(garden.time + (slot & 1023) * 0.43) * size * 0.035 * state.windSpeed;
-    function dot(u, v, index, shade, porous = false) {
+    function dot(u, v, index, shade, porous = false, organ = index ? 4 : 2) {
       const dx = Math.round(u), dy = Math.round(v);
       const px = x + dx + Math.round(sway * (0.5 - dy / size)), py = y + dy;
       if (px < 0 || px >= WIDTH || py < 0 || py >= HEIGHT) return;
-      const grain = (BLUE_NOISE[((seed + dx) & 63) + (((seed >>> 8) + dy) & 63) * 64] + 0.5) / 256;
-      if (neighbour) {
-        const margin = smooth(clamp((Math.hypot(px - 640, py - 360) - 91) / 124, 0, 1));
-        if (grain >= 0.12 * margin) return;
-      } else if ((!focus && state.showHabitatOverlay && grain < 0.74) || (porous && grain < 0.34)) return;
+      let grain = (BLUE_NOISE[((seed + dx) & 63) + (((seed >>> 8) + dy) & 63) * 64] + 0.5) / 256;
+      if (!neighbour && ((!focus && state.showHabitatOverlay && grain < 0.74) || (porous && grain < 0.34))) return;
       const i = py * WIDTH + px;
       visibility[i] = key;
-      const ink = focus && index === 0 && shade > 2.52 ? 6
-        : RAMPS[index + clamp(Math.floor(shade + 1 - grain), 0, 3)];
-      pixels[i] = colour[neighbour ? 11 : ink];
+      if (focus && !state.plateGalleryMode) {
+        left = Math.min(left, px); right = Math.max(right, px);
+        top = Math.min(top, py); bottom = Math.max(bottom, py);
+      }
+      let highlight;
+      switch (state.lightMode) {
+        case 0:
+          if (focus && index === 0 && shade > 2.52) highlight = 6;
+          break;
+        case 1:
+          if (organ === 4) {
+            if (grain < 0.18) highlight = 13;
+            shade -= 0.8;
+          } else shade += dx > 0 ? -0.65 : 0.55;
+          break;
+        case 2:
+          shade += 0.66 - 2.4 * light[i];
+          grain = 0.58 * grain + 0.42 * (bayer[(px & 3) + (py & 3) * 4] + 0.5) / 16;
+          break;
+        case 3:
+          if (light[i] > 0.9985) highlight = 12;
+          else if (organ === 2 && shade <= 1 && grain < light[i] * 0.86) highlight = 13;
+          shade += 1.8 - 3.6 * light[i];
+          break;
+        case 4:
+          if (organ === 6) highlight = 12;
+          else if (grain < light[i] * 0.32) highlight = grain < light[i] * 0.09 ? 24 : 7;
+          index = 20;
+          shade += 0.55;
+          break;
+        case 5:
+          index = 12;
+          shade = 3;
+          break;
+      }
+      if (neighbour) shade = 3 - (3 - clamp(shade, 0, 3)) * 0.76;
+      pixels[i] = colour[highlight ?? RAMPS[index + clamp(Math.floor(shade + 1 - grain), 0, 3)]];
     }
     if (size <= 4) {
       const flower = pigment && (seed >>> 24) < bloom * 256;
@@ -448,12 +524,15 @@ function software(context, garden) {
       dot(single ? 0 : ((seed >>> 8) & 1) - 1, single ? 0 : -1, flower ? pigment * 4 : 0, shade, !single && !flower);
       return;
     }
-    const root = size * 0.46, head = root - size * (0.49 + record[offset + 14] / 50);
+    // Slot DNA rotates the corolla and varies internodes and blade lengths,
+    // independent of camera, wind, or the record's generation byte.
+    const dna = (seed >>> 8) / 0x1000000;
+    const root = size * 0.46, head = root - size * (0.46 + record[offset + 14] / 50 + 0.06 * dna);
     const lean = (seed % 17 - 8) / 128;
     for (let i = 0; i < root - head; i++) dot(i * lean, root - i, 0, focus ? 1.15 : 2.25);
     for (let k = 0; k < 6; k++) {
       const dir = k % 2 ? -1 : 1, base = size * (0.04 + k * 0.052);
-      const length = size * (0.32 - k * 0.024);
+      const length = size * (0.32 - k * 0.024) * (0.92 + ((seed >>> (k * 4)) & 15) / 100);
       for (let t = 0; t < length; t++) {
         const w = length * (form === 12 ? 0.033 : 0.12) * Math.sin(Math.PI * t / length);
         for (let j = -Math.floor(w); j <= w; j++) {
@@ -479,9 +558,44 @@ function software(context, garden) {
       for (let a = -radius; a <= radius; a++) for (let b = -radius; b <= radius; b++) {
         const d = Math.hypot(a, b) / radius;
         const teeth = kind === 1 ? 18 : form === 2 ? 4 : 5;
-        if (d > 0.81 + 0.18 * Math.cos(teeth * Math.atan2(b, a))) continue;
+        if (d > 0.81 + 0.18 * Math.cos(teeth * Math.atan2(b, a) + dna * 2 * Math.PI)) continue;
         const centre = d < 0.34 && bloom > 0.25;
-        dot(stem + u + a, v + b, centre ? 8 : ramp, centre ? 2 : (ramp === 4 ? 0.18 : 1.3) + d * 0.55);
+        const guide = centre && a === 0 && b === 0;
+        dot(stem + u + a, v + b, centre ? 8 : ramp, centre ? 2 : (ramp === 4 ? 0.18 : 1.3) + d * 0.55,
+          false, guide ? 6 : centre ? 5 : 4);
+      }
+    }
+  }
+
+  function field(cx, cy, pitch) {
+    let selected;
+    const s = 2 << stats.rung;
+    const x0 = Math.max(0, Math.floor((cx - 640 - s) / pitch));
+    const x1 = Math.min(1024, Math.ceil((cx + 640 + s) / pitch));
+    const y0 = Math.max(0, Math.floor((cy - 360 - s) / pitch));
+    const y1 = Math.min(512, Math.ceil((cy + 360 + s) / pitch));
+    for (let row = y0; row < y1; row++) for (let col = x0; col < x1; col++) {
+      const slot = worldToCell(col, row);
+      const seed = seedFor(slot);
+      const x = 640 + Math.round((col + 0.21 + (seed & 255) * 0.58 / 255) * pitch) - cx;
+      const y = 360 + Math.round((row + 0.21 + ((seed >>> 8) & 255) * 0.58 / 255) * pitch) - cy;
+      if (x < -s/2 || y < -s/2 || x >= WIDTH + s/2 || y >= HEIGHT + s/2) continue;
+      if (state.plateSlot === slot) selected = { x, y };
+      else plant(slot, x, y, s, false);
+    }
+    if (selected) plant(state.plateSlot, selected.x, selected.y, s, true);
+  }
+
+  function reticle() {
+    function tick(x, y) {
+      if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return;
+      pixels[y * WIDTH + x] = colour[state.lightMode === 5 ? 17 : 12];
+    }
+    for (const dx of [1, -1]) for (const dy of [1, -1]) {
+      const x = dx > 0 ? left - 4 : right + 4, y = dy > 0 ? top - 4 : bottom + 4;
+      for (let i = 0; i < 10; i++) {
+        tick(x + i * dx, y);
+        tick(x, y + i * dy);
       }
     }
   }
@@ -493,27 +607,26 @@ function software(context, garden) {
     advance();
     visibility.fill(0);
     stats.visiblePlants = 0;
+    left = WIDTH; top = HEIGHT; right = bottom = -1;
     ground(cx, cy, pitch);
+    atmosphere();
     if (state.plateGalleryMode) {
-      for (let i = 0; i < 5; i++) plant(i, 640 + (i - 2) * 208, 360, 128, true);
-      context.putImageData(image, 0, 0);
-      return;
+      const count = garden.plates.length;
+      for (let i = 0; i < count; i++) {
+        const x = count <= 5 ? (i - Math.floor(count / 2)) * 208 : (i % 5 - 2) * 212;
+        const y = count <= 5 ? 0 : (Math.floor(i / 5) * 2 - 1) * 145;
+        plant(i, 640 + x, 360 + y, 128, true);
+      }
+    } else field(cx, cy, pitch);
+    if (state.lightMode === 5) {
+      for (let i = 0; i < PIXELS; i++) {
+        if (!visibility[i]) continue;
+        if (i < WIDTH || i % WIDTH === WIDTH - 1 || visibility[i - WIDTH + 1] !== visibility[i]) {
+          pixels[i] = colour[state.plateSlot >= 0 && (visibility[i] & 0x7ffff) !== state.plateSlot ? 18 : 17];
+        }
+      }
     }
-    const s = 2 << stats.rung;
-    const x0 = Math.max(0, Math.floor((cx - 640 - s) / pitch));
-    const x1 = Math.min(1024, Math.ceil((cx + 640 + s) / pitch));
-    const y0 = Math.max(0, Math.floor((cy - 360 - s) / pitch));
-    const y1 = Math.min(512, Math.ceil((cy + 360 + s) / pitch));
-    for (let row = y0; row < y1; row++) for (let col = x0; col < x1; col++) {
-      const slot = worldToCell(col, row);
-      if (state.plateSlot === slot) continue;
-      const seed = seedFor(slot);
-      const x = 640 + Math.round((col + 0.21 + (seed & 255) * 0.58 / 255) * pitch) - cx;
-      const y = 360 + Math.round((row + 0.21 + ((seed >>> 8) & 255) * 0.58 / 255) * pitch) - cy;
-      if (x < -s/2 || y < -s/2 || x >= WIDTH + s/2 || y >= HEIGHT + s/2) continue;
-      plant(slot, x, y, s, false);
-    }
-    if (state.plateSlot >= 0) plant(state.plateSlot, 640, 360, 128, true);
+    if (right >= 0) reticle();
     context.putImageData(image, 0, 0);
   }
   return { draw, destroy() {} };

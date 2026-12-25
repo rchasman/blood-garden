@@ -9,31 +9,41 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     var state = plantState[slot];
     let next = pendingGenomes[slot];
     let old = activeGenomes[slot].w >> 24u;
-    if (state.flags == 0u || frame.immediateRecruit != 0u) {
+    let next_gen = next.w >> 24u;
+    if (state.flags == 0u) {
         let seed = hash(slot + 1u);
-        let lifespan = 12. + f32(seed & 255u) * (48. / 255.);
-        state = PlantState(1. + (lifespan - 1.) * f32(seed >> 16u) / 65536., lifespan, seed, 1u);
+        state = PlantState(0., 12. + f32(seed & 255u) * (48. / 255.), seed, 1u);
     }
-    state.age += frame.dt * frame.mortalityRate;
-    if (frame.immediateRecruit != 0u) {
-        // A checkpoint replaces the entire field, including dormant soil.
-        // Never route a Step 0 reset through the living-generation ring.
-        activeGenomes[slot] = next;
-    } else if ((old == 0u || state.age > state.lifespan) && newer(next.w >> 24u, old)) {
-        activeGenomes[slot] = next;
+    if (old != 0u) { state.age += frame.dt * frame.mortalityRate; }
+    let immediate = frame.immediateRecruit != 0u;
+    if (next_gen == 0u) {
+        if (immediate || old != 0u) { activeGenomes[slot] = next; }
         state.age = 0.;
-        atomicAdd(&jobs.recruitedTotal, 1u);
+    } else if (immediate || ((old == 0u || state.age > state.lifespan) && newer(next_gen, old))) {
+        activeGenomes[slot] = next;
+        if (immediate && old != 0u) {
+            state.age = max(2.2, state.age);
+        } else {
+            state.age = 0.35 * f32(state.seed >> 16u) / 65535.;
+        }
+        if (!immediate) { atomicAdd(&jobs.recruitedTotal, 1u); }
     }
     plantState[slot] = state;
-    if (frame.plateGalleryMode != 0u && slot >= 5u) { return; }
+    if (frame.plateGalleryMode != 0u && slot >= frame.plateCount) { return; }
     let g = genome(slot);
     if (g.w >> 24u == 0u) { return; }
     let cell = vec2u(slot & 1023u, slot >> 10u);
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     var center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter) * frame.pitch) - frame.cameraPx);
     if (frame.plateGalleryMode != 0u) {
-        center = screen/2 + vec2i((i32(slot) - 2) * 208, 0);
-    } else if (focused(slot)) { center = screen/2; }
+        if (frame.plateCount <= 5u) {
+            center = screen/2 + vec2i((i32(slot) - i32(frame.plateCount)/2) * 208, 0);
+        } else {
+            let col = i32(slot % 5u);
+            let row = i32(slot / 5u);
+            center = screen/2 + vec2i((col - 2) * 212, (row * 2 - 1) * 145);
+        }
+    }
     let s = side();
     let origin = center - vec2i(i32(s / 2u));
     let pad = vec2i(i32(ceil(abs(frame.windPx))), 0);
@@ -42,12 +52,13 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     // visible rectangle is narrower and shorter than a complete cache wrap.
     let stride = 4096u / s;
     let tile = (cell.y % stride) * stride + (cell.x % stride);
-    let growth = select(0.12 + 0.88 * smoothstep(0., 1., state.age), 1., focused(slot));
-    views[slot] = View(origin, tile, growth);
+    let onto = select(clamp(state.age / 2.2, 0.0, 1.0), 1.0, focused(slot) || frame.plateGalleryMode != 0u);
+    views[slot] = View(origin, tile, onto);
     jobs.visible[atomicAdd(&jobs.visibleCount, 1u)] = slot;
     if (frame.rung == 0u) { return; }
     let bucket = u32(round(openness(g, slot) * 7.));
-    let key = vec2u(slot | (bucket << 19u) | (frame.rung << 22u), g.w >> 24u);
+    let ontoBucket = u32(round(onto * 7.0));
+    let key = vec2u(slot | (bucket << 19u) | (frame.rung << 22u), (g.w >> 24u) | (ontoBucket << 8u));
     if (any(tags[tile] != key)) {
         tags[tile] = key;
         jobs.misses[atomicAdd(&jobs.missCount, 1u)] = slot;
