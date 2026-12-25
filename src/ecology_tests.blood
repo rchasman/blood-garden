@@ -82,7 +82,7 @@ test "ecology HTTP method errors and preflights advertise only methods for that 
     let engine = GardenEngine.new(.Balanced, MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
-        for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve"] {
+        for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve", "/api/fire/ignite", "/api/fire/step"] {
             let denied = request_garden(mut h, "GET $path")?.to_str()?
             assert denied.starts_with("HTTP/1.1 405 ")
             assert denied.contains("\r\nAllow: POST, OPTIONS\r\n")
@@ -124,6 +124,28 @@ test "ecology HTTP POST routes return full gardens and inherit the current contr
             assert head.contains("X-Canopy-Shade: $shade\r\n")
             assert head.contains("X-Step: $step\r\n")
             assert head.contains("X-Masked-Legal-Pct: $masked\r\n")
+        }
+    }
+}
+
+test "ecology fire POST routes return sparse BGFR updates and reject invalid controls" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    engine.garden_buf[15] = 1
+    engine.total_tokens_decoded = 123
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for path in ["ignite?x=0", "ignite?x=nan&y=0", "ignite?x=0&y=0&radius=inf",
+                     "step?dt=-1", "step?dt=0.1&windX=bad", "step?dt=0.1&windY=1e100"] {
+            let reply = request_garden(mut h, "POST /api/fire/$path")?.to_str()?
+            assert reply.starts_with("HTTP/1.1 400 ")
+        }
+        for path in ["ignite?x=0&y=0&radius=2", "step?dt=0.1&windX=-1&windY=0.5"] {
+            let reply = request_garden(mut h, "POST /api/fire/$path")?
+            let head = std.text.from_utf8_slice(reply.view_of()[..reply.len() - 24])?
+            assert head.starts_with("HTTP/1.1 200 ")
+            assert head.contains("Content-Type: application/octet-stream\r\n")
+            assert head.contains("X-Total-Tokens: 123\r\n")
+            assert check_fire_packet(reply.view_of()[reply.len() - 24..], 1).0 == 1
         }
     }
 }
@@ -173,9 +195,13 @@ test "ecology HTTP garden response exposes measured legality and growth counters
 @timeout(ms: 180000)
 test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    e.garden_buf[15] = 1
+    let _ = e.ignite_fire(0.0, 0.0, 2.0)
+    assert e.fire.active.len() == 1
     provide { std.tasks.PoolTasks } {
         e.grow_start(1.0, 2, .Balanced)
     }
+    assert e.fire.active.is_empty() && e.fire.heat[0] == 0
     assert e.train_step == 0 && e.total_steps == TRAIN_STEPS
     assert e.retrain_counter == 1
     // An untrained head should start close to uniform over all 97 tokens.

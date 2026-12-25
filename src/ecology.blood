@@ -29,6 +29,7 @@ pub struct GardenEngine {
     masks: Vec<u16>
     habitat_buf: Vec<u8>
     garden_buf: Vec<u8>
+    fire: FireSim
     telemetry: Telemetry
     flora_json: str
     mode: SelectionMode
@@ -68,7 +69,7 @@ fn GardenEngine.new(mode: SelectionMode, seed: u64) -> GardenEngine {
     GardenEngine {
         layout: trainer.layout, weights: trainer.weights.clone(), masks: build_genus_masks(),
         habitat_buf: Vec.filled<u8>(PLANT_COUNT * 4, 0), garden_buf: Vec.filled<u8>(PLANT_COUNT * 16, 0),
-        telemetry: move telemetry, flora_json: flora_catalog_json(), mode, generation: 0,
+        fire: FireSim.new(), telemetry: move telemetry, flora_json: flora_catalog_json(), mode, generation: 0,
         trainer: move trainer, corpus_docs: move corpus_docs, tokens_buf: move tokens_buf,
         train_step: 0, total_steps: TRAIN_STEPS, retrain_counter: 0, total_tokens_decoded: 0, alive_plants: 0,
     }
@@ -147,6 +148,7 @@ fn GardenEngine.sample_unmasked(e: GardenEngine, drift_seed: u64, samples: u64) 
 
 priv fn GardenEngine.decode_garden_with_mode(mut e: GardenEngine, climate_shift_c: f32, canopy_shade: u64,
         drift_seed: u64, samples: u64, enforce_masks: bool, bare_if_illegal: bool) needs { std.tasks.Tasks } {
+    if !e.fire.active.is_empty() { e.fire = FireSim.new() }
     let generation = if e.generation == 255 { 1u8 } else { e.generation + 1 }
     let c = Conditions { climate_shift_c, canopy_shade, generation, drift_seed, enforce_masks, bare_if_illegal }
     let start = std.perf.now_ns()

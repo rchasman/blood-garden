@@ -1,0 +1,146 @@
+namespace naturgemalde
+
+fn check_fire_packet(packet: [u8], active: u64) -> (u64, u64) {
+    assert packet[0] == 66 && packet[1] == 71 && packet[2] == 70 && packet[3] == 82
+    let count = std.bytes.load_u32_le(packet, 4).to_u64()
+    let pioneers = std.bytes.load_u32_le(packet, 8).to_u64()
+    assert std.bytes.load_u32_le(packet, 12).to_u64() == active
+    assert packet.len() == 16 + count * 8 + pioneers * 20
+    (count, pioneers)
+}
+
+test "fire quenches over salt marsh and water lilies and retires steam" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    e.garden_buf[1] = 7
+    e.garden_buf[15] = 1
+    e.garden_buf[22] = 13
+    e.garden_buf[31] = 1
+    let initial = e.ignite_fire(0.0, 0.0, 2.0)
+    assert check_fire_packet(initial, 2).0 == 2
+    assert initial[20] == 0 && initial[22] == 240
+    assert check_fire_packet(e.ignite_fire(0.0, 0.0, 2.0), 2).0 == 0
+    for _ in 0..20 {
+        let p = e.step_fire(0.1, 1.0, 0.0)
+        assert check_fire_packet(p, e.fire.active.len()).1 == 0
+        assert e.fire.heat[0] == 0 && e.fire.heat[1] == 0
+        assert e.garden_buf[15] == 1 && e.garden_buf[31] == 1
+    }
+    assert e.fire.active.is_empty() && e.fire.steam[0] == 0
+    assert e.total_tokens_decoded == 0
+}
+
+test "fire spreads downwind from conifers, kills each plant once and restores masked pioneers" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let start = WORLD_W * 260 + 512
+    for slot in start..start + 12 {
+        let at = slot * 16
+        e.garden_buf[at] = 1
+        e.garden_buf[at + 1] = 1
+        e.garden_buf[at + 2] = 3
+        e.garden_buf[at + 14] = 9
+        e.garden_buf[at + 15] = 1
+    }
+    e.alive_plants = 12
+    e.garden_buf[start * 16 + 5] = 12
+    e.garden_buf[start * 16 + 6] = 10
+    let initial = e.ignite_fire(512.0, 260.0, 2.0)
+    assert check_fire_packet(initial, 3).0 == 3
+    assert e.fire.fuel[start] == 230 && e.fire.heat[start] >= 230
+    assert e.fire.heat[start + 2] >= 90 && e.fire.heat[start + 2] <= 150
+    let dead = 0u64
+    let born = 0u64
+    for tick in 0..200 {
+        let p = e.step_fire(0.1, 2.0, 0.0)
+        let (count, pioneers) = check_fire_packet(p, e.fire.active.len())
+        for i in 0..count {
+            let offset = 16 + i * 8
+            let slot = std.bytes.load_u32_le(p, offset).to_u64()
+            if (p[offset + 7] & 1) != 0 {
+                assert e.garden_buf[slot * 16 + 15] == 0
+                assert p[offset + 4] == 55 && p[offset + 5] == 245
+                dead += 1
+            }
+        }
+        for i in 0..pioneers {
+            assert tick >= 30
+            let offset = 16 + count * 8 + i * 20
+            let slot = std.bytes.load_u32_le(p, offset).to_u64()
+            let g = p.view_of()[offset + 4..offset + 20]
+            assert g[0] == 1 && g[1] == 1 && g[2] == 4 && g[3] == 7 && g[15] > 0
+            for k in 0..16u64 { assert g[k] == e.garden_buf[slot * 16 + k] }
+            for k in 0..4u64 { assert g[k] == e.habitat_buf[slot * 4 + k] }
+            let base = (g[4].to_u64() - GENUS_OFFSET) * NUM_TRAITS
+            for k in 0..NUM_TRAITS { assert (e.masks[base + k] & (1u16 << g[5 + k].to_u16())) != 0 }
+            born += 1
+        }
+        assert e.total_tokens_decoded == born * 15 && e.alive_plants == 12 + born - dead
+        if e.fire.active.is_empty() { break }
+    }
+    assert dead > 3 && born == dead && e.fire.active.is_empty()
+    assert e.fire.ash[start] == 0 && e.fire.in_active[start] == 0
+}
+
+test "fire cap keeps sparse updates unique and drains every pioneer batch" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    for slot in 0..PLANT_COUNT { e.garden_buf[slot * 16 + 15] = 1 }
+    e.alive_plants = PLANT_COUNT
+    for i in 0..7u64 {
+        let p = e.ignite_fire(40.0 + 70.0 * i.to_f32(), 50.0, 40.0)
+        let added = check_fire_packet(p, e.fire.active.len()).0
+        assert added > 0 && added <= 2453
+    }
+    assert e.fire.active.len() == 16000
+    for _ in 0..300 {
+        let p = e.step_fire(0.5, 1.0, 0.0)
+        let (_, born) = check_fire_packet(p, e.fire.active.len())
+        assert born <= 64
+        if e.fire.active.is_empty() { break }
+    }
+    assert e.fire.active.is_empty() && e.alive_plants == PLANT_COUNT
+    assert e.total_tokens_decoded == 16000 * 15
+}
+
+test "fire spreads more often downwind in dry grass than upwind or across scree" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    for i in 0..256u64 {
+        let x = 8 + (i % 64) * 16
+        let y = 8 + (i / 64) * 16
+        let center = y * WORLD_W + x
+        for slot in center - 3..=center + 3 {
+            e.garden_buf[slot * 16] = if i < 128 { 1 } else { 7 }
+            e.garden_buf[slot * 16 + 1] = 1
+            e.garden_buf[slot * 16 + 15] = 1
+        }
+        let _ = e.ignite_fire(x.to_f32(), y.to_f32(), 2.0)
+    }
+    let p = e.step_fire(0.2, 3.0, 0.0)
+    let (count, _) = check_fire_packet(p, e.fire.active.len())
+    let upwind = 0u64
+    let downwind = 0u64
+    let scree = 0u64
+    for i in 0..count {
+        let slot = std.bytes.load_u32_le(p, 16 + i * 8).to_u64()
+        if slot / WORLD_W < 32 {
+            if slot % 16 == 5 { upwind += 1 }
+            if slot % 16 == 11 { downwind += 1 }
+        } else if slot % 16 == 11 { scree += 1 }
+    }
+    assert downwind > upwind * 2 && downwind > scree * 2
+}
+
+test "fire scree and succulent foliage resist ignition more than dry grass" {
+    let g: [u8; 16] = [1,1,3,7,49,6,9,12,10,1,0,0,12,9,9,1]
+    let grass = cell_fire_props(g)
+    assert grass.0 == 189 && grass.1 == 225
+    g[0] = 7
+    let rock = cell_fire_props(g)
+    assert rock.0 >= 35 && rock.0 <= 65 && rock.1 == 45
+    g[0] = 2
+    g[10] = 11
+    assert cell_fire_props(g).1 == 55
+    g[10] = 0
+    g[1] = 7
+    assert cell_fire_props(g).1 == 25
+    g[15] = 0
+    assert cell_fire_props(g).0 == 0 && cell_fire_props(g).1 == 0
+}

@@ -32,6 +32,37 @@ pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) ->
     .Some(result)
 }
 
+priv fn fire_request(mut e: GardenEngine, ignite: bool, query: str) -> Option<Vec<u8>> {
+    let x: Option<f32> = .None
+    let y: Option<f32> = .None
+    let radius = 6.0f32
+    let dt: Option<f32> = .None
+    let wind_x = 0.0f32
+    let wind_y = 0.0f32
+    for pair in http.Form.parse(query) {
+        let value = std.num.parse_f64(pair.1) ?? { return .None }
+        let v = value.to_f32()
+        if !v.is_finite() { return .None }
+        match pair.0 {
+            "x" => { x = .Some(v) },
+            "y" => { y = .Some(v) },
+            "radius" => { radius = v },
+            "dt" => { dt = .Some(v) },
+            "windX" => { wind_x = v },
+            "windY" => { wind_y = v },
+            _ => {},
+        }
+    }
+    if ignite {
+        let .Some(cx) = x else { return .None }
+        let .Some(cy) = y else { return .None }
+        return .Some(e.ignite_fire(cx, cy, radius))
+    }
+    let .Some(seconds) = dt else { return .None }
+    if seconds <= 0.0 { return .None }
+    .Some(e.step_fire(seconds, wind_x, wind_y))
+}
+
 priv fn parse_step_query(query: str) -> Option<(u64, bool)> {
     let steps: Option<u64> = .None
     let is_final = false
@@ -178,7 +209,8 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
         }
     }
     let path = http.path(rx, req.head)
-    let mutation = path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
+    let fire = path == "/api/fire/ignite" || path == "/api/fire/step"
+    let mutation = fire || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
     let allow = if mutation { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
     if req.head.method == .Options {
         write_reply(mut tx, 204, "", b"", date, close, .None, false, allow)
@@ -192,6 +224,14 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
     if mutation {
         let query = http.query_text(rx, req.head)
+        if fire {
+            let .Some(packet) = fire_request(mut h.engine, path == "/api/fire/ignite", query) else {
+                write_reply(mut tx, 400, "text/plain", "Invalid fire controls", date, close, .None)
+                return
+            }
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
+            return
+        }
         if path == "/api/grow/step" {
             let .Some(step) = parse_step_query(query) else {
                 write_reply(mut tx, 400, "text/plain", "Invalid steps or final", date, close, .None)
