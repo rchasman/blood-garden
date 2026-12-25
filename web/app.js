@@ -127,14 +127,35 @@ function latestGenome(slot) {
   return new Uint8Array(latestGenomes.slice(offset, offset + 16));
 }
 
-function installGarden({ buffer, headers }, immediate = false, checkpoint) {
+function supportsWaves() {
+  return renderer.queueGenomes && renderer.playWave && renderer.settleWave && renderer.setTurnover;
+}
+
+let deferSnap = false;
+async function installGarden({ buffer, headers }, signal, checkpoint) {
+  signal.throwIfAborted();
+  const nextEpoch = headers.get('X-Epoch') ?? '…';
+  const growing = checkpoint !== undefined;
+  let replace = growing ? !supportsWaves() : ecology.querySelector('[value=snap]').checked;
+  let alive;
+  if (renderer.queueGenomes && !replace) {
+    deferSnap = true;
+    await renderer.queueGenomes(buffer, { signal, bytesPerFrame: 262144 });
+    signal.throwIfAborted();
+    deferSnap = growing;
+    replace = !growing && ecology.querySelector('[value=snap]').checked;
+  }
+  if (!renderer.queueGenomes || replace) {
+    if (!renderer.queueGenomes) {
+      const records = extractHabitat(buffer);
+      renderer.setHabitat(records.habitat);
+      alive = records.alive;
+    }
+    renderer.setGenomes(buffer, nextEpoch, replace);
+  }
   if (!latestGenomes) syncControls(headers);
-  epoch = headers.get('X-Epoch') ?? '…';
+  epoch = nextEpoch;
   latestGenomes = buffer;
-  const { habitat, alive } = extractHabitat(buffer);
-  renderer.setHabitat(habitat);
-  const replace = immediate || ecology.querySelector('[value=snap]').checked;
-  renderer.setGenomes(buffer, epoch, replace);
   if (replace && openPlant?.reference) renderer.renderSpecimenPlate(openPlant.genome);
   updateTelemetry(headers, alive, checkpoint);
   if (openPlant && !openPlant.reference) {
@@ -156,6 +177,7 @@ function cancelGrowth() {
   $('training').hidden = true;
   clearTimeout(debounce);
   growthAbort?.abort();
+  deferSnap = false;
   $('turbo').setAttribute('aria-pressed', 'false');
   message('');
 }
@@ -169,7 +191,7 @@ async function runStream(work, turbo = false) {
     await work(signal);
   } catch (error) {
     if (!signal.aborted) {
-      $('turbo').setAttribute('aria-pressed', 'false');
+      cancelGrowth();
       message(`${error.message}. Select Grow to retry.`);
     }
   }
@@ -182,31 +204,52 @@ function ecologyParams() {
   });
 }
 
+function successionPace(step) {
+  if (step === 0) return { span: 0.65, share: 1.0 };
+  if (step === 200) return { span: 2.2, share: 1.0 };
+  if (step === totalSteps) return { span: 3.4, share: 1.0 };
+  return { span: 1.5, share: 0.35 };
+}
+
+async function showCheckpoint(data, step, signal) {
+  await installGarden(data, signal, step);
+  signal.throwIfAborted();
+  message(step === 0 ? 'Step 0 · Bare soil' : '');
+  if (supportsWaves()) {
+    await renderer.playWave({ id: step, signal, ...successionPace(step) });
+  } else if (step <= 2000) {
+    await new Promise(resolve => setTimeout(resolve, step === 0 ? 260 : 90));
+  }
+}
+
 function runGrowthFromScratch() {
   return runStream(async signal => {
-    if (gallery || openPlant || flight || activeView !== 0) {
-      exitFocus();
-      selectView(0);
-      position(overview);
-    }
+    if (gallery || openPlant?.reference) goToView(0);
+    else if (openPlant) exitFocus();
     // An aborted start can already have reset the server. Do not reuse that model.
     trainingStep = 0;
     losses.length = 0;
     plotLoss();
     message('Preparing bare soil…');
+    const restorePace = () => renderer.setTurnover('natural');
+    if (supportsWaves()) signal.addEventListener('abort', restorePace, { once: true });
+    let data = await garden(`/api/grow/start?${ecologyParams()}`, signal);
     let step = 0;
-    for (const [index, delta] of checkpoints.entries()) {
-      const final = index === checkpoints.length - 1;
-      const url = index === 0 ? `/api/grow/start?${ecologyParams()}`
-        : `/api/grow/step?steps=${delta}&final=${final ? 1 : 0}`;
-      const data = await garden(url, signal);
+    for (const delta of checkpoints.slice(1)) {
+      signal.throwIfAborted();
+      const final = step + delta === totalSteps;
+      const url = `/api/grow/step?steps=${delta}&final=${final ? 1 : 0}`;
+      const [next] = await Promise.all([garden(url, signal), showCheckpoint(data, step, signal)]);
+      data = next;
       step += delta;
-      installGarden(data, true, step);
-      message(index === 0 ? 'Step 0 · Bare soil' : '');
-      if (step <= 2000) {
-        await new Promise(resolve => setTimeout(resolve, index === 0 ? 260 : 90));
-        if (signal.aborted) return;
-      }
+    }
+    await showCheckpoint(data, step, signal);
+    if (supportsWaves()) {
+      await renderer.settleWave({ signal });
+      signal.throwIfAborted();
+      signal.removeEventListener('abort', restorePace);
+      restorePace();
+      deferSnap = false;
     }
   });
 }
@@ -216,7 +259,7 @@ function toggleTurbo() {
   return runStream(async signal => {
     while (!signal.aborted) {
       const data = await garden('/api/burst', signal);
-      installGarden(data);
+      await installGarden(data, signal);
     }
   }, true);
 }
@@ -229,7 +272,7 @@ function queueEvolution() {
     runStream(async signal => {
       message('Updating the transect…');
       const data = await garden(`/api/evolve?${ecologyParams()}&retrain=0`, signal);
-      installGarden(data);
+      await installGarden(data, signal);
       message('');
     });
   }, 220);
@@ -254,7 +297,7 @@ function connectEcology() {
   $('turbo').onclick = toggleTurbo;
   ecology.onchange = event => {
     if (event.target.name === 'mode') runGrowthFromScratch();
-    if (event.target.name === 'pace' && event.target.value === 'snap' && latestGenomes) {
+    if (event.target.name === 'pace' && event.target.value === 'snap' && latestGenomes && !deferSnap) {
       renderer.setGenomes(latestGenomes, epoch, true);
     }
   };
