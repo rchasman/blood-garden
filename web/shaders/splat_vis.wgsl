@@ -5,7 +5,8 @@ fn stamp(slot: u32, pixel: vec2i, layer: u32) {
     atomicMax(&visibility[pixel.y * screen.x + pixel.x], (depth13 << 19u) | slot);
 }
 
-// One small, stable two-ink impression rather than four saturated dots per cell.
+// Both passes consume only cullRecruit's living prefix. Stale views and
+// atlas tiles from a previous checkpoint must never be stamped directly.
 @compute @workgroup_size(64)
 fn splatOverview(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= atomicLoad(&jobs.visibleCount)) { return; }

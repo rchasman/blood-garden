@@ -11,6 +11,7 @@ const PLATES = [
   [2,4,6,7,50, 6,9,12,10,1,0,0,12,8,8,1], // Briza media
 ];
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const smooth = t => t * t * (3 - 2 * t);
 
 function bytes(data, length) {
   const view = new Uint8Array(data);
@@ -133,8 +134,12 @@ export function createGardenRenderer(canvas, options = {}) {
       garden.pending = bytes(data, COUNT * 16).slice();
       garden.dirtyGenomes = true;
       if (immediate) {
+        // Replace every slot, including generation zero. A pinned preview or
+        // last frame's picking keys must not outlive the checkpoint.
         garden.initial = garden.pending;
         garden.active.set(garden.initial);
+        garden.custom = null;
+        garden.visibility.fill(0);
         garden.revision++;
       }
     },
@@ -388,10 +393,15 @@ function software(context, garden) {
         const col = Math.floor((cx + x - 639.5) / pitch);
         if (col < 0 || col >= 1024) continue;
         const h = worldToCell(col, row) * 4;
-        const elevation = garden.habitat[h], wet = garden.habitat[h + 1];
-        const light = bayer[((x + cx) & 3) + ((y + cy) & 3) * 4] < 5;
-        const ink = elevation <= 1 && wet >= 6 ? (light ? 1 : 7)
-          : elevation === 0 || garden.habitat[h + 2] >= 5 ? (light ? 2 : 1) : (light ? 3 : 2);
+        const elev = garden.habitat[h], moist = garden.habitat[h + 1];
+        const soil = garden.habitat[h + 2], sun = garden.habitat[h + 3];
+        const test = bayer[((x + cx) & 3) + ((y + cy) & 3) * 4];
+        // Match ground() in resolve_dither: wet channels, scree, timberline, loam.
+        let ink;
+        if (moist >= 6 && elev <= 1) ink = test < 3 ? 1 : 7;
+        else if (elev >= 6) ink = test < clamp(1 + (elev - 6) * 5 + soil + sun - moist, 2, 14) ? 5 : 4;
+        else if (elev === 5) ink = test < soil + sun - moist ? 3 : 2;
+        else ink = test < 3 + sun + soil - moist ? 2 : 1;
         pixels[y * WIDTH + x] = colour[ink];
       }
     }
@@ -405,36 +415,53 @@ function software(context, garden) {
     const seed = seedFor(slot);
     const kind = record[offset + 5], form = record[offset + 7];
     const deviation = Math.abs(state.season - record[offset + 13] - record[offset] * 0.45);
-    const bloom = focus ? 1 : clamp((3.6 - deviation) / 3.15, 0, 1);
-    const ramp = bloom > 0.15 ? record[offset + 11] * 4 : 0;
+    const bloom = focus ? 1 : smooth(clamp((3.6 - deviation) / 3.15, 0, 1));
+    const pigment = record[offset + 11];
+    const ramp = bloom > 0.15 ? pigment * 4 : 0;
     const key = (focus ? 8191 : 1 + (slot >>> 10) * 15) << 19 | slot;
-    const fade = !focus && (state.plateSlot >= 0 || state.showHabitatOverlay);
+    const neighbour = !focus && state.plateSlot >= 0;
     const sway = focus || size < 8 ? 0 : Math.sin(garden.time + (slot & 1023) * 0.43) * size * 0.035 * state.windSpeed;
-    function dot(u, v, index, shade) {
+    function dot(u, v, index, shade, porous = false) {
       const dx = Math.round(u), dy = Math.round(v);
       const px = x + dx + Math.round(sway * (0.5 - dy / size)), py = y + dy;
       if (px < 0 || px >= WIDTH || py < 0 || py >= HEIGHT) return;
-      const grain = BLUE_NOISE[((seed + dx) & 63) + (((seed >>> 8) + dy) & 63) * 64] / 256;
-      if (fade && grain < 0.83) return;
+      const grain = (BLUE_NOISE[((seed + dx) & 63) + (((seed >>> 8) + dy) & 63) * 64] + 0.5) / 256;
+      if (neighbour) {
+        const margin = smooth(clamp((Math.hypot(px - 640, py - 360) - 91) / 124, 0, 1));
+        if (grain >= 0.12 * margin) return;
+      } else if ((!focus && state.showHabitatOverlay && grain < 0.74) || (porous && grain < 0.34)) return;
       const i = py * WIDTH + px;
       visibility[i] = key;
-      pixels[i] = colour[RAMPS[index + clamp(Math.floor(shade + grain), 0, 3)]];
+      const ink = focus && index === 0 && shade > 2.52 ? 6
+        : RAMPS[index + clamp(Math.floor(shade + 1 - grain), 0, 3)];
+      pixels[i] = colour[neighbour ? 11 : ink];
     }
-    if (size === 2) {
-      dot(0, 0, 0, 1.8);
-      if (seed & 3) dot(-((seed >>> 8) & 1), -1, ramp, 1.1);
+    if (size <= 4) {
+      const flower = pigment && (seed >>> 24) < bloom * 256;
+      const variation = ((seed >>> 16) & 255) / 255;
+      const leafShade = 3 * (0.73 + 0.19 * variation);
+      const density = (pigment === 2 ? 0.38 : 0.14) + 0.16 * variation;
+      const shade = flower ? 3 * (pigment === 1 ? 0.19 : pigment === 6 ? 0.73 : 1) * density : leafShade;
+      const single = size === 2 && !(seed & 3);
+      if (!single) dot(0, size === 2 ? 0 : 1, 0, leafShade);
+      if (size === 4) dot(-1, 0, 0, leafShade, true);
+      dot(single ? 0 : ((seed >>> 8) & 1) - 1, single ? 0 : -1, flower ? pigment * 4 : 0, shade, !single && !flower);
       return;
     }
     const root = size * 0.46, head = root - size * (0.49 + record[offset + 14] / 50);
     const lean = (seed % 17 - 8) / 128;
-    for (let i = 0; i < root - head; i++) dot(i * lean, root - i, 0, 2.25);
+    for (let i = 0; i < root - head; i++) dot(i * lean, root - i, 0, focus ? 1.15 : 2.25);
     for (let k = 0; k < 6; k++) {
       const dir = k % 2 ? -1 : 1, base = size * (0.04 + k * 0.052);
       const length = size * (0.32 - k * 0.024);
       for (let t = 0; t < length; t++) {
         const w = length * (form === 12 ? 0.033 : 0.12) * Math.sin(Math.PI * t / length);
         for (let j = -Math.floor(w); j <= w; j++) {
-          dot(base * lean + dir * t, root - base - t * (0.4 + k * 0.1) + j, 0, j === 0 ? 1 : 1.9);
+          // Catch light along the midrib, with one fine cut on the lower edge.
+          let shade = j === 0 ? 1 : 1.9;
+          if (focus && j <= 0) shade = j === 0 ? 0.55 : 1.2;
+          if (focus && j > 0 && j === Math.floor(w)) shade = 2.6;
+          dot(base * lean + dir * t, root - base - t * (0.4 + k * 0.1) + j, 0, shade);
         }
       }
     }

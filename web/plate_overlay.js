@@ -100,7 +100,9 @@ export function showPlate(panel, genome16, catalog, epoch) {
   const scale = panel.querySelector('.scale');
   scale.style.setProperty('--height', `${100 * details.statureCm / extent}%`);
   scale.lastElementChild.textContent = `${extent} cm`;
-  panel.hidden = false;
-  panel.scrollTop = 0;
-  panel.querySelector('button').focus({ preventScroll: true });
+  if (panel.hidden) {
+    panel.hidden = false;
+    panel.scrollTop = 0;
+    panel.querySelector('button').focus({ preventScroll: true });
+  }
 }

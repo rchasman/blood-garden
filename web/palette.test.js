@@ -5,11 +5,19 @@ import {
   unpackGenome16, worldToCell,
 } from './palette.js';
 
-test('all 32 inks match the spec in order, with flat sRGB and linear channels', async () => {
-  const spec = await Bun.file(new URL('../docs/SPEC.md', import.meta.url)).text();
-  const palette = spec.split('## 4.')[1].split('## 5.')[0];
-  expect(INKS).toHaveLength(32);
-  expect(INKS).toEqual(palette.match(/#[0-9A-F]{6}/g));
+const expectedInks = [
+  '#090909', '#131513', '#1D211B', '#2C3129',
+  '#464B41', '#6A6B5D', '#040404', '#1A3642',
+  '#C1E696', '#81AD58', '#47783C', '#234829',
+  '#FFFDF0', '#FFE47A', '#E9AB2E', '#B5701A',
+  '#FF9675', '#F05336', '#B82F21', '#6B1C18',
+  '#FFACC4', '#E65B89', '#A72D58', '#571832',
+  '#B9C6FF', '#7987E4', '#454DA8', '#232557',
+  '#FF9BDA', '#DF4C9D', '#982668', '#4C1034',
+];
+
+test('all 32 dark inks have the expected order, sRGB and linear channels', () => {
+  expect(INKS).toEqual(expectedInks);
   for (const channels of [RGB, LINEAR_RGB]) {
     expect(channels).toBeInstanceOf(Float32Array);
     expect(channels).toHaveLength(96);
@@ -127,59 +135,154 @@ test('blue noise has mid-gray mean and less low-frequency energy than seeded whi
   expect(lowFrequencyEnergy(BLUE_NOISE)).toBeLessThan(0.1 * lowFrequencyEnergy(white));
 });
 
-test('software renderer preserves living records, wraps generations and isolates plate previews', async () => {
-  let frame;
-  let image;
-  const oldFrame = globalThis.requestAnimationFrame;
-  globalThis.requestAnimationFrame = draw => { frame = draw; return 1; };
-  const canvas = {
-    style: {},
-    getBoundingClientRect: () => ({ width: 640, height: 360 }),
-    getContext: kind => kind === '2d' ? {
-      createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
-      putImageData: data => { image = data.data; },
-    } : null,
-  };
-  const renderer = createGardenRenderer(canvas);
-  try {
-    const initial = new Uint8Array(8388608);
+function canvasTest(name, run) {
+  test(name, async () => {
+    let frame;
+    let image;
+    const oldFrame = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = draw => { frame = draw; return 1; };
+    const canvas = {
+      style: {},
+      getBoundingClientRect: () => ({ width: 640, height: 360 }),
+      getContext: kind => kind === '2d' ? {
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: data => { image = data.data; },
+      } : null,
+    };
+    const renderer = createGardenRenderer(canvas);
+    try {
+      await run(renderer, time => frame(time), () => image);
+    } finally {
+      renderer.destroy();
+      if (oldFrame) globalThis.requestAnimationFrame = oldFrame;
+      else delete globalThis.requestAnimationFrame;
+    }
+  });
+}
+
+// Pack RGBA in the same native byte order as a view over ImageData.
+const rgba = expectedInks.map(hex => new Uint32Array(Uint8Array.of(
+  ...[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), 255).buffer)[0]);
+
+function frameInks(image) {
+  const pixels = new Set(new Uint32Array(image.buffer));
+  const indices = [...pixels].map(pixel => rgba.indexOf(pixel));
+  expect(indices).not.toContain(-1);
+  return indices.sort((a, b) => a - b);
+}
+
+function uniformHabitat(cell) {
+  const habitat = new Uint8Array(524288 * 4);
+  for (let i = 0; i < habitat.length; i += 4) habitat.set(cell, i);
+  return habitat;
+}
+
+for (const zoomOctave of [0, 1]) {
+  canvasTest(`generation zero restores bare terrain at frozen mortality, k=${zoomOctave}`, async (renderer, frame, image) => {
     const slot = worldToCell(512, 256);
-    const daisy = Uint8Array.of(2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,255);
-    const orchid = Uint8Array.of(2,3,6,6,20,4,5,5,1,4,1,4,10,7,6,1);
-    initial.set(daisy, slot * 16);
-    renderer.setState({ plateSlot: slot, mortalityRate: 0 });
-    renderer.setGenomes(initial.buffer, 255, true);
-    expect((await renderer.ready).backend).toBe('canvas2d');
-    expect(renderer.getStats().visiblePlants).toBe(1);
-    expect(renderer.getCamera()).toEqual({ x: 512.5, y: 256.5, zoomOctave: 6 });
-    expect(image).toHaveLength(1280 * 720 * 4);
-    expect([...image.slice(0, 4)]).toEqual([244, 239, 226, 255]);
-    const pick = () => renderer.pickPlant(320, 209)?.genome;
-    expect(pick()).toEqual(daisy);
+    const records = new Uint8Array(524288 * 16);
+    const daisy = records.subarray(slot * 16, slot * 16 + 16);
+    daisy.set([2,4,4,5,16,1,4,8,0,4,13,1,9,8,7,0]);
+    renderer.setState({ zoomOctave, season: 8.9, mortalityRate: 0, windSpeed: 0 });
+    renderer.setHabitat(uniformHabitat(daisy.subarray(0, 4)));
+    renderer.setGenomes(records.buffer, 1, true);
+    await renderer.ready;
+    const terrain = image().slice();
+    expect(renderer.getStats().visiblePlants).toBe(0);
+    expect(renderer.pickPlant(320, 180)).toBeNull();
+
     const now = performance.now();
-    initial.set(orchid, slot * 16);
-    renderer.setGenomes(initial.buffer, 256);
+    daisy[15] = 1;
+    renderer.setGenomes(records.buffer, 200, true);
     frame(now + 250);
-    expect(pick()).toEqual(daisy);
-    renderer.setState({ mortalityRate: 1000 });
+    expect(renderer.getStats().visiblePlants).toBe(1);
+    const live = image();
+    expect(frameInks(live).some(ink => ink === 12 || ink === 13)).toBe(true);
+    const pixel = Math.floor(live.findIndex((byte, i) => byte !== terrain[i]) / 4);
+    expect(pixel).toBeGreaterThanOrEqual(0);
+    const pick = () => renderer.pickPlant((pixel % 1280) / 2, Math.floor(pixel / 1280) / 2);
+    expect(pick()?.genome).toEqual(daisy);
+
+    daisy[15] = 0;
+    renderer.setGenomes(records.buffer, 0, true);
     frame(now + 500);
-    expect(pick()).toEqual(orchid);
-    expect(renderer.getStats().recruitedTotal).toBe(1);
-    renderer.renderSpecimenPlate(daisy);
-    frame(now + 750);
-    expect(pick()).toEqual(daisy);
-    renderer.setState({ plateSlot: -1, plateGalleryMode: true });
-    frame(now + 1000);
-    expect(renderer.getStats().visiblePlants).toBe(5);
-    renderer.setState({ plateSlot: slot, plateGalleryMode: false });
-    frame(now + 1250);
-    expect(pick()).toEqual(orchid);
-    expect(renderer.pickPlant(-1, 100)).toBeNull();
-  } finally {
-    renderer.destroy();
-    if (oldFrame) globalThis.requestAnimationFrame = oldFrame;
-    else delete globalThis.requestAnimationFrame;
+    expect(renderer.getStats().visiblePlants).toBe(0);
+    expect(pick()).toBeNull();
+    expect(Bun.deepEquals(image(), terrain)).toBe(true);
+    expect(frameInks(terrain)).toEqual(zoomOctave === 0 ? [0, 1, 2] : [1, 2]);
+  });
+}
+
+canvasTest('water, loam and scree each use their own pair of terrain inks', async (renderer, frame, image) => {
+  renderer.setState({ zoomOctave: 1 });
+  await renderer.ready;
+  const now = performance.now();
+  for (const [i, [cell, inks]] of [
+    [[0, 7, 0, 5], [1, 7]],
+    [[2, 4, 4, 5], [1, 2]],
+    [[7, 3, 5, 7], [4, 5]],
+  ].entries()) {
+    renderer.setHabitat(uniformHabitat(cell));
+    frame(now + (i + 1) * 250);
+    expect(frameInks(image())).toEqual(inks);
   }
+});
+
+canvasTest('software renderer preserves living records, wraps generations and isolates plate previews', async (renderer, frame, image) => {
+  const initial = new Uint8Array(8388608);
+  const slot = worldToCell(512, 256);
+  const daisy = Uint8Array.of(2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,255);
+  const orchid = Uint8Array.of(2,3,6,6,20,4,5,5,1,4,1,4,10,7,6,1);
+  initial.set(daisy, slot * 16);
+  renderer.setState({ plateSlot: slot, mortalityRate: 0 });
+  renderer.setGenomes(initial.buffer, 255, true);
+  expect((await renderer.ready).backend).toBe('canvas2d');
+  expect(renderer.getStats().visiblePlants).toBe(1);
+  expect(renderer.getCamera()).toEqual({ x: 512.5, y: 256.5, zoomOctave: 6 });
+  expect(image()).toHaveLength(1280 * 720 * 4);
+  expect([...image().slice(0, 4)]).toEqual([9, 9, 9, 255]);
+  const pick = () => renderer.pickPlant(320, 209)?.genome;
+  expect(pick()).toEqual(daisy);
+  const now = performance.now();
+  initial.set(orchid, slot * 16);
+  renderer.setGenomes(initial.buffer, 256);
+  frame(now + 250);
+  expect(pick()).toEqual(daisy);
+  renderer.setState({ mortalityRate: 1000 });
+  frame(now + 500);
+  expect(pick()).toEqual(orchid);
+  expect(renderer.getStats().recruitedTotal).toBe(1);
+  renderer.renderSpecimenPlate(daisy);
+  frame(now + 750);
+  expect(pick()).toEqual(daisy);
+  renderer.setState({ plateSlot: -1, plateGalleryMode: true });
+  frame(now + 1000);
+  expect(renderer.getStats().visiblePlants).toBe(5);
+  const gallery = frameInks(image());
+  // Lit foliage, ivory, gold, rose and indigo must survive the plate treatment.
+  for (const ink of [8, 9, 12, 14, 21, 25]) expect(gallery).toContain(ink);
+  expect([...image().slice(0, 4)]).toEqual([9, 9, 9, 255]);
+  renderer.setState({ plateSlot: slot, plateGalleryMode: false });
+  frame(now + 1250);
+  expect(pick()).toEqual(orchid);
+  expect(renderer.pickPlant(-1, 100)).toBeNull();
+});
+
+canvasTest('an immediate reset clears a pinned specimen and its picking key', async (renderer, frame, image) => {
+  const records = new Uint8Array(524288 * 16);
+  const slot = worldToCell(512, 256);
+  const daisy = records.subarray(slot * 16, slot * 16 + 16);
+  daisy.set([2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,1]);
+  renderer.setGenomes(records, 200, true);
+  renderer.renderSpecimenPlate(daisy);
+  await renderer.ready;
+  expect(renderer.pickPlant(320, 209)?.slot).toBe(slot);
+  daisy[15] = 0;
+  renderer.setGenomes(records, 0, true);
+  expect(renderer.pickPlant(320, 209)).toBeNull();
+  frame(performance.now() + 16);
+  expect(renderer.getStats().visiblePlants).toBe(0);
+  expect(frameInks(image())).toEqual([0]);
 });
 
 const shaders = {

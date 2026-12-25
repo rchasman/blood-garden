@@ -16,6 +16,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     }
     state.age += frame.dt * frame.mortalityRate;
     if (frame.immediateRecruit != 0u) {
+        // A checkpoint replaces the entire field, including dormant soil.
+        // Never route a Step 0 reset through the living-generation ring.
         activeGenomes[slot] = next;
     } else if ((old == 0u || state.age > state.lifespan) && newer(next.w >> 24u, old)) {
         activeGenomes[slot] = next;

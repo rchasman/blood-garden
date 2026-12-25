@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { decodeSpecimenDetails, formatGenomeString, matchSpecies } from './plate_overlay.js';
+import { decodeSpecimenDetails, formatGenomeString, matchSpecies, showPlate } from './plate_overlay.js';
 
 const traits = [1, 4, 8, 0, 4, 13, 1, 9, 8, 7];
 const plant = Uint8Array.of(2, 4, 5, 6, 16, ...traits, 1);
@@ -24,6 +24,40 @@ const catalog = {
     bloom: field(8, 'Early Jun'), statureCm: [3, 4, 6, 8, 11, 15, 20, 28, 38, 52, 70, 95, 125, 160, 190, 220],
   },
 };
+
+test('opening a plate focuses close and scrolls to top, but refreshing only updates the specimen', () => {
+  const createElement = () => ({
+    append() {}, replaceChildren() {}, style: { setProperty() {} }, lastElementChild: {},
+  });
+  const nodes = {};
+  const panel = {
+    hidden: true, scrollTop: 40,
+    querySelector(selector) { return nodes[selector] ??= createElement(); },
+  };
+  let focused;
+  const close = panel.querySelector('button');
+  close.focus = () => { focused = close; };
+  const previous = globalThis.document;
+  globalThis.document = { createElement };
+  try {
+    showPlate(panel, plant, catalog, 1);
+    expect(panel.hidden).toBe(false);
+    expect(panel.scrollTop).toBe(0);
+    expect(focused).toBe(close);
+    expect(nodes.code.textContent).toBe('2456A14804d1987');
+
+    panel.scrollTop = 80;
+    focused = 'season';
+    const next = plant.slice();
+    next[14] = 6;
+    showPlate(panel, next, catalog, 2);
+    expect(nodes.code.textContent).toBe('2456A14804d1986');
+    expect([panel.scrollTop, focused]).toEqual([80, 'season']);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+});
 
 describe('species key', () => {
   test('finds the exact binomial independently of habitat, generation and catalog order', () => {

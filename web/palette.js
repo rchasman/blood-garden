@@ -1,13 +1,14 @@
-// Ink numbers are part of the renderer contract. Keep these in SPEC.md order.
+// Obsidian plate: terrain runs dark to light, pigment ramps light to dark.
+// Ink numbers, not RGB values, are the contract with the material atlas.
 export const INKS = [
-  '#F4EFE2', '#E4DAC4', '#C4B494', '#8D7B5E',
-  '#5A4B38', '#2C251E', '#161310', '#6F8B96',
-  '#BACB98', '#7E9A5A', '#4A6A38', '#273D22',
-  '#FBF9F0', '#F1DE86', '#DFA932', '#B5701A',
-  '#F0B6A2', '#DA674E', '#AF3326', '#6B1C18',
-  '#EBC0CC', '#CC6E8C', '#9B3056', '#571832',
-  '#C7CBE4', '#7E88C7', '#424B96', '#232557',
-  '#E6A6C8', '#C65595', '#8E2460', '#4C1034',
+  '#090909', '#131513', '#1D211B', '#2C3129',
+  '#464B41', '#6A6B5D', '#040404', '#1A3642',
+  '#C1E696', '#81AD58', '#47783C', '#234829',
+  '#FFFDF0', '#FFE47A', '#E9AB2E', '#B5701A',
+  '#FF9675', '#F05336', '#B82F21', '#6B1C18',
+  '#FFACC4', '#E65B89', '#A72D58', '#571832',
+  '#B9C6FF', '#7987E4', '#454DA8', '#232557',
+  '#FF9BDA', '#DF4C9D', '#982668', '#4C1034',
 ];
 
 export const RGB = new Float32Array(INKS.flatMap(hex =>

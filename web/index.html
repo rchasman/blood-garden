@@ -3,40 +3,63 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4efe2">
-  <title>Living Naturgemälde · A botanical transect</title>
+  <meta name="theme-color" content="#090909">
+  <title>Blood-Garden · 524,288 European botanical specimens</title>
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <header>
-    <h1>
-      <svg viewBox="0 0 44 56" width="42" height="54" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-        <defs>
-          <path id="ray" d="M17 12C14 8 13 2 16 2C19 2 20 8 19 12M17 5L18 11"/>
-          <g id="rays"><use href="#ray"/><use href="#ray" transform="rotate(30 18 16)"/><use href="#ray" transform="rotate(60 18 16)"/></g>
-        </defs>
-        <path d="M19 20Q26 37 17 54M20 49Q23 38 41 29Q36 31 35 36L32 36L31 40L26 41ZM21 43L15 39L12 39L11 35L7 34L3 28Q17 32 21 43M8 32L18 40M25 42L35 34"/>
-        <use href="#rays"/><use href="#rays" transform="rotate(90 18 16)"/><use href="#rays" transform="rotate(180 18 16)"/><use href="#rays" transform="rotate(270 18 16)"/>
-        <circle cx="18" cy="16" r="4.4"/><circle cx="18" cy="16" r="2.6" stroke-dasharray=".6 1.4"/><circle cx="18" cy="16" r=".7"/>
+    <div class="brand">
+      <svg viewBox="0 0 36 44" width="32" height="40" aria-hidden="true">
+        <path fill="currentColor" d="M18 0C15 10 2 19 2 28a16 16 0 0 0 32 0C34 19 21 10 18 0Z"/>
+        <path fill="#090909" d="M17 44V32Q8 31 8 23Q16 23 17 29V18h2v7Q22 19 28 19Q28 27 19 28v16Z"/>
       </svg>
-      Living Naturgemälde
-    </h1>
+      <div><h1>Blood-Garden</h1><span>524,288 flora · <mark id="params">5,408 params</mark> · pure Blood</span></div>
+    </div>
     <nav aria-label="Camera views" id="views">
-      <button aria-pressed="true" aria-keyshortcuts="1">Full Transect <small>(524k)</small></button>
+      <button aria-pressed="true" aria-keyshortcuts="1">Full Transect</button>
       <button aria-pressed="false" aria-keyshortcuts="2">Salt Marsh</button>
       <button aria-pressed="false" aria-keyshortcuts="3">Meadow</button>
       <button aria-pressed="false" aria-keyshortcuts="4">Woodland</button>
       <button aria-pressed="false" aria-keyshortcuts="5">Alpine Scree</button>
-      <button aria-pressed="false" aria-keyshortcuts="6">5 Test Plates</button>
+      <button aria-pressed="false" aria-keyshortcuts="6">5 Plates</button>
     </nav>
-    <button id="ecology-toggle" aria-expanded="false" aria-controls="ecology">
-      <svg width="19" height="18" viewBox="0 0 19 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2">
-        <path d="M0 5H4M9 5H19M0 13H10M15 13H19"/><circle cx="6.5" cy="5" r="2.5"/><circle cx="12.5" cy="13" r="2.5"/>
-      </svg>
-      Ecology
-    </button>
+    <div class="actions">
+      <button id="grow" class="primary" aria-keyshortcuts="R" title="Grow from scratch (R)" disabled>▶ Grow from scratch</button>
+      <button id="turbo" aria-pressed="false" disabled><svg viewBox="0 0 14 16" width="14" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0 1 9h5l-1 7 8-10H8z"/></svg>Turbo stream</button>
+      <button id="ecology-toggle" aria-expanded="false" aria-controls="ecology">Ecology</button>
+    </div>
   </header>
+
+  <section id="telemetry" aria-label="Live Blood telemetry">
+    <div class="metric">
+      <h2>Decode speed</h2>
+      <strong><mark id="speed">… M tok/s</mark></strong>
+      <div class="track" aria-hidden="true"><i id="speed-bar"></i></div>
+      <span id="decode">Waiting for Blood…</span>
+    </div>
+    <div class="metric">
+      <h2>Tokens decoded</h2>
+      <strong><span id="tokens">0</span> <small>tok</small></strong>
+      <div class="track" aria-hidden="true"><i id="token-bar"></i></div>
+      <span><span id="waves">0 waves</span> · <span id="epoch">Epoch …</span></span>
+    </div>
+    <div class="metric">
+      <h2>Living flora</h2>
+      <strong><small>0 →</small> <span id="count">0</span></strong>
+      <div class="track" aria-hidden="true"><i id="flora-bar"></i></div>
+      <span><b id="coverage">0.0%</b> · European specimens</span>
+    </div>
+    <div class="metric training">
+      <h2>Training <span id="loss">Loss …</span></h2>
+      <strong><span>Step <span id="step">0</span> <small>/ <span id="total-steps">20,000</span></small></span>
+        <svg id="sparkline" viewBox="0 0 100 24" role="img" aria-label="Training loss by checkpoint"><polyline points=""/></svg>
+      </strong>
+      <div class="track" aria-hidden="true"><i id="training-bar"></i></div>
+      <span id="legal">Legal … / … masked</span>
+    </div>
+  </section>
 
   <main>
     <div id="stage">
@@ -49,7 +72,7 @@
         </figcaption>
         <div id="gallery" hidden aria-label="Reference specimens"></div>
       </figure>
-      <p id="message" role="status">Preparing the transect…</p>
+      <p id="message" role="status">Preparing the European transect…</p>
     </div>
 
     <aside class="panel" id="ecology" aria-label="Live ecology" hidden>
@@ -77,7 +100,7 @@
           <label><input type="radio" name="pace" value="snap">Instant Snap</label>
         </div>
       </fieldset>
-      <button id="retrain" aria-keyshortcuts="R">Retrain Blood <kbd>R</kbd></button>
+      <button id="retrain" class="primary">Grow from scratch <kbd>R</kbd></button>
     </aside>
 
     <aside id="plate" class="panel" hidden aria-labelledby="binomial">
@@ -116,9 +139,9 @@
       </svg>
     </button>
   </section>
-  <footer aria-label="Blood and renderer telemetry">
-    <span id="count">524,288 plants</span><span id="epoch">Epoch #…</span><span id="blood">Blood: 5,408 params (21.6 KB)</span>
-    <span id="train">Train: …</span><span id="decode">Decode: …</span><span id="legal">Unmasked Legal: …</span><span id="gpu">GPU: …</span>
+  <footer>
+    <span id="train">Train: …</span><span id="gpu">Frame: …</span>
+    <span class="tips">Scroll to zoom · Drag to pan · Select a plant to inspect</span>
   </footer>
 </body>
 </html>

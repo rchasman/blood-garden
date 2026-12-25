@@ -1,0 +1,310 @@
+namespace naturgemalde
+
+test "ecology query reads browser controls and rejects malformed values" {
+    let q = parse_evolve_query("mode=wetland%5Fsurge&climate=-0.5&canopy=3&retrain=1") ?? EvolveQuery {}
+    assert q.mode == .WetlandSurge
+    assert q.climate_shift_c == -0.5
+    assert q.canopy_shade == 3
+    assert q.retrain
+    let limits = parse_evolve_query("climate=80&canopy=9") ?? EvolveQuery {}
+    assert limits.climate_shift_c == 4.0 && limits.canopy_shade == 4
+    for query in ["climate=", "climate=nan", "climate=inf", "climate=bad", "canopy=-1",
+                  "canopy=18446744073709551616", "retrain=2"] {
+        assert parse_evolve_query(query).is_none()
+    }
+    let current = EvolveQuery { climate_shift_c: 2.5, canopy_shade: 3, mode: .MeadowFire }
+    let inherited = parse_evolve_query("canopy=0&unknown=x", current) ?? EvolveQuery {}
+    assert inherited.climate_shift_c == 2.5 && inherited.canopy_shade == 0
+    assert inherited.mode == .MeadowFire && !inherited.retrain
+}
+
+test "ecology browser mutations require a local origin" {
+    assert local_origin("http://127.0.0.1:8080")
+    assert local_origin("http://localhost:3000")
+    assert local_origin("https://localhost")
+    assert !local_origin("https://localhost.example.com")
+    assert !local_origin("http://127.0.0.1:80@example.com")
+    assert !local_origin("null")
+}
+
+test "ecology static paths stay under web" {
+    assert (static_path("/") ?? "") == "web/index.html"
+    assert (static_path("/shaders/blit.wgsl") ?? "") == "web/shaders/blit.wgsl"
+    for path in ["../app.js", "/../app.js", "//app.js", "/etc/passwd", "/foo/../app.js",
+                 "/%2e%2e/app.js", "/%2Fapp.js", "/app.js%00.js", "/a\\b.js", "/app.js\x00.js"] {
+        assert static_path(path).is_none()
+    }
+}
+
+test "ecology static MIME types match the browser assets" {
+    assert mime_type("index.html") == "text/html; charset=utf-8"
+    assert mime_type("app.js") == "text/javascript; charset=utf-8"
+    assert mime_type("styles.css") == "text/css; charset=utf-8"
+    assert mime_type("shaders/common.wgsl") == "text/plain; charset=utf-8"
+    assert mime_type("data.json") == "application/json"
+    assert mime_type("data.bin") == "application/octet-stream"
+}
+
+priv fn request_garden(mut h: GardenHandler, request: str) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { http.Rejected } {
+    let rx = "$request HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let req = http.WireRequest { head: http.parse_head(rx, rx.len())?, body: std.bytes.Span { off: 0, len: 0 } }
+    let tx = std.bytes.Bytes.new()
+    dispatch_garden(mut h, req, rx, b"", true, mut tx)
+    tx
+}
+
+test "ecology query invalid step requests return 400 before training or decoding" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for query in ["", "steps=-1", "steps=x", "steps=18446744073709551616", "steps=2&final=2"] {
+            let reply = request_garden(mut h, "POST /api/grow/step?$query")?.to_str()?
+            assert reply.starts_with("HTTP/1.1 400 ")
+        }
+    }
+    assert h.engine.train_step == 0 && h.engine.telemetry.epoch == 0
+}
+
+test "ecology query malformed controls cannot mutate the active garden" {
+    let engine = GardenEngine.new(.WetlandSurge, MODEL_SEED)
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for request in ["POST /api/grow/start?climate=inf", "POST /api/evolve?climate=bad",
+                        "POST /api/evolve?canopy=-1", "POST /api/evolve?retrain=maybe"] {
+            let reply = request_garden(mut h, request)?.to_str()?
+            assert reply.starts_with("HTTP/1.1 400 ")
+        }
+    }
+    assert h.engine.telemetry.epoch == 0 && h.engine.mode == .WetlandSurge
+}
+
+test "ecology HTTP method errors and preflights advertise only methods for that resource" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve"] {
+            let denied = request_garden(mut h, "GET $path")?.to_str()?
+            assert denied.starts_with("HTTP/1.1 405 ")
+            assert denied.contains("\r\nAllow: POST, OPTIONS\r\n")
+            let preflight = request_garden(mut h, "OPTIONS $path")?.to_str()?
+            assert preflight.starts_with("HTTP/1.1 204 ")
+            assert preflight.contains("Access-Control-Allow-Methods: POST, OPTIONS\r\n")
+        }
+        let denied = request_garden(mut h, "POST /api/status")?.to_str()?
+        assert denied.starts_with("HTTP/1.1 405 ")
+        assert denied.contains("\r\nAllow: GET, HEAD, OPTIONS\r\n")
+    }
+}
+
+@timeout(ms: 180000)
+test "ecology HTTP POST routes return full gardens and inherit the current controls" {
+    let engine = GardenEngine.new(.AlpineRadiation, MODEL_SEED)
+    engine.telemetry.climate_shift_c = 1.5
+    engine.telemetry.canopy_shade = 2
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    provide { std.tasks.PoolTasks } {
+        for (path, epoch, step, shade, masked) in [
+            ("grow/start", 1u64, 0u64, 2u64, "0.0"),
+            ("grow/step?steps=1&final=0", 2, 1, 2, "0.0"),
+            ("grow/step?steps=2&final=1", 3, 3, 2, "100.0"),
+            ("burst", 4, 3, 2, "100.0"),
+            ("evolve?canopy=0", 5, 3, 0, "100.0"),
+        ] {
+            let tx = request_garden(mut h, "POST /api/$path")?
+            assert tx.len() > 8388608
+            let head = std.text.from_utf8_slice(tx.view_of()[..tx.len() - 8388608])?
+            assert head.starts_with("HTTP/1.1 200 ")
+            assert head.ends_with("\r\n\r\n")
+            assert head.contains("Content-Length: 8388608\r\n")
+            assert head.contains("Content-Type: application/octet-stream\r\n")
+            assert head.contains("X-Epoch: $epoch\r\n")
+            assert head.contains("X-Total-Tokens: ${epoch * 7864320}\r\n")
+            assert head.contains("X-Selection-Mode: alpine_radiation\r\n")
+            assert head.contains("X-Climate-Shift-C: 1.5\r\n")
+            assert head.contains("X-Canopy-Shade: $shade\r\n")
+            assert head.contains("X-Step: $step\r\n")
+            assert head.contains("X-Masked-Legal-Pct: $masked\r\n")
+        }
+    }
+}
+
+test "ecology HTTP HEAD keeps the GET length without sending a body" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    engine.garden_buf = [0, 255, 5]
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    let head = provide { std.tasks.PoolTasks } { request_garden(mut h, "HEAD /api/garden.bin")?.to_str()? }
+    assert head.starts_with("HTTP/1.1 200 ")
+    assert head.contains("Content-Length: 3\r\n")
+    assert head.ends_with("\r\n\r\n")
+    let missing = provide { std.tasks.PoolTasks } { request_garden(mut h, "HEAD /missing")?.to_str()? }
+    assert missing.starts_with("HTTP/1.1 404 ")
+    assert missing.contains("Content-Length: 9\r\n")
+    assert missing.ends_with("\r\n\r\n")
+}
+
+test "ecology HTTP garden response exposes measured legality and growth counters and frames binary data" {
+    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    engine.telemetry.unmasked_legal_pct = 95.5
+    engine.telemetry.masked_legal_pct = 100.0
+    engine.train_step = 8000
+    engine.alive_plants = 500695
+    engine.total_tokens_decoded = 15728640
+    let bytes: [u8; 3] = [0, 255, 5]
+    engine.garden_buf = [0, 255, 5]
+    let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
+    let tx = provide { std.tasks.PoolTasks } { request_garden(mut h, "GET /api/garden.bin")? }
+    let head = std.text.from_utf8_slice(tx.view_of()[..tx.len() - 3])?
+    assert head.contains("Content-Length: 3\r\n")
+    assert head.contains("X-Masked-Legal-Pct: 100.0\r\n")
+    assert head.contains("X-Unmasked-Legal-Pct: 95.5\r\n")
+    assert head.contains("X-Step: 8000\r\n")
+    assert head.contains("X-Total-Steps: 20000\r\n")
+    assert head.contains("X-Alive-Plants: 500695\r\n")
+    assert head.contains("X-Total-Tokens: 15728640\r\n")
+    let expose = head.split("Access-Control-Expose-Headers: ")[1].split("\r\n")[0]
+    for name in ["X-Step", "X-Total-Steps", "X-Alive-Plants", "X-Total-Tokens"] {
+        assert expose.contains(name)
+    }
+    assert head.ends_with("\r\n\r\n")
+    for i in 0..3 { assert tx.view_of()[tx.len() - 3 + i] == bytes[i] }
+}
+
+@timeout(ms: 180000)
+test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    provide { std.tasks.PoolTasks } {
+        e.grow_start(1.0, 2, .Balanced)
+    }
+    assert e.train_step == 0 && e.total_steps == 20000
+    assert e.retrain_counter == 1
+    assert e.telemetry.loss > 3.8 && e.telemetry.loss < 4.5
+    assert e.alive_plants < PLANT_COUNT / 20
+    assert e.total_tokens_decoded == 7864320
+    let alive = 0u64
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        if e.garden_buf[at + 15] != 0 {
+            assert e.garden_buf[at + 15] == 1
+            alive += 1
+        } else if slot % 509 == 0 {
+            let habitat = transect_habitat(slot % WORLD_W, slot / WORLD_W, 1.0, 2)
+            for k in 0..4u64 {
+                assert e.garden_buf[at + k] == habitat[k]
+                assert e.habitat_buf[slot * 4 + k] == habitat[k]
+            }
+        }
+    }
+    assert alive == e.alive_plants
+    assert e.telemetry.unmasked_legal_pct == alive.to_f64() * 100.0 / 524288.0
+}
+
+@timeout(ms: 300000)
+test "ecology growth learns legal plants across checkpoints and finishes fully masked" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let initial_loss = e.telemetry.loss
+    provide { std.tasks.PoolTasks } {
+        e.grow_step(8000, false)
+        assert e.train_step == 8000
+        assert e.telemetry.loss < initial_loss
+        assert e.telemetry.train_ms > 0.0
+        assert e.alive_plants > PLANT_COUNT / 2
+        assert e.alive_plants < PLANT_COUNT
+        let counted = 0u64
+        for slot in 0..PLANT_COUNT {
+            if e.garden_buf[slot * 16 + 15] != 0 { counted += 1 }
+        }
+        assert counted == e.alive_plants
+        assert e.telemetry.unmasked_legal_pct == counted.to_f64() * 100.0 / 524288.0
+        e.grow_step(20000, true)
+    }
+    assert e.train_step == 20000
+    assert e.weights == e.trainer.weights
+    assert e.alive_plants == 524288
+    assert e.telemetry.unmasked_legal_pct <= e.telemetry.masked_legal_pct
+    assert e.telemetry.masked_legal_pct == 100.0
+    assert e.total_tokens_decoded == 15728640
+    assert e.telemetry.epoch == 2
+    for slot in 0..PLANT_COUNT { assert e.garden_buf[slot * 16 + 15] == 2 }
+}
+
+test "ecology parallel decode matches sequential records across a chunk boundary" {
+    let model = GardenEngine.new(.Balanced, MODEL_SEED)
+    let conditions = Conditions { climate_shift_c: -0.5, canopy_shade: 2, generation: 17, drift_seed: 901 }
+    let bytes = Vec.filled<u8>((CHUNK_PLANTS + 3) * 16, 0)
+    provide { std.tasks.PoolTasks } {
+        decode_chunks(model.layout, model.weights, model.masks, conditions, mut bytes)
+    }
+    let sequential = Vec.filled<u8>(6 * 16, 0)
+    decode_range(model.layout, model.weights, model.masks, conditions, CHUNK_PLANTS - 3, mut sequential)
+    for i in 0..sequential.len() {
+        assert bytes[(CHUNK_PLANTS - 3) * 16 + i] == sequential[i]
+    }
+    assert bytes[15] == 17
+}
+
+@timeout(ms: 120000)
+test "ecology warming reuses weights, shifts the elevation bands and wraps generation" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let original = e.weights.clone()
+    e.generation = 255
+    e.telemetry.epoch = 255
+    provide { std.tasks.PoolTasks } {
+        e.evolve(2.0, 0, .Balanced, false)
+    }
+    assert e.telemetry.epoch == 256
+    assert e.generation == 1
+    assert e.telemetry.train_ms == 0.0
+    assert e.weights == original
+    assert e.garden_buf.len() == 8388608
+    assert e.habitat_buf.len() == 2097152
+    for x in 0..WORLD_W {
+        let before = transect_habitat(x, 0, 0.0, 0)
+        let after = transect_habitat(x, 0, 2.0, 0)
+        if before[0] > 0 { assert after[0] < before[0] }
+        for k in 0..FORCED_PREFIX {
+            if k > 0 { assert before[k] == after[k] }
+            assert e.habitat_buf[x * 4 + k] == after[k]
+            assert e.garden_buf[x * 16 + k] == after[k]
+        }
+        assert e.garden_buf[x * 16 + 15] == 1
+    }
+    assert e.garden_buf[8388607] == 1
+    let status = std.json.Cursor.new(e.status_json())
+    assert status.field("epoch")?.as_u64()? == 256
+    assert status.field("climateShiftC")?.as_f64()? == 2.0
+    assert status.field("canopyShade")?.as_u64()? == 0
+    assert status.field("selectionMode")?.as_str()? == "balanced"
+    assert status.field("params")?.as_u64()? == 5408
+    assert status.field("trainMs")?.as_f64()? == 0.0
+    assert status.field("decodeMs")?.as_f64()? > 0.0
+    assert status.field("tokPerSec")?.as_f64()? > 0.0
+    assert status.field("loss")?.as_f64()? > 0.0
+    assert status.field("unmaskedLegalPct")?.as_f64()? <= 100.0
+    assert status.field("maskedLegalPct")?.as_f64()? == 100.0
+    assert status.field("step")?.as_u64()? == 0
+    assert status.field("totalSteps")?.as_u64()? == 20000
+    assert status.field("alivePlants")?.as_u64()? == 524288
+    assert status.field("totalTokens")?.as_u64()? == 7864320
+}
+
+@timeout(ms: 180000)
+test "ecology burst advances the odometer and varies genomes without training" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    provide { std.tasks.PoolTasks } {
+        e.burst_decode()
+        let epoch = e.telemetry.epoch
+        let tokens = e.total_tokens_decoded
+        let before = e.garden_buf.slice(0, 16 * 64)
+        e.burst_decode()
+        assert e.telemetry.epoch == epoch + 1
+        assert e.total_tokens_decoded == tokens + 7864320
+        assert e.telemetry.train_ms == 0.0 && e.train_step == 0
+        assert e.alive_plants == 524288
+        let changed = false
+        for i in 0..64u64 {
+            if before[i * 16 + 4] != e.garden_buf[i * 16 + 4] { changed = true }
+            assert e.garden_buf[i * 16 + 15] == 2
+        }
+        assert changed
+    }
+}

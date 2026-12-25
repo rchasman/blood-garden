@@ -1,0 +1,260 @@
+namespace naturgemalde
+
+@derive(Copy)
+pub struct EvolveQuery {
+    climate_shift_c: f32 = 0.0
+    canopy_shade: u64 = 0
+    mode: SelectionMode = .Balanced
+    retrain: bool = false
+}
+
+pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) -> Option<EvolveQuery> {
+    let result = defaults
+    for pair in http.Form.parse(query) {
+        match pair.0 {
+            "climate" => {
+                let c = std.num.parse_f64(pair.1) ?? { return .None }
+                if !c.is_finite() { return .None }
+                result.climate_shift_c = std.num.clamp(c, -1.0, 4.0).to_f32()
+            },
+            "canopy" => {
+                let shade = std.num.parse_u64(pair.1) ?? { return .None }
+                result.canopy_shade = std.num.min(shade, 4u64)
+            },
+            "mode" => { result.mode = parse_selection_mode(pair.1) },
+            "retrain" => {
+                if pair.1 != "0" && pair.1 != "1" { return .None }
+                result.retrain = pair.1 == "1"
+            },
+            _ => {},
+        }
+    }
+    .Some(result)
+}
+
+priv fn parse_step_query(query: str) -> Option<(u64, bool)> {
+    let steps: Option<u64> = .None
+    let is_final = false
+    for pair in http.Form.parse(query) {
+        match pair.0 {
+            "steps" => {
+                let count = std.num.parse_u64(pair.1) ?? { return .None }
+                steps = .Some(count)
+            },
+            "final" => {
+                if pair.1 != "0" && pair.1 != "1" { return .None }
+                is_final = pair.1 == "1"
+            },
+            _ => {},
+        }
+    }
+    let .Some(count) = steps else { return .None }
+    .Some((count, is_final))
+}
+
+// A browser can submit a simple POST without preflight. Permit local UIs
+// on other ports, but not a remote page that happens to know our port.
+fn local_origin(origin: str) -> bool {
+    let parts = origin.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return false }
+    if parts[0] != "http" && parts[0] != "https" { return false }
+    if parts[1] != "//localhost" && parts[1] != "//127.0.0.1" { return false }
+    if parts.len() == 2 { return true }
+    let port = std.num.parse_u64(parts[2]) ?? 0u64
+    port > 0 && port <= 65535
+}
+
+pub fn mime_type(path: str) -> str {
+    if path.ends_with(".html") { return "text/html; charset=utf-8" }
+    if path.ends_with(".js") { return "text/javascript; charset=utf-8" }
+    if path.ends_with(".css") { return "text/css; charset=utf-8" }
+    if path.ends_with(".wgsl") { return "text/plain; charset=utf-8" }
+    if path.ends_with(".json") { return "application/json" }
+    "application/octet-stream"
+}
+
+pub fn static_path(path: str) -> Option<str> {
+    if path == "/" { return .Some("web/index.html") }
+    if !path.starts_with("/") || path.contains("//") || path.contains("/.") || path.contains("..") { return .None }
+    // Only literal ASCII asset names. Never decode escaped separators or dot segments.
+    let bytes: [u8] = path
+    for b in bytes {
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) { continue }
+        if b != 47 && b != 46 && b != 45 && b != 95 { return .None }
+    }
+    if mime_type(path) == "application/octet-stream" { return .None }
+    .Some("web$path")
+}
+
+// Preload regular assets so requests never access the filesystem or follow symlinks.
+priv fn load_assets(dir: str, mut assets: Map<str, Vec<u8>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.name.starts_with(".") { continue }
+        let file = "$dir/${entry.name}"
+        if entry.kind == .Dir {
+            load_assets(file, mut assets)?
+        } else if entry.kind == .File && mime_type(file) != "application/octet-stream" {
+            let bytes = std.sys.Fs.read(file)?
+            assets.insert(move file, move bytes)
+        }
+    }
+}
+
+priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u8],
+               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "") {
+    let r = http.begin_response(mut tx, status, date)
+    r.header(mut tx, "Access-Control-Allow-Origin", "*")
+    if close { r.header(mut tx, "Connection", "close") }
+    if !allow.is_empty() { r.header(mut tx, "Allow", allow) }
+    if status == 204 {
+        r.header(mut tx, "Access-Control-Allow-Methods", allow)
+        r.header(mut tx, "Access-Control-Allow-Headers", "Content-Type")
+        http.finish_headers(mut tx, move r)
+        return
+    }
+    r.header(mut tx, "Content-Type", mime)
+    r.header(mut tx, "Cache-Control", "no-store")
+    if engine is .Some(e) {
+        let t: view Telemetry = e.telemetry
+        r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens")
+        r.header(mut tx, "X-Epoch", "${t.epoch}")
+        r.header(mut tx, "X-Train-Ms", "${t.train_ms}")
+        r.header(mut tx, "X-Decode-Ms", "${t.decode_ms}")
+        r.header(mut tx, "X-Tok-Per-Sec", "${t.tok_per_sec}")
+        r.header(mut tx, "X-Loss", "${t.loss}")
+        r.header(mut tx, "X-Unmasked-Legal-Pct", "${t.unmasked_legal_pct}")
+        r.header(mut tx, "X-Masked-Legal-Pct", "${t.masked_legal_pct}")
+        r.header(mut tx, "X-Params", "${t.params}")
+        r.header(mut tx, "X-Climate-Shift-C", "${t.climate_shift_c}")
+        r.header(mut tx, "X-Canopy-Shade", "${t.canopy_shade}")
+        r.header(mut tx, "X-Selection-Mode", t.selection_mode)
+        r.header(mut tx, "X-Step", "${e.train_step}")
+        r.header(mut tx, "X-Total-Steps", "${e.total_steps}")
+        r.header(mut tx, "X-Alive-Plants", "${e.alive_plants}")
+        r.header(mut tx, "X-Total-Tokens", "${e.total_tokens_decoded}")
+    }
+    if head {
+        r.header(mut tx, "Content-Length", "${payload.len()}")
+        http.finish_headers(mut tx, move r)
+        return
+    }
+    // Reserve the complete binary reply, with no UTF-8 conversion or length shift.
+    let body = http.begin_body_sized(mut tx, move r, payload.len())
+    tx.push_bytes(payload)
+    http.end_response(mut tx, move body)
+}
+
+priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false) {
+    write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head)
+}
+
+struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
+
+priv fn close_handler(move state: std.sync.Mutex<GardenHandler>) {
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+// The pure http.Handler trait cannot call an effectful evolve. Its service
+// counterpart lets the reactor borrow the task pool provided by main.
+priv layer GardenService(move state: std.sync.Mutex<GardenHandler>): http.ConnHandler needs { std.tasks.Tasks } {
+    defer close_handler(move state)
+    fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        true
+    }
+
+    fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        state.with { mut h => dispatch_garden(mut h, req, rx, date, close, mut tx) }
+    }
+}
+
+fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: [u8],
+                        close: bool, mut tx: std.bytes.Bytes) needs { std.tasks.Tasks } {
+    if req.head.method == .Post || req.head.method == .Options {
+        if http.header_str_opt(req, rx, "Origin") is .Some(origin) {
+            if !local_origin(origin) {
+                write_reply(mut tx, 403, "text/plain", "Local origins only", date, close, .None)
+                return
+            }
+        }
+    }
+    let path = http.path(rx, req.head)
+    let mutation = path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
+    let allow = if mutation { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
+    if req.head.method == .Options {
+        write_reply(mut tx, 204, "", b"", date, close, .None, false, allow)
+        return
+    }
+    let head = req.head.method == .Head
+    let allowed = if mutation { req.head.method == .Post } else { req.head.method == .Get || head }
+    if !allowed {
+        write_reply(mut tx, 405, "text/plain", b"", date, close, .None, head, allow)
+        return
+    }
+    if mutation {
+        let query = http.query_text(rx, req.head)
+        if path == "/api/grow/step" {
+            let .Some(step) = parse_step_query(query) else {
+                write_reply(mut tx, 400, "text/plain", "Invalid steps or final", date, close, .None)
+                return
+            }
+            h.engine.grow_step(step.0, step.1)
+        } else if path == "/api/burst" {
+            h.engine.burst_decode()
+        } else {
+            let current = EvolveQuery {
+                climate_shift_c: h.engine.telemetry.climate_shift_c,
+                canopy_shade: h.engine.telemetry.canopy_shade, mode: h.engine.mode,
+            }
+            let .Some(q) = parse_evolve_query(query, current) else {
+                write_reply(mut tx, 400, "text/plain", "Invalid garden controls", date, close, .None)
+                return
+            }
+            if path == "/api/grow/start" {
+                h.engine.grow_start(q.climate_shift_c, q.canopy_shade, q.mode)
+            } else {
+                h.engine.evolve(q.climate_shift_c, q.canopy_shade, q.mode, q.retrain)
+            }
+        }
+        write_garden(h.engine, date, close, mut tx)
+        return
+    }
+    match path {
+        "/api/flora" => write_reply(mut tx, 200, "application/json", h.engine.flora_json, date, close, .None, head),
+        "/api/status" => write_reply(mut tx, 200, "application/json", h.engine.status_json(), date, close, .None, head),
+        "/api/habitat.bin" => write_reply(mut tx, 200, "application/octet-stream", h.engine.habitat_buf,
+                                         date, close, .Some(h.engine), head),
+        "/api/garden.bin" => write_garden(h.engine, date, close, mut tx, head),
+        _ => {
+            if static_path(path) is .Some(file) {
+                if h.assets.get_view(file) is .Some(bytes) {
+                    write_reply(mut tx, 200, mime_type(file), bytes.view_of(), date, close, .None, head)
+                    return
+                }
+            }
+            write_reply(mut tx, 404, "text/plain", "Not found", date, close, .None, head)
+        },
+    }
+}
+
+pub fn serve_garden(move engine: GardenEngine, port: u16)
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let assets = Map.new<str, Vec<u8>>()
+    load_assets("web", mut assets)?
+    let listener = http.listen(port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let bound = std.sys.Net.local_port(listener)?
+    std.sys.Net.set_nonblocking(listener, true)?
+    let raw = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: raw }
+    let reactor = http.Reactor.open(http.Config { write_ms: 120000 }, raw, 32)?
+    defer reactor.close_sockets(sockets)
+    std.sys.Stdio.write_out("Listening on http://127.0.0.1:$bound\n")?
+    let date = http.DateCache.new()
+    let state = std.sync.Mutex.new(GardenHandler { engine, assets })
+    provide { GardenService(move state) } {
+        while true {
+            reactor.wait(std.sys.Clock.now() / 1_000_000)?
+            reactor.dispatch_handler_service_sockets(sockets, date.now())?
+        }
+    }
+}
