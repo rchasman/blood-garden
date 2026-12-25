@@ -33,8 +33,8 @@ fn splatTiles(@builtin(global_invocation_id) id: vec3u) {
     let slot = jobs.visible[task.z];
     let v = views[slot];
     let p = vec2i(task.xy);
-    let ink = material(v, p);
-    if (((ink >> 12u) & 15u) != 0u) {
-        stamp(slot, v.origin + p + vec2i(sway(slot, p.y), 0), ink >> 24u);
+    let ink = grownInk(v, p);
+    if (ink != 0u) {
+        stamp(slot, v.origin + p + vec2i(sway(slot, p.y), 0), inkLayer(ink));
     }
 }

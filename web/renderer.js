@@ -42,7 +42,8 @@ export function createGardenRenderer(canvas, options = {}) {
     habitat: new Uint8Array(COUNT * 4), visibility: new Uint32Array(PIXELS),
     plates: (options.testPlates ?? PLATES).map(p => bytes(p.genome ?? p, 16)),
     custom: null, initial: null, dirtyHabitat: true, dirtyGenomes: false,
-    revision: 0, time: 0, destroyed: false,
+    revision: 0, atlasRevision: 0, time: 0, destroyed: false, turnover: 0, waveId: 0,
+    waveAge: 0, waveSpan: 0, waveShare: 1, growthDt: 0, publishing: false,
   };
   if (!garden.plates.length || garden.plates.length > 10) throw new RangeError('Expected 1 to 10 gallery genomes');
   setState(options.state ?? {});
@@ -75,23 +76,89 @@ export function createGardenRenderer(canvas, options = {}) {
     };
   }
 
+  let upload, wave;
+  function operation(signal, assign) {
+    return new Promise((resolve, reject) => {
+      function finish(error) {
+        signal?.removeEventListener('abort', abort);
+        assign(null);
+        if (error) reject(error);
+        else resolve();
+      }
+      function abort() {
+        if (wave?.abort === abort) garden.turnover = 0;
+        finish(signal?.reason ?? new DOMException('Cancelled', 'AbortError'));
+      }
+      if (garden.destroyed || signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      assign({ finish, abort });
+    });
+  }
+  function queueGenomes(data, { signal, bytesPerFrame = 262144 } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const source = bytes(data, COUNT * 16);
+    const chunk = Math.floor(bytesPerFrame / 16) * 16;
+    if (!Number.isFinite(chunk) || chunk < 16) throw new RangeError('Expected at least one genome per frame');
+    upload?.abort();
+    return operation(signal, job => { upload = job && { ...job, source, chunk, offset: 0 }; });
+  }
+  function setTurnover(mode) {
+    const index = ['natural', 'wave', 'snap'].indexOf(mode);
+    if (index < 0) throw new RangeError('Unknown turnover mode');
+    wave?.abort();
+    garden.turnover = index;
+    garden.modeChanged = true;
+  }
+  function playWave({ id = garden.waveId + 1, span, share = 1, signal }) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    setTurnover('wave');
+    Object.assign(garden, { waveAge: 0, waveId: id, waveSpan: Math.max(0, span), waveShare: clamp(share, 0, 1) });
+    return operation(signal, job => { wave = job && { ...job, until: garden.waveSpan }; });
+  }
+  function settleWave({ signal } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    setTurnover('wave');
+    garden.waveAge = Math.max(garden.waveAge, garden.waveSpan);
+    return operation(signal, job => { wave = job && { ...job, until: garden.waveAge + 0.8 }; });
+  }
   function draw(now) {
     if (garden.destroyed) return;
     const elapsed = last === undefined ? 0 : (now - last) / 1000;
     last = now;
-    const dt = Math.min(0.25, elapsed);
+    const dt = clamp(elapsed, 0, 0.25);
     if (elapsed > 0) {
       stats.frameMs = stats.frameMs ? stats.frameMs * 0.9 + elapsed * 100 : elapsed * 1000;
       stats.fps = 1000 / stats.frameMs;
     }
     garden.time += dt;
+    garden.growthDt = Math.min(dt, 1 / 30);
+    if (wave) {
+      garden.waveAge += dt;
+      if (garden.waveAge >= wave.until) wave.finish();
+    }
+    if (upload && !garden.dirtyGenomes) {
+      const { source, offset, chunk } = upload;
+      const end = Math.min(source.length, offset + chunk);
+      backend.upload(offset, source.subarray(offset, end));
+      upload.offset = end;
+      if (end === source.length) {
+        garden.pending = source;
+        garden.publishing = true;
+        upload.finish();
+      }
+    }
     const { x, y, zoomOctave } = camera(state);
     const pitch = 1.25 * 2 ** zoomOctave;
     stats.rung = Math.round(zoomOctave);
     const cx = Math.round(x * pitch), cy = Math.round(y * pitch);
     place(x * pitch - cx, y * pitch - cy);
+    if (garden.publishing || garden.dirtyGenomes) {
+      garden.pendingWords = new Uint32Array(garden.pending.buffer, garden.pending.byteOffset, COUNT * 4);
+    }
     backend.draw({ dt, pitch, cx, cy, placement });
     garden.initial = null;
+    garden.publishing = false;
+    garden.modeChanged = false;
     garden.dirtyGenomes = garden.dirtyHabitat = false;
     request = globalThis.requestAnimationFrame?.(draw);
   }
@@ -129,6 +196,7 @@ export function createGardenRenderer(canvas, options = {}) {
     state.pointerY = clamp(state.pointerY, 0, 1);
     state.plateSlot = clamp(Math.trunc(state.plateSlot), -1, COUNT - 1);
     state.mortalityRate = Math.max(0, state.mortalityRate);
+    if (plateGalleryMode !== state.plateGalleryMode || (garden.custom && plateSlot !== state.plateSlot)) garden.atlasRevision++;
     if (plateSlot !== state.plateSlot) garden.custom = null;
     if (plateSlot !== state.plateSlot || plateGalleryMode !== state.plateGalleryMode) garden.revision++;
   }
@@ -147,17 +215,17 @@ export function createGardenRenderer(canvas, options = {}) {
       : garden.active.subarray(slot * 16, slot * 16 + 16);
     if (!record?.[15]) return null;
     return { slot, ...cellToWorld(slot), genome: record.slice(),
-      habitat: garden.habitat.slice(slot * 4, slot * 4 + 4) };
+      habitat: habitatSource(garden, slot).slice() };
   }
 
   return {
-    ready, setState, pickPlant, canvasToFrame,
+    ready, setState, pickPlant, canvasToFrame, queueGenomes, playWave, settleWave, setTurnover,
     setHabitat(data) {
       garden.habitat = bytes(data, COUNT * 4).slice();
       garden.dirtyHabitat = true;
     },
     setGenomes(data, epoch, immediate = false) {
-      // Epoch is telemetry; the wire record's generation governs recruitment.
+      upload?.abort();
       garden.pending = bytes(data, COUNT * 16).slice();
       garden.dirtyGenomes = true;
       if (immediate) {
@@ -165,6 +233,7 @@ export function createGardenRenderer(canvas, options = {}) {
         // last frame's picking keys must not outlive the checkpoint.
         garden.initial = garden.pending;
         garden.active.set(garden.initial);
+        if (garden.custom) garden.atlasRevision++;
         garden.custom = null;
         garden.visibility.fill(0);
         garden.revision++;
@@ -177,15 +246,24 @@ export function createGardenRenderer(canvas, options = {}) {
       const slot = worldToCell(clamp(Math.floor(state.cameraX), 0, 1023), clamp(Math.floor(state.cameraY), 0, 511));
       setState({ plateSlot: state.plateSlot < 0 ? slot : state.plateSlot, plateGalleryMode: false });
       garden.custom = record.slice();
+      garden.atlasRevision++;
       garden.revision++;
     },
     destroy() {
       if (garden.destroyed) return;
       garden.destroyed = true;
+      upload?.abort();
+      wave?.abort();
       globalThis.cancelAnimationFrame?.(request);
       backend?.destroy();
     },
   };
+}
+
+function habitatSource(garden, slot) {
+  const at = slot * 16;
+  if (garden.pendingWords?.[slot * 4 + 3]) return garden.pending.subarray(at, at + 4);
+  return garden.habitat.subarray(slot * 4, slot * 4 + 4);
 }
 
 async function shaders(device) {
@@ -214,11 +292,13 @@ async function webGPU(canvas, context, device, garden) {
   const buffer = (label, size, usage = storage) => device.createBuffer({ label, size, usage });
   const texture = (label, width, height, format) => device.createTexture({ label, size: [width, height],
     format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }).createView();
-  // Frame: five 16-byte rows, ten gallery genomes, and one independent preview.
-  const params = new ArrayBuffer(256);
+  // Five header rows, ten gallery genomes, one preview and two lifecycle rows.
+  const params = new ArrayBuffer(288);
   const frame = buffer('Frame', params.byteLength, uniform);
   const active = buffer('activeGenomes', COUNT * 16);
-  const pending = buffer('pendingGenomes', COUNT * 16);
+  // Bind the completed upload atomically. Partial and cancelled rows stay invisible.
+  const checkpoints = [buffer('pendingGenomes', COUNT * 16), buffer('stagedGenomes', COUNT * 16)];
+  let published = 0;
   const jobs = buffer('Jobs', 28 + COUNT * 8);
   const tags = buffer('Atlas tags', 1024 * 1024 * 8);
   const indirect = buffer('Dispatches', 24, B.STORAGE | B.INDIRECT);
@@ -231,8 +311,8 @@ async function webGPU(canvas, context, device, garden) {
   const placement = buffer('Placement', 16, uniform);
   // Binding numbers mirror common.wgsl. Each auto layout sees just the
   // resources statically referenced by that particular entry point.
-  const bindings = [frame, active, pending, buffer('plantState', COUNT * 16),
-    buffer('Views', COUNT * 16), jobs, tags, indirect, atlas, atlas, visibility,
+  const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
+    buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
     habitat, noise, inks, resolved];
   const write = (buffer, data) => device.queue.writeBuffer(buffer, 0, data);
   const colours = new Float32Array(128);
@@ -245,12 +325,13 @@ async function webGPU(canvas, context, device, garden) {
   async function compute(module, entryPoint, indices) {
     const pipeline = await device.createComputePipelineAsync({ label: entryPoint, layout: 'auto',
       compute: { module, entryPoint } });
-    const group = device.createBindGroup({ label: entryPoint, layout: pipeline.getBindGroupLayout(0),
+    const bind = checkpoint => device.createBindGroup({ label: entryPoint, layout: pipeline.getBindGroupLayout(0),
       entries: indices.map(binding => {
-        const b = bindings[binding];
+        const b = binding === 2 ? checkpoint : bindings[binding];
         return { binding, resource: b === atlas || b === resolved ? b : { buffer: b } };
       }) });
-    passes[entryPoint] = { pipeline, group };
+    const groups = indices.includes(2) ? checkpoints.map(bind) : [bind()];
+    passes[entryPoint] = { pipeline, groups };
   }
   device.pushErrorScope('validation');
   await Promise.all([
@@ -259,7 +340,7 @@ async function webGPU(canvas, context, device, garden) {
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,4,5,9,10,11,12,13,14]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14]),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -274,7 +355,7 @@ async function webGPU(canvas, context, device, garden) {
   // Never stall a frame for picking or telemetry. Read back the winning slots,
   // not a CPU approximation to the jitter, occlusion and scanline movement.
   const read = buffer('Picking', 12 + PIXELS * 4 + COUNT * 16, B.MAP_READ | B.COPY_DST);
-  let lastRead = -Infinity, revision = -1, rung = -1, copiedRecruits = 0;
+  let lastSnap, lastRead = -Infinity, revision = -1, rung = -1, copiedRecruits = 0;
   function sample(encoder) {
     if (read.mapState !== 'unmapped' || garden.time - lastRead < 0.12) return;
     lastRead = garden.time;
@@ -309,28 +390,38 @@ async function webGPU(canvas, context, device, garden) {
   function draw({ dt, pitch, cx, cy, placement: transform }) {
     const wind = clamp(state.windSpeed, -3, 3) * (2 << stats.rung) * 0.035;
     new Float32Array(params).set([cx, cy, pitch, state.season, garden.time, dt, state.mortalityRate, wind]);
-    new Uint32Array(params, 32).set([stats.rung, +!!garden.initial, state.plateSlot,
+    new Uint32Array(params, 32).set([stats.rung, +garden.publishing, state.plateSlot,
       +!!state.plateGalleryMode, +!!state.showHabitatOverlay, +!!garden.custom, state.lightMode, garden.plates.length]);
     new Float32Array(params, 64, 2).set([state.pointerX, state.pointerY]);
     if (garden.custom) new Uint8Array(params, 240).set(garden.custom);
+    new Float32Array(params, 256, 4).set([garden.growthDt, garden.waveAge, garden.waveSpan, garden.waveShare]);
+    const side = 2 << stats.rung;
+    new Uint32Array(params, 272, 4).set([garden.initial ? 2 : garden.turnover, garden.waveId,
+      Math.max(1, Math.floor(1048576 / (side * side))), 0]);
     write(frame, params);
     write(placement, transform);
     if (garden.dirtyHabitat) write(habitat, garden.habitat);
-    if (garden.dirtyGenomes) write(pending, garden.initial ?? garden.pending);
+    if (garden.publishing) published ^= 1;
+    if (garden.dirtyGenomes) write(checkpoints[published], garden.initial ?? garden.pending);
+    if (garden.turnover === 2 && !garden.publishing && !garden.initial && garden.pending !== lastSnap) {
+      lastSnap = garden.pending;
+      copiedRecruits = -1;
+      lastRead = -Infinity;
+    }
     const encoder = device.createCommandEncoder();
     encoder.clearBuffer(jobs, 0, 8);
     encoder.clearBuffer(jobs, 12, 16); // Selected bounds, after the cumulative recruit counter.
-    if (rung !== stats.rung || revision !== garden.revision) {
+    if (rung !== stats.rung || revision !== garden.atlasRevision) {
       encoder.clearBuffer(tags);
-      revision = garden.revision;
+      revision = garden.atlasRevision;
       rung = stats.rung;
       lastRead = -Infinity;
     }
     function run(label, x, y = 1) {
-      const { pipeline, group } = passes[label];
+      const { pipeline, groups } = passes[label];
       const pass = encoder.beginComputePass({ label });
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, group);
+      pass.setBindGroup(0, groups[published] ?? groups[0]);
       if (x === 'indirect') pass.dispatchWorkgroupsIndirect(indirect, y);
       else pass.dispatchWorkgroups(x, y);
       pass.end();
@@ -355,9 +446,13 @@ async function webGPU(canvas, context, device, garden) {
     device.queue.submit([encoder.finish()]);
     collect?.();
     // Both API calls may have arrived before ready resolved.
-    if (garden.initial && garden.initial !== garden.pending) write(pending, garden.pending);
+    if (garden.initial && garden.initial !== garden.pending) write(checkpoints[published], garden.pending);
   }
-  return { draw, limit: device.limits.maxTextureDimension2D, destroy() { context.unconfigure(); device.destroy(); } };
+  return {
+    draw, limit: device.limits.maxTextureDimension2D,
+    upload: (offset, chunk) => device.queue.writeBuffer(checkpoints[1 - published], offset, chunk),
+    destroy() { context.unconfigure(); device.destroy(); },
+  };
 }
 
 // Small deterministic drypoint fallback. Paint directly into a virtual pixel
@@ -377,6 +472,9 @@ function software(canvas, garden) {
   const colour = INKS.map((_, i) => new Uint32Array(Uint8Array.of(
     ...RGB.slice(i * 3, i * 3 + 3).map(c => Math.round(c * 255)), 255).buffer)[0]);
   const deaths = new Float32Array(COUNT);
+  const born = new Float32Array(COUNT).fill(-8);
+  const fading = new Float32Array(COUNT);
+  let clock = 0;
   const bayer = [0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5];
   const light = new Float32Array(PIXELS);
   let age = 0, last = -1, waiting = false;
@@ -402,30 +500,43 @@ function software(canvas, garden) {
     context.putImageData(output, 0, 0);
   }
 
+  function growth(slot, seed) {
+    return clamp((clock - born[slot]) / (4.5 + 3 * (seed >>> 16) / 65535), 0, 1);
+  }
   function advance() {
     if (garden.initial) {
       age = 0;
-      for (let i = 0; i < COUNT; i++) {
-        const seed = seedFor(i);
-        deaths[i] = (11 + (seed & 255) * 48 / 255) * (1 - (seed >>> 16) / 65536);
-      }
+      born.fill(-8);
+      fading.fill(0);
+      for (let i = 0; i < COUNT; i++) deaths[i] = 12 + (seedFor(i) & 255) * 48 / 255;
     }
-    waiting ||= garden.dirtyGenomes && garden.pending !== garden.initial;
-    if (!waiting || !garden.pending) return;
+    waiting ||= garden.modeChanged || garden.publishing || (garden.dirtyGenomes && garden.pending !== garden.initial);
+    if (!waiting || !garden.pending || garden.publishing) return;
     waiting = false;
+    const snap = garden.turnover === 2, wave = garden.turnover === 1;
     for (let i = 0; i < COUNT; i++) {
       const at = i * 16;
       const old = active[at + 15], next = garden.pending[at + 15];
-      if (old === next) continue;
-      if (!next) {
-        active.set(garden.pending.subarray(at, at + 16), at);
-        continue;
+      if (!old && !next) continue;
+      if (!snap && !wave && old && next && (next + 255 - old) % 255 > 127) continue;
+      let changed = !old || !next;
+      for (let j = 0; !changed && j < 15; j++) changed = active[at + j] !== garden.pending[at + j];
+      if (!changed && !snap) continue;
+      const seed = seedFor(i);
+      if (wave && !fading[i]) {
+        if (old && seedFor(i ^ garden.waveId) / 4294967296 > garden.waveShare) continue;
+        if (garden.waveAge < garden.waveSpan * seed / 4294967296) { waiting = true; continue; }
       }
-      if (old && (next + 255 - old) % 255 > 127) continue;
-      if (old && age <= deaths[i]) { waiting = true; continue; }
+      if (old && !snap) {
+        if (growth(i, seed) < 0.85 || (!wave && age < deaths[i])) { waiting = true; continue; }
+        fading[i] ||= clock + 0.9;
+        if (clock < fading[i]) { waiting = true; continue; }
+      }
       active.set(garden.pending.subarray(at, at + 16), at);
-      deaths[i] = age + 12 + (seedFor(i) & 255) * 48 / 255;
-      stats.recruitedTotal++;
+      fading[i] = 0;
+      born[i] = snap ? -8 : clock;
+      deaths[i] = age + 12 + (seed & 255) * 48 / 255;
+      if (next && !snap) stats.recruitedTotal++;
     }
   }
 
@@ -438,9 +549,12 @@ function software(canvas, garden) {
       for (let x = 0; x < WIDTH; x++) {
         const col = Math.floor((cx + x - 639.5) / pitch);
         if (col < 0 || col >= 1024) continue;
-        const h = worldToCell(col, row) * 4;
-        const elev = garden.habitat[h], moist = garden.habitat[h + 1];
-        const soil = garden.habitat[h + 2], sun = garden.habitat[h + 3];
+        const slot = worldToCell(col, row);
+        const live = garden.pendingWords?.[slot * 4 + 3];
+        const data = live ? garden.pending : garden.habitat;
+        const h = slot * (live ? 16 : 4);
+        const elev = data[h], moist = data[h + 1], soil = data[h + 2], sun = data[h + 3];
+        if (state.lightMode === 4) light[y * WIDTH + x] = smooth(clamp((5 - elev) / 4, 0, 1)) * smooth(clamp((moist - 2) / 5, 0, 1));
         const test = bayer[((x + cx) & 3) + ((y + cy) & 3) * 4];
         // Match ground() in resolve_dither: wet channels, scree, timberline, loam.
         let ink;
@@ -453,37 +567,27 @@ function software(canvas, garden) {
     }
   }
 
-  // The same screen-height coordinates and thresholds as resolve_dither. Keep
-  // the scalar field for the second pass so stems and paper share one light.
-  function atmosphere() {
+  function atmosphere(cx, cy, pitch) {
     const mode = state.lightMode, t = garden.time;
     if (mode < 2) return;
     const lampX = state.pointerX * WIDTH, lampY = state.pointerY * HEIGHT;
-    const drift = 0.022 * Math.sin(t * 0.34);
+    const radius = clamp(4 * pitch, 72, 240);
     for (let y = 0; y < HEIGHT; y++) {
-      const v = (y + 0.5) / HEIGHT;
+      const v = (cy + y - 359.5) / pitch;
       for (let x = 0; x < WIDTH; x++) {
-        const i = y * WIDTH + x, u = (x + 0.5) / HEIGHT;
-        const grain = (BLUE_NOISE[(x & 63) + (y & 63) * 64] + 0.5) / 256;
+        const i = y * WIDTH + x, u = (cx + x - 639.5) / pitch;
+        const grain = (BLUE_NOISE[((x + cx) & 63) + ((y + cy) & 63) * 64] + 0.5) / 256;
         if (mode === 2) {
-          const q = u + 0.52 * v + drift;
-          const band = Math.sin(18 * q + t * 0.14) + 0.48 * Math.sin(41 * q - t * 0.23) + 0.19 * Math.cos(127 * q);
-          light[i] = smooth(clamp((band - 0.25) / 1.15, 0, 1)) * (1 - 0.75 * v);
-          const test = (bayer[(x & 3) + (y & 3) * 4] + 0.5) / 16;
-          if (0.58 * grain + 0.42 * test < light[i] * 0.52) pixels[i] = colour[13];
+          const cloud = Math.sin(u * 0.16 - t * 0.23) + Math.cos(v * 0.23 + t * 0.11) + 0.47 * Math.sin((u + v) * 0.48);
+          light[i] = smooth(clamp(0.5 + 0.32 * cloud, 0, 1));
+          if (grain > 0.35 + light[i] * 0.65) pixels[i] = colour[0];
         } else if (mode === 3) {
-          light[i] = 1 / (1 + ((lampX - x) ** 2 + (lampY - y) ** 2) / (126 * 126));
-          if (light[i] > 0.9985) pixels[i] = colour[12];
-          else if (grain < light[i] * 0.68) pixels[i] = colour[light[i] > 0.58 ? 13 : 15];
+          light[i] = 1 / (1 + ((lampX - x) ** 2 + (lampY - y) ** 2) / (radius * radius));
+          if (grain < 0.085 * light[i] ** 2) pixels[i] = colour[grain < 0.014 * light[i] ? 13 : 15];
+          else if (grain > 0.33 + 0.67 * light[i]) pixels[i] = colour[0];
         } else if (mode === 4) {
-          const h = v + 0.05 * Math.sin(u * 6 + t * 0.18) + 0.024 * Math.cos(u * 13 - t * 0.24);
-          light[i] = 0.62 * smooth(clamp((h - 0.24) / 0.64, 0, 1)) * (0.67 + 0.33 * Math.sin(23 * h));
-          if (grain < light[i]) pixels[i] = colour[grain < 0.09 * light[i] ? 24 : 7];
-        } else {
-          const d = Math.sqrt((u - 1.48) ** 2 + (v - 0.25) ** 2) - 0.164;
-          const halo = Math.exp(-Math.abs(d) * 14) * smooth(clamp(1 + d / 0.008, 0, 1));
-          pixels[i] = colour[grain < halo * 1.35 ? 16 + Math.floor(3 * (1 - halo) + 1 - grain) : 0];
-        }
+          if (grain < light[i] * 0.52) pixels[i] = colour[grain < light[i] * 0.045 ? 24 : 7];
+        } else if (grain < 0.56 && pixels[i] !== colour[7]) pixels[i] = colour[0];
       }
     }
   }
@@ -496,7 +600,9 @@ function software(canvas, garden) {
     const seed = seedFor(slot);
     const kind = record[offset + 5], form = record[offset + 7];
     const deviation = Math.abs(state.season - record[offset + 13] - record[offset] * 0.45);
-    const bloom = focus ? 1 : smooth(clamp((3.6 - deviation) / 3.15, 0, 1));
+    const onto = focus ? 1 : growth(slot, seed);
+    const wither = !focus && fading[slot] ? smooth(clamp(1 - (fading[slot] - clock) / 0.9, 0, 1)) : 0;
+    const bloom = focus ? 1 : smooth(clamp((3.6 - deviation) / 3.15, 0, 1)) * smooth(clamp((onto - 0.64) / 0.34, 0, 1));
     const pigment = record[offset + 11];
     const ramp = bloom > 0.15 ? pigment * 4 : 0;
     const key = (focus ? 8191 : 1 + (slot >>> 10) * 15) << 19 | slot;
@@ -507,6 +613,7 @@ function software(canvas, garden) {
       const px = x + dx + Math.round(sway * (0.5 - dy / size)), py = y + dy;
       if (px < 0 || px >= WIDTH || py < 0 || py >= HEIGHT) return;
       let grain = (BLUE_NOISE[((seed + dx) & 63) + (((seed >>> 8) + dy) & 63) * 64] + 0.5) / 256;
+      if (grain < wither || (size <= 4 && grain >= smooth(clamp(onto / 0.3, 0, 1)))) return;
       if (!neighbour && ((!focus && state.showHabitatOverlay && grain < 0.74) || (porous && grain < 0.34))) return;
       const i = py * WIDTH + px;
       visibility[i] = key;
@@ -527,22 +634,18 @@ function software(canvas, garden) {
           break;
         case 2:
           shade += 0.66 - 2.4 * light[i];
-          grain = 0.58 * grain + 0.42 * (bayer[(px & 3) + (py & 3) * 4] + 0.5) / 16;
           break;
         case 3:
-          if (light[i] > 0.9985) highlight = 12;
-          else if (organ === 2 && shade <= 1 && grain < light[i] * 0.86) highlight = 13;
+          if (organ === 2 && shade <= 1 && grain < light[i] * 0.86) highlight = 13;
           shade += 1.8 - 3.6 * light[i];
           break;
         case 4:
           if (organ === 6) highlight = 12;
           else if (grain < light[i] * 0.32) highlight = grain < light[i] * 0.09 ? 24 : 7;
-          index = 20;
           shade += 0.55;
           break;
         case 5:
-          index = 12;
-          shade = 3;
+          shade += index === 4 ? 0.32 : 0.84;
           break;
       }
       if (neighbour) shade = 3 - (3 - clamp(shade, 0, 3)) * 0.76;
@@ -551,7 +654,7 @@ function software(canvas, garden) {
     if (size <= 4) {
       const flower = pigment && (seed >>> 24) < bloom * 256;
       const variation = ((seed >>> 16) & 255) / 255;
-      const leafShade = 3 * (0.73 + 0.19 * variation);
+      const leafShade = 3 * (0.21 + (0.52 + 0.19 * variation) * smooth(clamp((onto - 0.1) / 0.4, 0, 1)));
       const density = (pigment === 2 ? 0.38 : 0.14) + 0.16 * variation;
       const shade = flower ? 3 * (pigment === 1 ? 0.19 : pigment === 6 ? 0.73 : 1) * density : leafShade;
       const single = size === 2 && !(seed & 3);
@@ -563,12 +666,18 @@ function software(canvas, garden) {
     // Slot DNA rotates the corolla and varies internodes and blade lengths,
     // independent of camera, wind, or the record's generation byte.
     const dna = (seed >>> 8) / 0x1000000;
-    const root = size * 0.46, head = root - size * (0.46 + record[offset + 14] / 50 + 0.06 * dna);
+    const root = size * 0.46, head = root - size * (0.46 + record[offset + 14] / 50 + 0.06 * dna) * smooth(clamp((onto - 0.08) / 0.58, 0, 1));
+    const sprout = size * 0.11 * smooth(clamp(onto / 0.14, 0, 1)) * (1 - smooth(clamp((onto - 0.28) / 0.17, 0, 1)));
+    for (let t = 0; t < sprout; t++) {
+      dot(t, root - t * 0.65, 0, 0.9);
+      dot(-t, root - t * 0.65, 0, 0.9);
+    }
     const lean = (seed % 17 - 8) / 128;
     for (let i = 0; i < root - head; i++) dot(i * lean, root - i, 0, focus ? 1.15 : 2.25);
     for (let k = 0; k < 6; k++) {
       const dir = k % 2 ? -1 : 1, base = size * (0.04 + k * 0.052);
-      const length = size * (0.32 - k * 0.024) * (0.92 + ((seed >>> (k * 4)) & 15) / 100);
+      if (base > root - head) continue;
+      const length = smooth(clamp((onto - 0.12 - k * 0.045) / 0.26, 0, 1)) * size * (0.32 - k * 0.024) * (0.92 + ((seed >>> (k * 4)) & 15) / 100);
       for (let t = 0; t < length; t++) {
         const w = length * (form === 12 ? 0.033 : 0.12) * Math.sin(Math.PI * t / length);
         for (let j = -Math.floor(w); j <= w; j++) {
@@ -580,17 +689,19 @@ function software(canvas, garden) {
         }
       }
     }
+    const sigma = smooth(clamp((onto - 0.42) / 0.32, 0, 1));
+    if (!sigma) return;
     const umbel = kind === 2 || kind === 3;
     const clusters = umbel ? 11 : form === 5 ? 3 : kind > 3 ? 8 : 1;
     for (let j = 0; j < clusters; j++) {
       const t = j / clusters, dir = form === 3 || j % 2 ? 1 : -1;
-      const u = size * (umbel ? (t - 0.45) * 0.68 : clusters === 1 ? 0 : dir * (0.06 + t * 0.16));
-      const v = head + size * (umbel ? (t - 0.45) ** 2 * 0.38 : 0.35 * t);
+      const u = size * sigma * (umbel ? (t - 0.45) * 0.68 : clusters === 1 ? 0 : dir * (0.06 + t * 0.16));
+      const v = head + size * sigma * (umbel ? (t - 0.45) ** 2 * 0.38 : 0.35 * t);
       const node = umbel ? head + size * 0.25 : v + Math.abs(u) * 0.5;
       const stem = (root - node) * lean;
       const steps = Math.max(1, Math.ceil(Math.hypot(u, v - node)));
       for (let k = 0; k < steps; k++) dot(stem + u * k / steps, node + (v - node) * k / steps, 0, 1.8);
-      const radius = Math.max(1, Math.round(size * (clusters === 1 ? 0.2 : form === 5 ? 0.115 : 0.056) * (0.4 + 0.6 * bloom)));
+      const radius = Math.max(1, Math.round(size * sigma * (clusters === 1 ? 0.2 : form === 5 ? 0.115 : 0.056) * (0.4 + 0.6 * bloom)));
       for (let a = -radius; a <= radius; a++) for (let b = -radius; b <= radius; b++) {
         const d = Math.hypot(a, b) / radius;
         const teeth = kind === 1 ? 18 : form === 2 ? 4 : 5;
@@ -625,7 +736,7 @@ function software(canvas, garden) {
   function reticle() {
     function tick(x, y) {
       if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return;
-      pixels[y * WIDTH + x] = colour[state.lightMode === 5 ? 17 : 12];
+      pixels[y * WIDTH + x] = colour[12];
     }
     for (const dx of [1, -1]) for (const dy of [1, -1]) {
       const x = dx > 0 ? left - 4 : right + 4, y = dy > 0 ? top - 4 : bottom + 4;
@@ -638,7 +749,8 @@ function software(canvas, garden) {
 
   function draw({ dt, pitch, cx, cy, placement }) {
     age += dt * state.mortalityRate;
-    if (garden.time - last < 0.1 && !garden.dirtyGenomes && !garden.dirtyHabitat &&
+    clock += garden.growthDt;
+    if (!waiting && !garden.modeChanged && !garden.publishing && garden.time - last < 0.1 && !garden.dirtyGenomes && !garden.dirtyHabitat &&
         lastPlacement?.every((value, i) => value === placement[i])) return;
     lastPlacement = placement.slice();
     last = garden.time;
@@ -646,8 +758,9 @@ function software(canvas, garden) {
     visibility.fill(0);
     stats.visiblePlants = 0;
     left = WIDTH; top = HEIGHT; right = bottom = -1;
+    if (state.lightMode === 4) light.fill(0);
     ground(cx, cy, pitch);
-    atmosphere();
+    atmosphere(cx, cy, pitch);
     if (state.plateGalleryMode) {
       const count = garden.plates.length;
       for (let i = 0; i < count; i++) {
@@ -660,12 +773,12 @@ function software(canvas, garden) {
       for (let i = 0; i < PIXELS; i++) {
         if (!visibility[i]) continue;
         if (i < WIDTH || i % WIDTH === WIDTH - 1 || visibility[i - WIDTH + 1] !== visibility[i]) {
-          pixels[i] = colour[state.plateSlot >= 0 && (visibility[i] & 0x7ffff) !== state.plateSlot ? 18 : 17];
+          pixels[i] = colour[24];
         }
       }
     }
     if (right >= 0) reticle();
     present(placement);
   }
-  return { draw, limit: 8192, destroy() {} };
+  return { draw, upload() {}, limit: 8192, destroy() {} };
 }

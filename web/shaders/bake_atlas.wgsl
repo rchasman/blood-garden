@@ -1,8 +1,14 @@
 // Coordinates are in the 128-pixel plate, y down. Zero is uncovered paper.
-// Low to high: tone, ramp, organ (stem/leaf/bract/petal/anther/guide), vein, layer.
+var<private> bakeGate: f32;
+var<private> bakeFlags: u32;
 fn orientedInk(organ: u32, ramp: u32, tone: f32, vein: u32) -> u32 {
-    let layer = 32u + organ * 36u;
-    return (layer << 24u) | (vein << 16u) | (organ << 12u) | (ramp << 8u) | u32(clamp(tone, 0., 255.));
+    let gate = 1u + u32(round(254.*clamp(bakeGate,0.,1.)));
+    return (gate << 24u) | bakeFlags | ((vein >> 1u) << 16u) | (organ << 12u) | (ramp << 8u) | u32(clamp(tone,0.,255.));
+}
+fn floret(p: vec2f, radius: f32, idx: f32, count: f32) {
+    bakeGate = 0.55*idx/max(count-1.,1.) + 0.45*clamp(length(p)/radius,0.,1.);
+    bakeFlags &= ~BUD_UNDER;
+    if oval(p,vec2f(0.38,0.61)*radius) { bakeFlags |= BUD_UNDER; }
 }
 
 fn specimenInk(organ: u32, ramp: u32, tone: f32) -> u32 {
@@ -10,11 +16,7 @@ fn specimenInk(organ: u32, ramp: u32, tone: f32) -> u32 {
 }
 
 struct Habit {
-    dna: u32, onto: f32, phase: f32, crown: f32, fan: f32, bloom: f32, pen: f32,
-}
-
-fn dna01(dna: u32, salt: u32) -> f32 {
-    return f32(hash(dna ^ (salt * 747796405u)) & 65535u) / 65535.0;
+    dna: u32, slot: u32, phase: f32, crown: f32, pen: f32,
 }
 
 // One hash per organ: independent length, angle and droop offsets.
@@ -30,13 +32,6 @@ fn scatter(p: vec2f, dna: u32) -> f32 {
     return dna01(dna ^ cell.x,cell.y);
 }
 
-fn bud(p: vec2f, radius: f32, fan: f32) -> u32 {
-    let q = p / (radius * (0.22 + 0.78*fan));
-    if !oval(q,vec2f(0.63,1.)) { return 0u; }
-    let seam = abs(abs(q.x)-0.26*(1.-q.y));
-    return specimenInk(3u,0u,105.+56.*q.x+45.*q.y+select(0.,72.,seam<0.09));
-}
-
 fn twig(p: vec2f, a: vec2f, b: vec2f, width: f32) -> bool {
     let v = b - a;
     let d = p - a - v * clamp(dot(p-a, v) / max(dot(v,v), 0.001), 0., 1.);
@@ -48,9 +43,24 @@ fn oval(p: vec2f, radii: vec2f) -> bool {
     return dot(q,q) <= 1.;
 }
 
+// Invert the expanding blade envelope about its petiole. The tip and
+// both margins meet at the same growth contour.
+fn nestedLeaf(form: u32, x: f32, y: f32) -> f32 {
+    var width = 0.16;
+    switch form {
+        case 0u,10u,14u,15u: { return min(1.,length(vec2f(x,y/select(0.055,0.105,form==10u)))); }
+        case 2u: { width = 0.22; }
+        case 8u,9u: { width = 0.33; }
+        case 6u,7u: { width = 0.55; }
+        case 11u: { width = 0.125; }
+        default: {}
+    }
+    return min(1.,x+y*y/(4.*width*width*max(x,0.001)));
+}
+
 // Local blade space: petiole at x=0, apex at x=1. Fold the two halves
 // about the rachis, but light the adaxial and abaxial sides differently.
-fn blade(p: vec2f, axis: vec2f, form: u32, shade: f32, pen: f32) -> u32 {
+fn blade(p: vec2f, axis: vec2f, form: u32, shade: f32, pen: f32, start: f32) -> u32 {
     let len = length(axis);
     let u = axis / len;
     let x = dot(p,u) / len;
@@ -98,11 +108,8 @@ fn blade(p: vec2f, axis: vec2f, form: u32, shade: f32, pen: f32) -> u32 {
     else if form == 2u || form == 8u || form == 9u {
         if fract((x-d*0.68/len)*7.) < 0.13 { tone -= 40.; }
     }
+    bakeGate = start + 0.26 * unease(nestedLeaf(form,x,d/len));
     return orientedInk(2u,0u,tone,u32(fract(atan2(u.y,u.x)/6.2831853)*255.));
-}
-
-fn leafAge(onto: f32, i: u32) -> f32 {
-    return clamp((onto - (0.14 + 0.08 * f32(i))) / 0.28, 0.0, 1.0);
 }
 
 fn foliage(g: vec4u, p: vec2f, height: f32, h: Habit) -> u32 {
@@ -114,17 +121,16 @@ fn foliage(g: vec4u, p: vec2f, height: f32, h: Habit) -> u32 {
         // Distichous ribbons: y(t) rises steeply from the sheath, then bends
         // under the weight of the tip. The tangent rotates the hatch marks.
         for (var i=0; i<5; i++) {
-            let age = leafAge(h.onto,u32(i));
-            if age<=0.01 { break; }
             let j = jitter(h.dna,u32(i));
             let dir = select(1.,-1.,i%2==0);
-            let span = (46.-5.*f32(i)+6.*j.x)*mix(0.08,1.,smoothstep(0.,1.,age));
+            let span = (46.-5.*f32(i)+6.*j.x);
             let t = p.x*dir/span;
             if t<0. || t>1. { continue; }
-            let curl = (42.+12.*j.z)*age;
-            let lift = (58.+9.*j.y)*age;
+            let curl = (42.+12.*j.z);
+            let lift = (58.+9.*j.y);
             let d = p.y+height*(0.04+0.093*f32(i))+t*(lift-curl*t);
             if abs(d) < max(pen,2.6*(1.-t)) {
+                bakeGate = max(stemTime(0.04+0.093*f32(i)),0.12+0.045*f32(i))+0.26*unease(t);
                 let angle = atan2(2.*curl*t-lift,dir*span);
                 return orientedInk(2u,0u,122.+d*35.,u32(fract(angle/6.2831853)*255.));
             }
@@ -137,8 +143,7 @@ fn foliage(g: vec4u, p: vec2f, height: f32, h: Habit) -> u32 {
     let step = select(3.141593,2.399828,order==0u || basal);
     for (var i = 0u; i < nodes; i++) {
         let level = select(i,i/2u,paired);
-        let nodeAge = leafAge(h.onto,level);
-        if nodeAge <= 0.01 { break; }
+
         let t = f32(level)/select(7.,5.,paired);
         let base = -height*select(0.05+0.62*t,0.025+0.065*t,basal);
         let q = p-vec2f(0.,base);
@@ -153,24 +158,25 @@ fn foliage(g: vec4u, p: vec2f, height: f32, h: Habit) -> u32 {
         if form == 15u { len *= 0.26; }
         if order == 5u { len *= 0.57; }
         let rise = select(0.40+0.34*t,0.23+0.74*t,basal);
-        let uprightDir = vec2f(0.08*spread,-0.85);
         let matureDir = vec2f(spread,select(-rise,-1.12,form==10u)+0.22*j.z);
-        let axis = len*nodeAge*(1.+0.22*j.x)*mix(uprightDir,matureDir,smoothstep(0.,1.,nodeAge));
+        let axis = len*(1.+0.22*j.x)*matureDir;
         // A changing growth gradient bows the midrib; the endpoints stay attached.
         let u = clamp(dot(q,axis)/dot(axis,axis),0.,1.);
-        let bow = u*(1.-u)*axis.x*(0.35+0.3*j.z+0.9*(1.-nodeAge));
-        let leaf = blade(q+vec2f(0.,abs(bow)),axis,form,109.+32.*sin(az)+24.*t,pen);
+        let bow = u*(1.-u)*axis.x*(0.35+0.3*j.z);
+        let start = max(stemTime(-base/height),0.12+0.045*f32(level));
+        let leaf = blade(q+vec2f(0.,abs(bow)),axis,form,109.+32.*sin(az)+24.*t,pen,start);
         if leaf != 0u { return leaf; }
-        if nodeAge>0.8 && token(g,7u)==3u && (form==3u || form==4u) {
+        if token(g,7u)==3u && (form==3u || form==4u) {
             let dir = sign(axis.x);
             let hook = (q-axis)*vec2f(dir,1.);
             if twig(hook,vec2f(0.),vec2f(4.,-6.),pen) ||
                (abs(length(hook-vec2f(7.,-6.))-3.) < pen && (hook.x>7. || hook.y< -6.)) {
+                bakeGate = start+0.26;
                 return specimenInk(1u,0u,164.);
             }
         }
         if order == 3u {
-            let whorl = blade(q,vec2f(axis.x*0.5,-len*nodeAge*0.83),form,155.,pen);
+            let whorl = blade(q,vec2f(axis.x*0.5,-len*0.83),form,155.,pen,start);
             if whorl != 0u { return whorl; }
         }
     }
@@ -266,6 +272,7 @@ fn corolla(g: vec4u, p: vec2f, pigment: u32, dna: u32) -> u32 {
     }
     edge *= 1.+0.13*j.x;
     if r > edge { return 0u; }
+    if token(g,5u)<=1u { bakeGate = clamp(r/edge,0.,1.); }
     var tone = petalTone(token(g,12u),p,r,seam,dna);
     if edge-r < 0.045 || seam>select(0.8,0.64,rays) { tone = max(229.,tone+84.); }
     if rays && seam < 0.12 { tone += 53.; }
@@ -321,36 +328,31 @@ fn lateralFlower(p: vec2f, form: u32, pigment: u32) -> u32 {
 
 // Daucus: each primary ray ends in a second fan, not a single flower.
 fn umbel(p: vec2f, compound: bool, daucus: bool, pigment: u32, h: Habit) -> u32 {
-    let bloom = h.bloom;
     let pen = h.pen;
-    let node = vec2f(0.,32.*h.fan);
+    let node = vec2f(0.,32.);
     let count = 9u+h.dna%5u;
     var ink = 0u;
     for (var i=0u; i<count; i++) {
         let jtr = jitter(h.dna,i);
         let t = 2.*f32(i)/f32(count-1u)-1.;
-        let tip = vec2f((t*39.+2.*jtr.y)*h.crown,11.*t*t+3.*f32(i%2u)+4.*jtr.z)*h.fan;
+        let tip = vec2f((t*39.+2.*jtr.y)*h.crown,11.*t*t+3.*f32(i%2u)+4.*jtr.z);
         if twig(p,node,tip,pen) { ink = specimenInk(1u,0u,135.+42.*t); }
         let local = p-tip;
         if abs(local.x)>11. || abs(local.y)>13. { continue; }
         if !compound {
-            if bloom<0.12 {
-                let calyx = bud(local,4.,h.fan);
-                if calyx!=0u { return calyx; }
-            } else if length(local)<2.+4.*bloom { return specimenInk(4u,pigment,78.+local.y*14.); }
+            floret(local,6.,f32(i),f32(count));
+            if length(local)<6. { return specimenInk(4u,pigment,78.+local.y*14.); }
             continue;
         }
         for (var j=-2; j<=2; j++) {
             let a = f32(j)*0.56+t*0.42;
-            let end = vec2f(sin(a),-cos(a))*(6.+f32(abs(j)%2)*2.)*h.fan;
+            let end = vec2f(sin(a),-cos(a))*(6.+f32(abs(j)%2)*2.);
             if twig(local,vec2f(0.),end,pen*0.74) { ink = specimenInk(1u,0u,105.); }
             let d = length(local-end);
-            if bloom<0.12 {
-                let calyx = bud(local-end,2.3,h.fan);
-                if calyx!=0u { return calyx; }
-            } else if d < 1.2+1.65*bloom {
-                if daucus && i==count/2u && j==0 && bloom>0.5 { return specimenInk(4u,4u,224.); }
-                if d<0.86 && bloom>0.5 { return specimenInk(5u,2u,128.); }
+            floret(local-end,2.85,f32(i),f32(count));
+            if d < 2.85 {
+                if daucus && i==count/2u && j==0 { return specimenInk(4u,4u,224.); }
+                if d<0.86 { return specimenInk(5u,2u,128.); }
                 return specimenInk(4u,pigment,select(28.,158.,d>2.));
             }
         }
@@ -362,26 +364,21 @@ fn umbel(p: vec2f, compound: bool, daucus: bool, pigment: u32, h: Habit) -> u32 
 // heart-shaped spikelets. Oblique scales alternate across the rachilla.
 fn panicle(p: vec2f, h: Habit) -> u32 {
     let pen = h.pen;
-    let bloom = h.bloom;
     var ink = 0u;
     for (var i=0; i<12; i++) {
         let t = f32(i)/11.;
         let dir = select(-1.,1.,i%2==0);
         let j = jitter(h.dna,u32(i));
-        let node = vec2f(0.,12.+49.*t)*h.fan;
-        let elbow = node+vec2f(dir*(5.+23.*t+5.*j.x),-14.-12.*j.y)*h.fan;
-        let end = elbow+vec2f(dir*(4.+9.*t),6.+5.*j.z)*h.fan;
+        let node = vec2f(0.,12.+49.*t);
+        let elbow = node+vec2f(dir*(5.+23.*t+5.*j.x),-14.-12.*j.y);
+        let end = elbow+vec2f(dir*(4.+9.*t),6.+5.*j.z);
         if twig(p,node,elbow,pen) || twig(p,elbow,end,pen*0.83) { ink = specimenInk(1u,0u,159.); }
-        if bloom<0.12 {
-            let calyx = bud(p-end,5.,h.fan);
-            if calyx!=0u { return calyx; }
-            continue;
-        }
-        let q = (p-end)/(0.76+bloom*0.28);
+        let q = (p-end)/1.04;
+        floret(q,11.,11.-f32(i),12.);
         let width = 5.4*sqrt(max(0.,1.-abs(q.y-3.)/8.));
         if q.y< -0.52*abs(q.x) || q.y>11. || abs(q.x)>width { continue; }
         let stripe = fract((q.y-0.66*abs(q.x))*0.31+select(0.,0.38,q.x>0.));
-        let ramp = select(0u,2u,bloom>0.45 && stripe>0.25);
+        let ramp = select(0u,2u,stripe>0.25);
         return specimenInk(4u,ramp,85.+105.*stripe+7.*q.x);
     }
     return ink;
@@ -413,12 +410,6 @@ fn flower(g: vec4u, p: vec2f, pigment: u32, dna: u32) -> u32 {
     if form==5u { return orchid(p,pigment); }
     if form==3u || form==4u || form==10u { return lateralFlower(p,form,pigment); }
     return corolla(g,p,pigment,dna);
-}
-
-fn digitalis(g: vec4u) -> bool {
-    let kind = token(g,5u);
-    let form = token(g,7u);
-    return (kind==4u || kind==5u) && (form==6u || form==7u) && token(g,12u)==7u;
 }
 
 fn spray(g: vec4u, p: vec2f, kind: u32, pigment: u32, h: Habit) -> u32 {
@@ -466,21 +457,17 @@ fn spray(g: vec4u, p: vec2f, kind: u32, pigment: u32, h: Habit) -> u32 {
         let idx = count-1-i; // basal node first, terminal bud last
         let seed = h.dna ^ u32(idx);
         let j = jitter(h.dna,u32(idx));
-        node *= h.fan;
-        end = (end+vec2f(3.*j.y,4.*j.z))*h.fan;
+        end = (end+vec2f(3.*j.y,4.*j.z));
         radius *= h.crown*(1.+0.16*j.x);
         if twig(p,node,end,pen) { ink = specimenInk(1u,0u,139.); }
         let local = (p-end)*vec2f(dir,1.);
-        let floretOpen = clamp((h.onto - 0.62 - 0.045 * f32(idx)) / 0.24, 0.0, 1.0);
-        let opening = h.bloom*floretOpen;
-        if opening<0.10 {
-            let calyx = bud(local,radius*0.61,h.fan);
-            if calyx!=0u { return calyx; }
-        } else if bell {
+        floret(local,radius,f32(idx),f32(count));
+        if bell {
             // A pendant tube bends outward, then flares around its spotted lip.
-            let y = local.y/(radius*(1.2+opening));
+            let y = local.y/(radius*2.2);
             let x = local.x/radius-y*(0.86-0.38*y);
             if y<0. || y>0.96+0.06*cos(x*12.) || abs(x)>0.21+0.47*y { continue; }
+            bakeGate = 0.55*f32(idx)/f32(count-1)+0.45*clamp(y,0.,1.);
             if y>0.44 && scatter(local*0.68,seed)<0.21 { return specimenInk(6u,7u,237.); }
             return specimenInk(4u,pigment,126.+117.*x+select(0.,-72.,y>0.72));
         } else if token(g,7u)==12u {
@@ -490,10 +477,10 @@ fn spray(g: vec4u, p: vec2f, kind: u32, pigment: u32, h: Habit) -> u32 {
             let d = dot(local,axis);
             let rib = abs(dot(local,vec2f(-axis.y,axis.x)));
             if d>0. && d<13. && rib<max(pen,2.5*sin(0.39*d)) {
-                return orientedInk(3u,select(0u,2u,opening>0.42),90.+rib*54.,select(171u,212u,dir>0.));
+                return orientedInk(3u,2u,90.+rib*54.,select(171u,212u,dir>0.));
             }
         } else {
-            let petal = flower(g,local/(radius*(0.51+0.49*opening)),pigment,seed);
+            let petal = flower(g,local/radius,pigment,seed);
             if petal!=0u { return petal; }
         }
     }
@@ -512,29 +499,25 @@ fn crozier(p: vec2f, radius: f32, pen: f32) -> bool {
 }
 
 fn frond(p: vec2f, fullHeight: f32, h: Habit) -> u32 {
-    let front = smoothstep(0.15,0.88,h.onto);
     let bend = 12.+12.*dna01(h.dna,9u);
     let t = -p.y/fullHeight;
-    let tip = vec2f(bend*front*front,-fullHeight*front);
-    let coil = (4.+6.*smoothstep(0.18,0.42,h.onto))*(1.-smoothstep(0.62,0.88,h.onto));
-    if crozier(p-tip,coil,max(1.1,h.pen)) { return specimenInk(2u,0u,89.); }
-    if t>=0. && t<=front && abs(p.x-bend*t*t)<max(h.pen,1.8-t) { return specimenInk(1u,0u,136.); }
+    bakeGate = 0.12+0.64*t;
+    if t>=0. && t<=1. && abs(p.x-bend*t*t)<max(h.pen,1.8-t) { return specimenInk(1u,0u,136.); }
     let count = 9u+h.dna%6u;
     for (var i=0u; i<count; i++) {
         let u = 0.12+0.84*f32(i)/f32(count-1u);
-        let age = smoothstep(u,min(u+0.18,1.),front);
-        if age<=0.01 { break; }
         let q = p-vec2f(bend*u*u,-fullHeight*u);
         if q.y>4. || q.y< -24. { continue; }
         let dir = select(-1.,1.,q.x>0.);
         let j = jitter(h.dna,2u*i+u32(q.x>0.));
-        let span = (6.+33.*(1.-u*u)+5.*j.x)*h.crown*age;
+        let span = (6.+33.*(1.-u*u)+5.*j.x)*h.crown;
         let x = abs(q.x)/span;
         if x>1. { continue; }
-        let y = q.y+x*span*(1.-age+0.18+0.45*u+0.16*j.y+dir*u*0.2)+(3.+3.*j.z)*x*(1.-x);
-        let edge = (1.9+2.35*(1.-u))*(1.-0.66*x)*age;
+        let y = q.y+x*span*(0.18+0.45*u+0.16*j.y+dir*u*0.2)+(3.+3.*j.z)*x*(1.-x);
+        let edge = (1.9+2.35*(1.-u))*(1.-0.66*x);
         if abs(y)>max(h.pen,edge*(1.-0.62*fract(x*10.-abs(y)*0.29))) { continue; }
-        if h.onto>0.72 && y>0.45 && y<1.8 && fract(x*7.+j.x)<0.30 { return specimenInk(5u,2u,188.); }
+        bakeGate = 0.12+0.64*u+0.19*x;
+        if y>0.45 && y<1.8 && fract(x*7.+j.x)<0.30 { return specimenInk(5u,2u,188.); }
         let rib = abs(y)<0.55 || fract(x*10.-abs(y)*0.29)<0.14;
         return orientedInk(2u,0u,104.+y*17.+select(0.,74.,rib),select(151u,233u,dir>0.));
     }
@@ -543,20 +526,20 @@ fn frond(p: vec2f, fullHeight: f32, h: Habit) -> u32 {
 
 fn horsetail(p: vec2f, height: f32, h: Habit) -> u32 {
     let nodes = 6u+h.dna%4u;
+    bakeGate = 0.12+0.64*(-p.y/height);
     let joint = -p.y*f32(nodes)/height;
     if joint>=0. && joint<=f32(nodes) && abs(p.x)<max(2.5,h.pen) {
         return specimenInk(1u,0u,select(102.+p.x*27.,252.,fract(joint)<0.16));
     }
     for (var i=1u; i<=nodes; i++) {
-        let age = leafAge(h.onto,i-1u);
-        if age<=0.01 { break; }
         let t = f32(i)/f32(nodes);
         let q = vec2f(abs(p.x),p.y+height*t);
         if q.y>2. || q.y< -32. { continue; }
         let j = jitter(h.dna,i);
-        let span = age*(33.-16.*t+6.*j.x);
+        let span = (33.-16.*t+6.*j.x);
         for (var k=0; k<4; k++) {
-            let axis = vec2f((1.-0.22*f32(k))*age,-0.14-0.23*f32(k)+0.15*j.z);
+            let axis = vec2f((1.-0.22*f32(k)),-0.14-0.23*f32(k)+0.15*j.z);
+            bakeGate = 0.12+0.64*t+0.19*clamp(length(q)/length(axis*span),0.,1.);
             if twig(q,vec2f(0.),axis*span,h.pen) { return specimenInk(2u,0u,96.+26.*f32(k)); }
         }
     }
@@ -569,18 +552,18 @@ fn tree(p: vec2f, height: f32, pine: bool, leaf: u32, h: Habit) -> u32 {
     let dir = select(-1.,1.,p.x>0.);
     let q = vec2f(abs(p.x),p.y);
     for (var i=0u; i<tiers; i++) {
-        let age = leafAge(h.onto,i+1u);
-        if age<=0.01 { break; }
         let u = f32(i)/f32(tiers-1u);
         let seed = 2u*i+u32(dir>0.);
         let j = jitter(h.dna,seed);
         let root = vec2f(0.,-height*(0.33+0.57*u+0.05*j.y));
         let span = (39.-select(20.,29.,pine)*u+7.*j.x)*h.crown;
-        let axis = vec2f(span*age,select(-19.+11.*u,10.,pine)+8.*j.z)*age;
+        let axis = vec2f(span,select(-19.+11.*u,10.,pine)+8.*j.z);
         if abs(q.y-root.y-axis.y*0.5)>abs(axis.y)*0.5+22. { continue; }
+        let start = 0.12+0.52*(-root.y/height);
+        bakeGate = start+0.19*clamp(q.x/span,0.,1.);
         if twig(q,root,root+axis,max(h.pen,1.6-u)) { return specimenInk(1u,0u,224.); }
-        let fruit = q-root-axis*0.71-vec2f(0.,7.*h.fan);
-        if h.fan>0.1 && oval(fruit,vec2f(select(1.9,4.3,pine),8.)*h.fan) {
+        let fruit = q-root-axis*0.71-vec2f(0.,7.);
+        if oval(fruit,vec2f(select(1.9,4.3,pine),8.)) {
             let scale = fract((fruit.y-abs(fruit.x))*0.31);
             let hatch = min(scale,fract((fruit.y+abs(fruit.x))*0.31));
             return specimenInk(5u,2u,select(70.+99.*scale,select(236.,145.,hatch<0.25),pine));
@@ -590,44 +573,47 @@ fn tree(p: vec2f, height: f32, pine: bool, leaf: u32, h: Habit) -> u32 {
             let k = clamp(round(dot(q-root,axis)/dot(axis,axis)*6.),0.,6.);
             let needle = q-root-axis*(k/6.);
             let r = length(needle);
-            if r>(15.-4.*u)*age || needle.y>4. { continue; }
+            if r>(15.-4.*u) || needle.y>4. { continue; }
             let a = atan2(needle.y,needle.x+0.00001);
             if abs(sin(10.*a+j.y+k))*r<6.*h.pen {
+                bakeGate = start+0.19*k/6.+0.13*r/15.;
                 return orientedInk(2u,0u,172.-5.*r+38.*cos(10.*a),u32(fract(a/6.2831853)*255.));
             }
         } else {
             for (var k=0u; k<4u; k++) {
                 let v = jitter(h.dna,40u+4u*seed+k);
                 let fork = root+axis*(0.31+0.21*f32(k));
-                let shoot = polar(-2.3+0.85*f32(k)+0.5*v.y)*age;
+                let shoot = polar(-2.3+0.85*f32(k)+0.5*v.y);
                 if twig(q,fork,fork+5.*shoot,h.pen) { return specimenInk(1u,0u,212.); }
                 let form = select(2u,4u,leaf==3u || leaf==4u);
-                let ink = blade(q-fork-5.*shoot,shoot*(15.+6.*v.x),form,116.+61.*v.z,h.pen);
+                let ink = blade(q-fork-5.*shoot,shoot*(15.+6.*v.x),form,116.+61.*v.z,h.pen,start+0.08);
                 if ink!=0u { return ink; }
             }
         }
     }
+    bakeGate = 0.12+0.52*t;
     if t>=0. && t<=1. && q.x<max(h.pen,4.1-3.*t) { return specimenInk(1u,0u,228.+19.*sin(5.*p.x)); }
     return 0u;
 }
 
 fn moss(p: vec2f, height: f32, h: Habit) -> u32 {
-    let spread = smoothstep(0.14,0.54,h.onto);
     let grain = scatter(p,h.dna);
-    let q = p/vec2f(5.+43.*spread*h.crown,3.+22.*spread);
+    let q = p/vec2f(5.+43.*h.crown,3.+22.);
     let tuft = length(q)+0.14*grain+0.07*sin(27.*atan2(q.y,q.x+0.00001));
+    bakeGate = 0.12+0.35*length(q);
     if p.y<2. && tuft<1.1 { return specimenInk(2u,0u,51.+grain*114.+62.*tuft); }
-    if h.fan<=0.01 { return 0u; }
     let count = 3u+h.dna%3u;
     for (var i=0u; i<count; i++) {
         let j = jitter(h.dna,i);
         let x = (f32(i)/f32(count-1u)-0.5)*68.;
-        let len = height*(0.77+0.38*j.x)*h.fan;
+        let len = height*(0.77+0.38*j.x);
         let t = clamp(-p.y/len,0.,1.);
         let bend = 7.+12.*j.z;
         let d = p-vec2f(x*(0.5+0.5*t)+bend*t*t,-len);
-        let pod = vec2f(d.x-4.*h.fan,d.y-0.44*d.x);
-        if oval(pod,vec2f(7.,3.3)*h.fan) { return specimenInk(5u,2u,135.+18.*pod.y+select(0.,80.,pod.x>3.)); }
+        let pod = vec2f(d.x-4.,d.y-0.44*d.x);
+        bakeGate = 0.80+0.15*clamp(length(pod)/7.,0.,1.);
+        if oval(pod,vec2f(7.,3.3)) { return specimenInk(5u,2u,135.+18.*pod.y+select(0.,80.,pod.x>3.)); }
+        bakeGate = 0.36+0.44*t;
         if abs(d.x)<h.pen && d.y>=0. { return specimenInk(1u,3u,110.+86.*t); }
     }
     return 0u;
@@ -636,28 +622,29 @@ fn moss(p: vec2f, height: f32, h: Habit) -> u32 {
 fn sundew(p: vec2f, height: f32, h: Habit) -> u32 {
     let count = 7u+h.dna%3u;
     for (var i=0u; i<count; i++) {
-        let age = leafAge(h.onto,i);
-        if age<=0.01 { break; }
         let j = jitter(h.dna,i);
         let a = (0.42+1.02*f32(i/2u)/f32(count/2u)+0.20*j.y)*select(-1.,1.,i%2u==0u);
-        let axis = polar(-1.570796+a*smoothstep(0.,1.,age));
-        let end = axis*(36.+17.*j.x+6.*f32(i%2u))*age;
+        let axis = polar(-1.570796+a);
+        let end = axis*(36.+17.*j.x+6.*f32(i%2u));
         let q = p-end;
         if dot(q,q)<324. {
             let pad = vec2f(dot(q,axis)*0.79,dot(q,vec2f(-axis.y,axis.x)));
             let r = length(pad);
-            if r<7.5*age { return specimenInk(2u,select(0u,3u,r>5.5*age),101.+9.*pad.y); }
+            bakeGate = 0.55+0.40*clamp(r/14.,0.,1.);
+            if r<7.5 { return specimenInk(2u,select(0u,3u,r>5.5),101.+9.*pad.y); }
             let n = 13.+f32((h.dna+i)%5u);
             let k = round(atan2(pad.y,pad.x)*n/6.2831853);
             let ray = polar(k*6.2831853/n);
-            let tip = ray*age*(11.8+1.7*sin(k*7.+j.z));
-            if length(pad-tip)<max(1.22*age,h.pen) { return specimenInk(6u,1u,6.); }
-            if twig(pad,ray*7.*age,tip,0.8*h.pen) { return specimenInk(1u,3u,139.); }
+            let tip = ray*(11.8+1.7*sin(k*7.+j.z));
+            if length(pad-tip)<max(1.22,h.pen) { return specimenInk(6u,1u,6.); }
+            if twig(pad,ray*7.,tip,0.8*h.pen) { return specimenInk(1u,3u,139.); }
         }
+        bakeGate = 0.12+0.43*clamp(length(p)/length(end),0.,1.);
         if twig(p,vec2f(0.),end,max(1.2,h.pen)) { return specimenInk(2u,3u,181.); }
     }
-    let len = height*h.fan;
-    if len>0. && ((p.y<=0. && p.y>= -len && abs(p.x)<h.pen) || crozier(p+vec2f(0.,len),8.*h.fan,h.pen)) {
+    bakeGate = 0.12+0.83*clamp(-p.y/height,0.,1.);
+    let len = height;
+    if len>0. && ((p.y<=0. && p.y>= -len && abs(p.x)<h.pen) || crozier(p+vec2f(0.,len),8.,h.pen)) {
         return specimenInk(1u,0u,153.);
     }
     return 0u;
@@ -665,15 +652,14 @@ fn sundew(p: vec2f, height: f32, h: Habit) -> u32 {
 
 fn succulent(p: vec2f, h: Habit) -> u32 {
     let count = 19u+h.dna%5u;
-    let q = (p+vec2f(0.,32.*smoothstep(0.14,0.61,h.onto)))*vec2f(1.,1.52);
+    let q = (p+vec2f(0.,32.))*vec2f(1.,1.52);
+    bakeGate = 0.12+0.83*clamp(length(q)/60.,0.,1.);
     if dot(q,q)>3600. { return 0u; }
     // Draw inside out so the newest, smallest leaves overlap older whorls.
     for (var i=count; i>0u; i--) {
-        let age = leafAge(h.onto,(i-1u)/3u);
-        if age<=0.01 { continue; }
         let j = jitter(h.dna,i);
         let axis = polar(h.phase+2.399963*f32(i));
-        let len = (53.-41.*f32(i)/f32(count)+6.*j.x)*h.crown*age;
+        let len = (53.-41.*f32(i)/f32(count)+6.*j.x)*h.crown;
         let t = dot(q,axis)/len;
         if t<0. || t>1. { continue; }
         let edge = dot(q,vec2f(-axis.y,axis.x))/len+0.08*j.z*t;
@@ -684,33 +670,28 @@ fn succulent(p: vec2f, h: Habit) -> u32 {
 }
 
 fn waterLily(p: vec2f, h: Habit) -> u32 {
-    // Keep the first floating leaf at least a sample wide as it replaces the cotyledons.
-    let age = max(h.pen/12.,smoothstep(0.10,0.58,h.onto));
-    let centre = vec2f(0.,-16.*age);
+    let centre = vec2f(0.,-16.);
     let pad = (p-centre)/vec2f(54.*h.crown,17.);
-    let q = p-centre+vec2f(0.,9.*h.fan);
-    if h.fan>0. && h.bloom<0.12 {
-        let calyx = bud(q+vec2f(0.,7.*h.fan),12.,h.fan);
-        if calyx!=0u { return calyx; }
-    } else if h.bloom>=0.12 {
-        let cup = q/vec2f(0.28+0.72*h.bloom,0.72+0.28*h.bloom);
-        if oval(cup+vec2f(0.,7.),vec2f(10.,6.)) { return specimenInk(5u,2u,43.+153.*scatter(cup,h.dna)); }
-        for (var i=0u; i<3u; i++) {
-            let ring = f32(i);
-            let v = cup*vec2f(1.,1.4)-vec2f(0.,7.-ring*6.);
-            // Keep the outer tepals upright and leave the pad's cleft visible.
-            let n = 4.+ring*1.5+f32(h.dna%3u);
-            let a = atan2(v.x,-v.y+0.00001);
-            if abs(a)>2.25-0.31*ring { continue; }
-            let k = round(a*n/3.141593+0.5*ring);
-            let j = jitter(h.dna,bitcast<u32>(i32(k))+i*16u);
-            let axis = polar((k-0.5*ring)*3.141593/n-1.570796+0.05*j.y);
-            let t = dot(v,axis)/(21.+10.*ring+6.*j.x);
-            let d = abs(dot(v,vec2f(-axis.y,axis.x))+j.z*t);
-            if t>0. && t<1. && d<22.*t*(1.-t) { return specimenInk(4u,1u,112.-95.*t+9.*d); }
-        }
+    let cup = p-centre+vec2f(0.,9.);
+    bakeGate = 0.49+0.13*clamp(length(cup)/13.,0.,1.);
+    if oval(cup+vec2f(0.,7.),vec2f(10.,6.)) { return specimenInk(5u,2u,43.+153.*scatter(cup,h.dna)); }
+    for (var i=0u; i<3u; i++) {
+        let ring = f32(i);
+        let v = cup*vec2f(1.,1.4)-vec2f(0.,7.-ring*6.);
+        // Keep the outer tepals upright and leave the pad's cleft visible.
+        let n = 4.+ring*1.5+f32(h.dna%3u);
+        let a = atan2(v.x,-v.y+0.00001);
+        if abs(a)>2.25-0.31*ring { continue; }
+        let k = round(a*n/3.141593+0.5*ring);
+        let j = jitter(h.dna,bitcast<u32>(i32(k))+i*16u);
+        let axis = polar((k-0.5*ring)*3.141593/n-1.570796+0.05*j.y);
+        let t = dot(v,axis)/(21.+10.*ring+6.*j.x);
+        let d = abs(dot(v,vec2f(-axis.y,axis.x))+j.z*t);
+        bakeGate = 0.52+0.43*clamp(t,0.,1.);
+        if t>0. && t<1. && d<22.*t*(1.-t) { return specimenInk(4u,1u,112.-95.*t+9.*d); }
     }
-    if length(pad)<age && pad.y<abs(pad.x)*3.2 {
+    bakeGate = 0.12+0.39*length(pad);
+    if length(pad)<1. && pad.y<abs(pad.x)*3.2 {
         let vein = fract(atan2(pad.y,pad.x+0.00001)*2.55);
         return specimenInk(2u,0u,94.+57.*pad.y+select(0.,67.,vein<0.08));
     }
@@ -718,34 +699,28 @@ fn waterLily(p: vec2f, h: Habit) -> u32 {
 }
 
 fn sedge(p: vec2f, height: f32, cattail: bool, h: Habit) -> u32 {
+    bakeGate = 0.12+0.83*clamp(-p.y/height,0.,1.);
     let count = select(3u+h.dna%3u,1u,cattail);
     for (var i=0u; i<count; i++) {
         let j = jitter(h.dna,i);
-        let end = vec2f((f32(i)-0.5*f32(count-1u))*17.*h.fan,-height*(0.85+0.26*j.x));
+        let end = vec2f((f32(i)-0.5*f32(count-1u))*17.,-height*(0.85+0.26*j.x));
         let q = p-end;
-        if h.fan>0. {
-            if cattail {
-                let d = length(vec2f(q.x,q.y-clamp(q.y,0.,32.*h.fan)));
-                if d<5.6*h.fan { return specimenInk(3u,3u,179.+52.*scatter(p,h.dna)+6.*q.x); }
-                if twig(q,vec2f(0.),vec2f(0.,-11.*h.fan),h.pen) { return specimenInk(1u,2u,161.); }
-            } else if h.bloom<0.12 {
-                let calyx = bud(q,6.,h.fan);
-                if calyx!=0u { return calyx; }
-            } else {
-                let fluff = scatter(p,h.dna^i);
-                if oval(q,vec2f(10.,15.)*(0.4+0.47*h.bloom+0.32*fluff)) {
-                    return specimenInk(4u,1u,32.+2.4*q.y+48.*fluff);
-                }
+        if cattail {
+            let d = length(vec2f(q.x,q.y-clamp(q.y,0.,32.)));
+            if d<5.6 { return specimenInk(3u,3u,179.+52.*scatter(p,h.dna)+6.*q.x); }
+            if twig(q,vec2f(0.),vec2f(0.,-11.),h.pen) { return specimenInk(1u,2u,161.); }
+        } else {
+            let fluff = scatter(p,h.dna^i);
+            if oval(q,vec2f(10.,15.)*(0.87+0.32*fluff)) {
+                return specimenInk(4u,1u,32.+2.4*q.y+48.*fluff);
             }
         }
         if twig(p,vec2f(0.),end,max(1.,h.pen)) { return specimenInk(1u,0u,136.); }
     }
     for (var i=0u; i<6u; i++) {
-        let age = leafAge(h.onto,i);
-        if age<=0.01 { break; }
         let j = jitter(h.dna,i);
-        let axis = vec2f(select(-1.,1.,i%2u==0u)*(9.+5.*f32(i)+6.*j.y)*age,-64.+19.*j.x)*age;
-        let ink = blade(p,axis,0u,110.+62.*j.z,h.pen);
+        let axis = vec2f(select(-1.,1.,i%2u==0u)*(9.+5.*f32(i)+6.*j.y),-64.+19.*j.x);
+        let ink = blade(p,axis,0u,110.+62.*j.z,h.pen,0.12+0.045*f32(i));
         if ink!=0u { return ink; }
     }
     return 0u;
@@ -758,93 +733,67 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
     let leaf = token(g,10u);
     let pigment = token(g,11u);
     let dna = h.dna;
-    let onto = h.onto;
-    let bloom = h.bloom;
     let pen = h.pen;
     let pixel = 128./f32(size);
     let baseY = 125.;
     let rise = baseY-p.y;
     let flip = select(-1.0, 1.0, (dna & 1u) != 0u);
-    let rootX = (p.x-64.)*flip;
     let fern = kind==13u && sym==11u && token(g,9u)!=3u && leaf!=15u;
-    if onto<0.18 {
-        // Nothing above the seed leaves, even on an in-season specimen.
-        let span = 5.+onto*38.+2.*dna01(dna,2u);
-        if size<=16u {
-            if abs(rootX)<max(pixel*0.55,span) && rise<pixel { return specimenInk(2u,0u,95.+rootX); }
-        } else if fern {
-            if crozier(vec2f(rootX,3.-rise),span*0.35,pen) ||
-               (abs(rootX)<pen && rise>=0. && rise<=3.) { return specimenInk(2u,0u,121.); }
-        } else if kind==14u {
-            if oval(vec2f(rootX,rise),vec2f(span,3.+scatter(p,h.dna)*3.)) { return specimenInk(2u,0u,117.+rootX*5.); }
-        } else {
-            let t = abs(rootX)/span;
-            let d = rise-span*t*(1.45-0.84*t+0.13*sign(rootX));
-            if t<1. && abs(d)<max(pen,span*t*(1.-t)) { return specimenInk(2u,0u,95.+32.*d); }
-        }
-        return 0u;
-    }
-    // Compress measured stature in log space; reserve room for the crown.
-    let cm = array<f32,16>(3.,4.,6.,8.,11.,15.,20.,28.,38.,52.,70.,95.,125.,160.,190.,220.);
-    let stature = log(cm[token(g,14u)]/3.) / log(220./3.);
     let broad = kind<=1u || kind==9u;
     let cattail = kind==5u && form==13u && leaf==10u;
     let cotton = kind==9u && form==12u && pigment==1u;
-    let tall = digitalis(g) || cattail || kind==12u || kind==13u;
-    let scale = 0.80 + 0.42 * dna01(dna, 2u);
-    let measured = (66.+stature*39.)*scale;
-    let fullHeight = select(min(select(104.,91.,broad),measured),88.+14.*(scale-0.8)+10.*stature,tall);
-    let curHeight = fullHeight * smoothstep(0.08, 0.66, onto);
-    let lean = (dna01(dna, 1u) - 0.5) * 0.44;
-    let t = clamp(rise/fullHeight,0.,1.);
-    var bend = 0.;
-    if size>16u { bend = (1.5+3.*dna01(dna,3u))*(sin(h.phase+6.28*t)-sin(h.phase)); }
-    let x = rootX-(lean*clamp(rise,0.,curHeight)+bend)*select(1.,0.48,kind>=12u || tall);
-    let q = vec2f(x,curHeight-rise);
+    let fullHeight = stemHeight(g,h.slot);
+    let x = (p.x-stemPoint(g,h.slot,rise).x)*flip;
+    bakeGate = stemTime(rise/fullHeight);
+    let q = vec2f(x,fullHeight-rise);
     let base = vec2f(x,-rise);
     // Landscape rungs keep the stage silhouette without organ loops.
     if size<=16u {
         let head = select(vec2f(14.,24.),vec2f(23.,19.),broad || kind==3u)*h.crown;
-        if kind<11u && h.fan>0. && oval(q,head*(0.4*h.fan+0.6*bloom)+pixel*0.5) {
-            return specimenInk(select(3u,4u,bloom>0.1),select(0u,pigment,bloom>0.1),95.+q.y*2.);
+        if kind<11u && oval(q,head+pixel*0.5) {
+            bakeFlags = HEAD;
+            if abs(x)<pixel*0.58 && q.y>=0. { bakeFlags |= STEM_UNDER; }
+            if oval(q,head*0.45+pixel*0.5) { bakeFlags |= BUD_UNDER; }
+            bakeGate = length(q/(head+pixel*0.5));
+            return specimenInk(4u,pigment,95.+q.y*2.);
         }
         if kind>=14u && sym!=15u {
-            if oval(base,vec2f(42.,24.)*leafAge(onto,0u)+pixel*0.55) { return specimenInk(2u,0u,130.+x); }
+            bakeGate = 0.12+0.83*clamp(length(base)/52.,0.,1.);
+            if oval(base,vec2f(42.,24.)+pixel*0.55) { return specimenInk(2u,0u,130.+x); }
             return 0u;
         }
-        if rise<0. || rise>curHeight+pixel*0.5 { return 0u; }
+        if rise<0. || rise>fullHeight+pixel*0.5 { return 0u; }
         if abs(x)<pixel*0.58 { return specimenInk(1u,0u,178.); }
-        let spread = leafAge(onto,0u);
-        if oval(vec2f(abs(x)-19.*spread,rise-0.5*abs(x)-curHeight*0.19),vec2f(23.*spread,11.+pixel*0.25)) {
+        bakeGate = 0.16+0.35*clamp(abs(x)/42.,0.,1.);
+        if oval(vec2f(abs(x)-19.,rise-0.5*abs(x)-fullHeight*0.19),vec2f(23.,11.+pixel*0.25)) {
             return specimenInk(2u,0u,124.+x);
         }
         return 0u;
     }
     if abs(x)>62. { return 0u; }
     switch kind {
-        case 12u: { return tree(base,curHeight,sym==10u,leaf,h); }
+        case 12u: { return tree(base,fullHeight,sym==10u,leaf,h); }
         case 13u: {
             if fern { return frond(base,fullHeight,h); }
-            return horsetail(base,curHeight,h);
+            return horsetail(base,fullHeight,h);
         }
-        case 14u: { return moss(base,curHeight,h); }
+        case 14u: { return moss(base,fullHeight,h); }
         case 15u: {
-            if sym==15u { return sundew(base,curHeight,h); }
+            if sym==15u { return sundew(base,fullHeight,h); }
             if sym==13u { return waterLily(base,h); }
             return succulent(base,h);
         }
         default: {}
     }
-    if cattail || cotton { return sedge(base,curHeight,cattail,h); }
-    let height = curHeight;
+    if cattail || cotton { return sedge(base,fullHeight,cattail,h); }
     if kind==11u {
         // Salicornia: swollen, opposed internodes, constricted at each
         // joint. Reserve betacyanin for the exposed terminal segments.
         for (var branch=0; branch<7; branch++) {
             let mainStem = branch==0;
             let level = f32((branch+1)/2);
-            let node = select(height*level*0.18,0.,mainStem);
-            let len = select(height*(0.62-0.08*level),height,mainStem);
+            let node = select(fullHeight*level*0.18,0.,mainStem);
+            let len = select(fullHeight*(0.62-0.08*level),fullHeight,mainStem);
             let t = (rise-node)/len;
             if t<0. || t>1. { continue; }
             let slope = select(select(-1.,1.,branch%2==0)*(0.85-level*0.14),0.,mainStem);
@@ -852,54 +801,53 @@ fn botanical(g: vec4u, p: vec2f, size: u32, h: Habit) -> u32 {
             let joint = fract((rise-node)/10.);
             let width = select(3.1,4.2,mainStem)*(0.7+0.3*sin(joint*3.141593));
             if abs(off)>width { continue; }
-            let tip = t>0.73 && bloom>0.15;
+            bakeGate = 0.12+0.83*clamp(rise/fullHeight,0.,1.);
+            let tip = t>0.73;
             let shade = 114.+off*19.+select(0.,76.,joint<0.12);
             return orientedInk(select(1u,3u,tip),select(0u,pigment,tip),shade,
                 u32(fract(atan2(-1.,slope)/6.2831853)*255.));
         }
         return 0u;
     }
-    var start = 0.;
-    var ink = 0u;
-    if kind==2u || kind==3u { start = 32.*h.fan; }
-    if kind==6u { start = 12.*h.fan; }
-    if h.fan>0. && q.y<82. && q.y> -36. {
+    let ribbed = kind==2u || kind==3u;
+    let width = select(1.15+0.64*rise/fullHeight,2.35,ribbed);
+    let stem = rise>= -2. && q.y>=0. && abs(x)<=max(width,pen);
+    if q.y<82. && q.y> -36. {
+        bakeFlags = HEAD | select(0u,STEM_UNDER,stem);
+        var ink = 0u;
         switch kind {
             case 0u, 1u: {
-                if bloom<0.12 { ink = bud(q,10.,h.fan); }
-                else { ink = flower(g,q/((7.+21.*bloom)*h.crown),pigment,h.dna); }
+                let local = q/(28.*h.crown);
+                bakeGate = length(local);
+                if oval(q,vec2f(6.3,10.)) { bakeFlags |= BUD_UNDER; }
+                ink = flower(g,local,pigment,h.dna);
             }
             case 2u, 3u: { ink = umbel(q,kind==3u,token(g,4u)==34u,pigment,h); }
             case 6u: { ink = panicle(q,h); }
             default: { ink = spray(g,q,kind,pigment,h); }
         }
         if ink!=0u { return ink; }
+        if kind<=1u && (bakeFlags & BUD_UNDER)!=0u { return specimenInk(3u,0u,110.); }
+        bakeFlags = 0u;
     }
     if rise < -2. { return 0u; }
-    let ribbed = kind==2u || kind==3u;
-    let width = select(1.15+0.64*rise/height,2.35,ribbed);
-    if q.y>=start && abs(x)<=max(width,pen) {
+    if stem {
+        bakeGate = stemTime(rise/fullHeight);
         let tone = 145.+x*34.+select(0.,49.*cos(x*3.2),ribbed);
-        let axis = atan2(-1.,lean);
+        let axis = atan2(-1.,(dna01(dna,1u)-0.5)*0.44);
         return orientedInk(1u,0u,tone,u32(fract(axis/6.2831853)*255.));
     }
-    return foliage(g,base,height,h);
+    return foliage(g,base,fullHeight,h);
 }
 
 fn bakePixel(id: vec3u) {
     let task = pixelJob(id);
-    if (task.z >= atomicLoad(&jobs.missCount)) { return; }
+    if (task.z >= min(atomicLoad(&jobs.missCount),frame.bakeCap)) { return; }
     let slot = jobs.misses[task.z];
     let g = genome(slot);
-    let onto = clamp(views[slot].growth, 0.02, 1.0);
-    let dna = hash(slot ^ ((g.w >> 24u) * 2654435761u) ^ g.x ^ (g.y * 2246822519u) ^ (g.z * 3266489917u) ^ g.w);
-    let bloom = (round(openness(g, slot)*7.)/7.) * smoothstep(0.64, 0.98, onto);
+    let dna = plantDNA(g,slot);
     let pixel = 128./f32(side());
-    // An independent slot permutation keeps distinct phases even if two
-    // different genomes cancel the slot bits in the 32-bit DNA mix.
-    let phase = 6.2831853*f32((slot*324027u) & 524287u)/524288.;
-    let h = Habit(dna,onto,phase,0.88+0.23*dna01(dna,5u),
-                  smoothstep(0.46,0.72,onto),bloom,max(0.58,0.47*pixel));
+    let h = Habit(dna,slot,phaseAt(slot),0.88+0.23*dna01(dna,5u),max(0.58,0.47*pixel));
     let p = (vec2f(task.xy)+0.5)*pixel;
     var m = botanical(g,p,side(),h);
     if m!=0u {

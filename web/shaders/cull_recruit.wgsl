@@ -8,31 +8,54 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let slot = id.x;
     var state = plantState[slot];
     let next = pendingGenomes[slot];
-    let old = activeGenomes[slot].w >> 24u;
-    let next_gen = next.w >> 24u;
-    if (state.flags == 0u) {
-        let seed = hash(slot + 1u);
-        state = PlantState(0., 12. + f32(seed & 255u) * (48. / 255.), seed, 1u);
-    }
-    if (old != 0u) { state.age += frame.dt * frame.mortalityRate; }
-    let immediate = frame.immediateRecruit != 0u;
-    if (next_gen == 0u) {
-        if (immediate || old != 0u) { activeGenomes[slot] = next; }
+    let current = activeGenomes[slot];
+    let old = current.w >> 24u;
+    let generation = next.w >> 24u;
+    let cell = vec2u(slot & 1023u, slot >> 10u);
+    if state.flags == 0u { state = PlantState(0., 0., hash(slot + 1u), 1u); }
+    let changed = any(current.xyz != next.xyz) || ((current.w ^ next.w) & 0xffffffu) != 0u;
+    let snap = frame.turnover == 2u && frame.uploading == 0u;
+    if snap {
+        if changed || (old==0u && generation!=0u) { state.flags += 256u; }
+        state.flags &= ~2u;
         state.age = 0.;
-    } else if (immediate || ((old == 0u || state.age > state.lifespan) && newer(next_gen, old))) {
+        state.growth = select(0.,1.,generation!=0u);
         activeGenomes[slot] = next;
-        if (immediate && old != 0u) {
-            state.age = max(2.2, state.age);
-        } else {
-            state.age = 0.35 * f32(state.seed >> 16u) / 65535.;
+    } else {
+        if old!=0u {
+            state.growth = min(1.,state.growth + frame.growthDt/(4.5+3.*dna01(state.seed,7u)));
+            state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }
-        if (!immediate) { atomicAdd(&jobs.recruitedTotal, 1u); }
+        let wave = frame.turnover == 1u;
+        let candidate = wave || generation==0u || newer(generation,old);
+        var due = frame.uploading==0u && candidate;
+        if due && wave && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
+            let u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
+            due = frame.waveAge >= frame.waveSpan*u && (old==0u || frame.waveShare>=1. || dna01(slot,frame.waveId)<frame.waveShare);
+        }
+        let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
+        if (state.flags & 2u)!=0u {
+            if state.age>=0.9 && frame.uploading==0u {
+                activeGenomes[slot] = vec4u(0u);
+                state.flags &= ~2u;
+                state.age = 0.;
+                state.growth = 0.;
+            }
+        } else if due && old==0u && generation!=0u {
+            activeGenomes[slot] = next;
+            state.flags += 256u;
+            state.growth = 0.;
+            state.age = 0.;
+            atomicAdd(&jobs.recruitedTotal, 1u);
+        } else if due && old!=0u && state.growth>=0.85 && (changed || generation==0u) && (wave || state.age>=lifespan) {
+            state.flags |= 2u;
+            state.age = 0.;
+        }
     }
     plantState[slot] = state;
     if (frame.plateGalleryMode != 0u && slot >= frame.plateCount) { return; }
     let g = genome(slot);
     if (g.w >> 24u == 0u) { return; }
-    let cell = vec2u(slot & 1023u, slot >> 10u);
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     var center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter) * frame.pitch) - frame.cameraPx);
     if (frame.plateGalleryMode != 0u) {
@@ -52,24 +75,41 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     // visible rectangle is narrower and shorter than a complete cache wrap.
     let stride = 4096u / s;
     let tile = (cell.y % stride) * stride + (cell.x % stride);
-    let onto = select(clamp(state.age / 2.2, 0.0, 1.0), 1.0, focused(slot) || frame.plateGalleryMode != 0u);
-    views[slot] = View(origin, tile, onto);
-    jobs.visible[atomicAdd(&jobs.visibleCount, 1u)] = slot;
-    if (frame.rung == 0u) { return; }
-    let bucket = u32(round(openness(g, slot) * 7.));
-    let ontoBucket = u32(round(onto * 7.0));
-    let key = vec2u(slot | (bucket << 19u) | (frame.rung << 22u), (g.w >> 24u) | (ontoBucket << 8u));
-    if (any(tags[tile] != key)) {
-        tags[tile] = key;
-        jobs.misses[atomicAdd(&jobs.missCount, 1u)] = slot;
+    let g01 = select(state.growth,1.,focused(slot));
+    var ready = 0.;
+    if frame.rung!=0u {
+        let key = vec2u(slot | (frame.rung << 22u), state.flags >> 8u);
+        if all(tags[tile]==key) { ready = 1.; }
+        else {
+            let miss = atomicAdd(&jobs.missCount,1u);
+            if miss<frame.bakeCap {
+                jobs.misses[miss] = slot;
+                tags[tile] = key;
+                ready = 1.;
+            }
+        }
     }
+    var apex = vec2f(0.);
+    var tip = vec2f(0.);
+    if frame.rung!=0u {
+        apex = stemApex(g,slot);
+        let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
+        tip = stemPoint(g,slot,h);
+    }
+    let sigma = smoothstep(0.42,0.74,g01);
+    let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
+    let wither = select(0.,smoothstep(0.,0.9,state.age),(state.flags & 2u)!=0u && !focused(slot));
+    let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
+                     pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,ready)));
+    views[slot] = View(origin,tile,g01,pose);
+    jobs.visible[atomicAdd(&jobs.visibleCount,1u)] = slot;
 }
 
 @compute @workgroup_size(1)
 fn prepareDispatch() {
     let area = side() * side();
     dispatches[0] = 256u;
-    dispatches[1] = (atomicLoad(&jobs.missCount) * area + 16383u) / 16384u;
+    dispatches[1] = (min(atomicLoad(&jobs.missCount),frame.bakeCap) * area + 16383u) / 16384u;
     dispatches[2] = 1u;
     dispatches[3] = 256u;
     dispatches[4] = (atomicLoad(&jobs.visibleCount) * area + 16383u) / 16384u;

@@ -2,14 +2,16 @@
 struct Frame {
     cameraPx: vec2f, pitch: f32, season: f32,
     time: f32, dt: f32, mortalityRate: f32, windPx: f32,
-    rung: u32, immediateRecruit: u32, plateSlot: i32, plateGalleryMode: u32,
+    rung: u32, uploading: u32, plateSlot: i32, plateGalleryMode: u32,
     overlay: u32, custom: u32, lightMode: u32, plateCount: u32,
     pointer: vec2f, padding: vec2u,
     plates: array<vec4u, 10>,
     preview: vec4u,
+    growthDt: f32, waveAge: f32, waveSpan: f32, waveShare: f32,
+    turnover: u32, waveId: u32, bakeCap: u32, pad2: u32,
 }
-struct PlantState { age: f32, lifespan: f32, seed: u32, flags: u32 }
-struct View { origin: vec2i, tile: u32, growth: f32 }
+struct PlantState { age: f32, growth: f32, seed: u32, flags: u32 }
+struct View { origin: vec2i, tile: u32, growth: f32, pose: vec4u }
 struct Jobs {
     visibleCount: atomic<u32>, missCount: atomic<u32>, recruitedTotal: atomic<u32>,
     left: atomic<u32>, top: atomic<u32>, right: atomic<u32>, bottom: atomic<u32>,
@@ -71,8 +73,97 @@ fn sway(slot: u32, row: i32) -> i32 {
     let heightFrac = 1. - f32(row + 1) / f32(side());
     return i32(round(sin(frame.time + f32(slot & 1023u) * 0.43) * heightFrac * frame.windPx));
 }
-fn material(v: View, local: vec2i) -> u32 {
-    let s = i32(side());
-    if (any(local < vec2i(0)) || any(local >= vec2i(s))) { return 0u; }
-    return textureLoad(atlas, tileBase(v.tile) + vec2u(local), 0).x;
+const STEM_UNDER = 1u << 11u;
+const HEAD = 1u << 15u;
+const BUD_UNDER = 1u << 23u;
+fn inkGate(i: u32) -> f32 { return f32((i >> 24u) - 1u) / 254.; }
+fn inkOrgan(i: u32) -> u32 { return (i >> 12u) & 7u; }
+fn inkRamp(i: u32) -> u32 { return (i >> 8u) & 7u; }
+fn inkLayer(i: u32) -> u32 { return 32u + 36u * inkOrgan(i); }
+fn unease(y: f32) -> f32 { return 0.5 - sin(asin(clamp(1. - 2.*y, -1., 1.)) / 3.); }
+fn stemTime(s: f32) -> f32 { return 0.08 + 0.58 * unease(clamp(s, 0., 1.)); }
+fn dna01(dna: u32, salt: u32) -> f32 {
+    return f32(hash(dna ^ (salt * 747796405u)) & 65535u) / 65535.;
+}
+fn valueNoise(p: vec2f) -> f32 {
+    let c = bitcast<vec2u>(vec2i(floor(p)));
+    let f = smoothstep(vec2f(0.),vec2f(1.),fract(p));
+    return mix(mix(dna01(c.x,c.y),dna01(c.x+1u,c.y),f.x),
+               mix(dna01(c.x,c.y+1u),dna01(c.x+1u,c.y+1u),f.x),f.y);
+}
+fn plantDNA(g: vec4u, slot: u32) -> u32 {
+    return hash(slot ^ g.x ^ (g.y * 2246822519u) ^ (g.z * 3266489917u) ^ (g.w & 0xffffffu));
+}
+fn phaseAt(slot: u32) -> f32 { return 6.2831853*f32((slot*324027u) & 524287u)/524288.; }
+fn digitalis(g: vec4u) -> bool {
+    let kind = token(g,5u);
+    let form = token(g,7u);
+    return (kind==4u || kind==5u) && (form==6u || form==7u) && token(g,12u)==7u;
+}
+fn tallStem(g: vec4u) -> bool {
+    let kind = token(g,5u);
+    return digitalis(g) || (kind==5u && token(g,7u)==13u && token(g,10u)==10u) || kind==12u || kind==13u;
+}
+fn stemHeight(g: vec4u, slot: u32) -> f32 {
+    let cm = array<f32,16>(3.,4.,6.,8.,11.,15.,20.,28.,38.,52.,70.,95.,125.,160.,190.,220.);
+    let stature = log(cm[token(g,14u)]/3.) / log(220./3.);
+    let scale = 0.80 + 0.42 * dna01(plantDNA(g,slot), 2u);
+    let broad = token(g,5u)<=1u || token(g,5u)==9u;
+    return select(min(select(104.,91.,broad),(66.+stature*39.)*scale),88.+14.*(scale-0.8)+10.*stature,tallStem(g));
+}
+fn stemPoint(g: vec4u, slot: u32, rise: f32) -> vec2f {
+    let dna = plantDNA(g,slot);
+    let height = stemHeight(g,slot);
+    let t = clamp(rise/height,0.,1.);
+    let lean = (dna01(dna,1u)-0.5)*0.44;
+    var bend = 0.;
+    if side()>16u { bend = (1.5+3.*dna01(dna,3u))*(sin(phaseAt(slot)+6.28*t)-sin(phaseAt(slot))); }
+    let flip = select(-1.,1.,(dna & 1u)!=0u);
+    return vec2f(64.+flip*(lean*t*height+bend)*select(1.,0.48,token(g,5u)>=12u || tallStem(g)),125.-rise);
+}
+fn stemApex(g: vec4u, slot: u32) -> vec2f { return stemPoint(g,slot,stemHeight(g,slot)); }
+
+fn loadPlate(v: View, q: vec2f) -> u32 {
+    if any(q < vec2f(0.)) || any(q >= vec2f(128.)) { return 0u; }
+    return textureLoad(atlas, tileBase(v.tile) + vec2u(q * (f32(side()) / 128.)), 0).x;
+}
+fn green(organ: u32, tone: u32) -> u32 { return (1u << 24u) | (32u << 16u) | (organ << 12u) | tone; }
+fn seedlingInk(P: vec2f, tip: vec2f, growth: f32, sigma: f32) -> u32 {
+    let pixel = 128./f32(side());
+    let sprout = smoothstep(0.,0.14,growth);
+    let span = max(13.,pixel)*sprout*(1.-smoothstep(0.28,0.45,growth));
+    let x = abs(P.x-64.);
+    if x<span {
+        let t = x/span;
+        let d = 125.-P.y-span*t*(1.45-0.84*t+0.13*sign(P.x-64.));
+        if abs(d)<max(pixel*0.65,span*t*(1.-t)) { return green(2u,83u); }
+    }
+    let bud = max(4.,pixel)*sprout*(1.-smoothstep(0.35,0.60,sigma));
+    if length((P-tip)*vec2f(1.25,0.85))<bud { return green(3u,115u); }
+    return 0u;
+}
+fn grownInk(v: View, pixel: vec2i) -> u32 {
+    let P = (vec2f(pixel)+0.5)*(128./f32(side()));
+    let wr = unpack2x16unorm(v.pose.w);
+    if wr.x>0. && dna01(u32(pixel.x),u32(pixel.y))<=wr.x { return 0u; }
+    let tip = unpack2x16unorm(v.pose.y)*256.;
+    let sb = unpack2x16unorm(v.pose.z);
+    if wr.y==0. { return seedlingInk(P,vec2f(64.,125.),min(v.growth,0.14),0.); }
+    if sb.x>0. {
+        let apex = unpack2x16unorm(v.pose.x)*256.;
+        let head = loadPlate(v,apex+(P-tip)/sb.x);
+        if (head & HEAD)!=0u {
+            if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) { return head; }
+            if (head & BUD_UNDER)!=0u { return green(3u,107u); }
+        }
+    }
+    let m = loadPlate(v,P);
+    if (m & STEM_UNDER)!=0u && P.y>=tip.y { return green(1u,145u); }
+    if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
+    let young = 1.-smoothstep(0.18,0.75,v.growth);
+    let dx = P.x-64.;
+    var leaf = m;
+    if young>0. { leaf = loadPlate(v,P+vec2f(0.30*young*dx,0.40*young*abs(dx))); }
+    if leaf!=0u && (leaf & HEAD)==0u && inkOrgan(leaf)!=1u && inkGate(leaf)<=v.growth { return leaf; }
+    return seedlingInk(P,tip,v.growth,sb.x);
 }

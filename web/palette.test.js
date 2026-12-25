@@ -305,13 +305,19 @@ canvasTest('the lantern follows the pointer', async (renderer, frame, image) => 
   renderer.setState({ plateGalleryMode: true, zoomOctave: 6, windSpeed: 0, lightMode: 3, pointerX: 0.3, pointerY: 0.3 });
   await renderer.ready;
   const pixels = () => new Uint32Array(image().buffer);
-  const first = 216 * 1280 + 384, second = 504 * 1280 + 896;
-  expect(pixels()[first]).toBe(rgba[12]);
-  expect(pixels()[second]).not.toBe(rgba[12]);
+  function amber(x, y) {
+    let count = 0;
+    for (let j = y - 8; j <= y + 8; j++) for (let i = x - 8; i <= x + 8; i++) {
+      const pixel = pixels()[j * 1280 + i];
+      expect(pixel).not.toBe(rgba[12]);
+      if (pixel === rgba[13] || pixel === rgba[15]) count++;
+    }
+    return count;
+  }
+  expect(amber(384, 216)).toBeGreaterThan(amber(896, 504));
   renderer.setState({ pointerX: 0.7, pointerY: 0.7 });
   frame(performance.now() + 250);
-  expect(pixels()[first]).not.toBe(rgba[12]);
-  expect(pixels()[second]).toBe(rgba[12]);
+  expect(amber(896, 504)).toBeGreaterThan(amber(384, 216));
 }, { testPlates });
 
 canvasTest('software renderer preserves living records, wraps generations and isolates plate previews', async (renderer, frame, image) => {
@@ -336,20 +342,22 @@ canvasTest('software renderer preserves living records, wraps generations and is
   expect(pick()).toEqual(daisy);
   renderer.setState({ mortalityRate: 1000 });
   frame(now + 500);
+  expect(pick()).toEqual(daisy);
+  for (let i = 1; i <= 28; i++) frame(now + 500 + i * 34);
   expect(pick()).toEqual(orchid);
   expect(renderer.getStats().recruitedTotal).toBe(1);
   renderer.renderSpecimenPlate(daisy);
-  frame(now + 750);
+  frame(now + 1750);
   expect(pick()).toEqual(daisy);
   renderer.setState({ plateSlot: -1, plateGalleryMode: true });
-  frame(now + 1000);
+  frame(now + 2000);
   expect(renderer.getStats().visiblePlants).toBe(5);
   const gallery = frameInks(image());
   // Lit foliage, ivory, gold, rose and indigo must survive the plate treatment.
   for (const ink of [8, 9, 12, 14, 21, 25]) expect(gallery).toContain(ink);
   expect([...image().slice(0, 4)]).toEqual([9, 9, 9, 255]);
   renderer.setState({ plateSlot: slot, plateGalleryMode: false });
-  frame(now + 1250);
+  frame(now + 2250);
   expect(pick()).toEqual(orchid);
   expect(renderer.pickPlant(-1, 100)).toBeNull();
 });
@@ -391,6 +399,31 @@ canvasTest('an immediate reset clears a pinned specimen and its picking key', as
   expect(renderer.getStats().visiblePlants).toBe(0);
   expect(renderer.pickPlant(x / 2, y / 2)).toBeNull();
   expect(frameInks(image())).toEqual([0]);
+});
+
+canvasTest('queued checkpoints publish complete rows and support cancellable waves', async (renderer, frame, image) => {
+  await renderer.ready;
+  const records = new Uint8Array(524288 * 16);
+  const slot = worldToCell(512, 256);
+  records.set(testPlates[0].genome, slot * 16);
+  renderer.setState({ zoomOctave: 6, windSpeed: 0 });
+  renderer.setTurnover('snap');
+  const now = performance.now();
+  const upload = renderer.queueGenomes(records.buffer, { bytesPerFrame: records.length / 2 });
+  frame(now + 100);
+  expect(renderer.getStats().visiblePlants).toBe(0);
+  frame(now + 250);
+  await upload;
+  frame(now + 500);
+  const hit = findPlant(renderer, image(), slot);
+  expect(renderer.pickPlant(hit.x / 2, hit.y / 2).habitat).toEqual(records.slice(slot * 16, slot * 16 + 4));
+  const wave = renderer.playWave({ id: 2, span: 0.2, share: 1 });
+  frame(now + 750);
+  await wave;
+  const controller = new AbortController();
+  const settle = renderer.settleWave({ signal: controller.signal });
+  controller.abort();
+  await expect(settle).rejects.toHaveProperty('name', 'AbortError');
 });
 
 const shaders = {
