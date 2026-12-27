@@ -1,3 +1,4 @@
+@group(0) @binding(15) var<uniform> breedOrigin: vec4f;
 // Generation zero is reserved. Compare serial numbers on the 1..255 ring.
 fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
@@ -59,10 +60,16 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }
         let wave = frame.turnover == 1u;
-        let candidate = wave || generation==0u || newer(generation,old);
+        let landed = (fireState[slot] & 0x02000000u)!=0u;
+        let candidate = landed || wave || generation==0u || newer(generation,old);
         var due = frame.uploading==0u && candidate;
         if due && wave && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
-            let u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
+            var u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
+            if breedOrigin.z>0. {
+                let d = vec2f(cell)-breedOrigin.xy;
+                let front = length(d)-0.32*dot(d,vec2f(0.987,0.161))*breedOrigin.w;
+                u = min(0.99,front/1450.+0.06*u);
+            }
             due = frame.waveAge >= frame.waveSpan*u && (old==0u || frame.waveShare>=1. || dna01(slot,frame.waveId)<frame.waveShare);
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
@@ -79,7 +86,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.growth = 0.;
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
-        } else if due && old!=0u && state.growth>=0.85 && (changed || generation==0u) && (wave || state.age>=lifespan) {
+        } else if due && old!=0u && (changed || generation==0u) &&
+                  (landed || (state.growth>=0.85 && (wave || state.age>=lifespan))) {
             state.flags |= 2u;
             state.age = 0.;
         }
@@ -136,7 +144,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     var ambient = 0.;
     if frame.rung!=0u {
         brush(slot,center);
-        ambient = windAt(g,f32(cell.x));
+        ambient = windAt(g,f32(cell.x)) + springState[slot].x;
         let sourceSide = 2u << usedRung;
         apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
         let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);

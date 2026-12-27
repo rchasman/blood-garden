@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0b0a">
-  <title>blood-garden · 524,288 European botanical specimens</title>
+  <title>blood-garden · 524,288 living botanical specimens</title>
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./host.js"></script>
 </head>
 <body>
   <main>
     <canvas id="garden-canvas" width="1280" height="720" tabindex="0" aria-label="Botanical transect. Scroll to zoom and drag to pan. Press 1 to inspect, 2 for Fireball, 3 for Spring, or 4 for Breed. Click to use the tool or press Enter to target the centre."></canvas>
-    <p class="glass" id="message" role="status">Preparing the European transect…</p>
+    <p class="glass" id="message" role="status">Preparing the botanical transect…</p>
     <header id="telemetry">
       <div class="line">
         <svg viewBox="0 0 28 32" width="26" height="30" aria-hidden="true">
@@ -31,13 +31,18 @@
     <nav class="glass actions" aria-label="Garden actions">
       <button id="grow" aria-keyshortcuts="R" title="Grow from scratch (R)" disabled>Grow</button>
       <button id="ecology-toggle" disabled aria-expanded="false" aria-controls="ecology">Field</button>
+      <button id="share" aria-keyshortcuts="S" title="Copy garden link (S)" disabled>Share</button>
+      <button id="mute" aria-keyshortcuts="M" aria-label="Mute sound" aria-pressed="false" title="Mute sound (M)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path class="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg>
+      </button>
       <button id="about-toggle" aria-expanded="false" aria-controls="about" title="What is happening here?">What is this?</button>
     </nav>
 
     <aside class="glass panel" id="about" aria-label="What is happening here" hidden>
       <div class="line"><h2>What is happening here</h2><button class="close" aria-label="Close explainer">×</button></div>
       <p class="about-copy">A <strong>7,456-parameter (29.8 KB) transformer</strong> inspired by <a href="https://github.com/vixhal-baraiya/microgpt-blood" target="_blank" rel="noreferrer">microgpt-blood</a>, written in pure <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">Blood</a> and compiled to SIMD128 <a href="https://en.wikipedia.org/wiki/WebAssembly" target="_blank" rel="noreferrer">WebAssembly</a>, trains from scratch inside your browser across Web Workers and decodes <strong>524,288 unique plants</strong> along an <a href="https://en.wikipedia.org/wiki/Altitudinal_zonation" target="_blank" rel="noreferrer">altitude transect</a> from coastal salt marsh (0 m) to alpine scree (2,400 m), after <a href="https://en.wikipedia.org/wiki/Alexander_von_Humboldt" target="_blank" rel="noreferrer">Humboldt's</a> <em>Naturgemälde</em>.</p>
-      <p class="about-copy">Each cell passes four <a href="https://en.wikipedia.org/wiki/Ellenberg%27s_indicator_values" target="_blank" rel="noreferrer">Ellenberg indicator values</a> (elevation, moisture, soil, light) into the model, which samples a 15-symbol botanical genome across <strong>112 genera (~250 species)</strong> with real <a href="https://en.wikipedia.org/wiki/Floral_formula" target="_blank" rel="noreferrer">floral formulas</a> and <a href="https://en.wikipedia.org/wiki/Phyllotaxis" target="_blank" rel="noreferrer">phyllotaxis</a>. Per-slot DNA makes every plant unique, rendered in 32 <a href="https://en.wikipedia.org/wiki/Dither" target="_blank" rel="noreferrer">dithered</a> herbarium inks on <a href="https://en.wikipedia.org/wiki/WebGPU" target="_blank" rel="noreferrer">WebGPU</a>.</p>
+      <p class="about-copy">Each cell passes elevation and three <a href="https://en.wikipedia.org/wiki/Ellenberg%27s_indicator_values" target="_blank" rel="noreferrer">Ellenberg indicator values</a> (moisture, soil, light) into the model, which samples a 15-symbol botanical genome across <strong>112 genera (~250 species)</strong> with real <a href="https://en.wikipedia.org/wiki/Floral_formula" target="_blank" rel="noreferrer">floral formulas</a> and <a href="https://en.wikipedia.org/wiki/Phyllotaxis" target="_blank" rel="noreferrer">phyllotaxis</a>. Per-slot DNA makes every plant unique, rendered in 32 <a href="https://en.wikipedia.org/wiki/Dither" target="_blank" rel="noreferrer">dithered</a> herbarium inks on <a href="https://en.wikipedia.org/wiki/WebGPU" target="_blank" rel="noreferrer">WebGPU</a>.</p>
+      <p class="about-copy">Seed rain and flowing rivers carry new plants across the garden. Among 4,096 live pollinators, bees carry pollen, flies can land in carnivorous traps, and moths follow your lantern. The procedural soundscape changes with the view. Press <code>M</code> to mute or <code>S</code> to share a garden link.</p>
       <h3>Tools</h3>
       <dl class="about-tools">
         <div><dt>Inspect (1)</dt><dd>Explore with a warm cursor lantern; click any plant to read its species key and floral formula.</dd></div>
@@ -60,9 +65,6 @@
       <div class="line"><label for="climate">Climate shift</label><output id="temperature" for="climate">0 °C</output></div>
       <input type="range" id="climate" min="-1" max="4" step="0.1" value="0">
       <div class="line range-notes"><span>−1 °C</span><button id="warm">+2 °C Warming</button><span>+4 °C</span></div>
-      <div class="line"><label for="canopy">Canopy shade</label><output id="shade" for="canopy">0</output></div>
-      <input type="range" id="canopy" min="0" max="4" step="1" value="0">
-      <div class="line range-notes"><span>Open</span><span>Closed woodland</span></div>
       <fieldset>
         <legend>Selection pressure</legend>
         <div class="choices">

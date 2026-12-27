@@ -11,7 +11,7 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   for (const name of ['state_size', 'frame_size', 'init', 'set_viewport', 'tick', 'wheel', 'pointer_down',
     'pointer_move', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
     'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'parse_patch',
-    'format_tape_line', 'format_specimen']) {
+    'format_tape_line', 'format_specimen', 'format_specimen_lineage', 'replay_encode', 'replay_decode']) {
     expect(typeof wasm[`bg_${name}`]).toBe('function');
   }
   wasm.__wasm_call_ctors?.();
@@ -53,6 +53,18 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   const plate = new TextDecoder().decode(bytes(html, length));
   expect(plate).toContain('Leucanthemum vulgare');
   expect(plate).toContain('class="close"');
+  const lineage = wasm.bg_format_specimen_lineage(pioneer, 16, 0x02061010, 0x80808007, 42, html, 4096);
+  const record = new TextDecoder().decode(bytes(html, lineage));
+  expect(record).toContain('share-plant');
+  expect(record).toContain('6 m');
+  const { replayCodec } = await import('./replay.js');
+  const codec = replayCodec(wasm, alloc);
+  const events = Array.from({ length: 64 }, (_, i) => ({ tickDelta: 500 + i, kind: i % 5 + 1, param: 2, x: 1000, y: 511 }));
+  const code = codec.encode(0xfedcba98, events);
+  expect(code.length).toBe(694);
+  expect(codec.decode(code)).toEqual({ seed: 0xfedcba98, events });
+  expect(codec.decode('!')).toBeNull();
+  expect(codec.decode(codec.encode(42, []))).toEqual({ seed: 42, events: [] });
 
   const hit = alloc(12);
   const dock = (await asset('index.html').text()).split('id="tools"')[1];
@@ -84,12 +96,13 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   const { module, instance } = await WebAssembly.instantiate(await asset('blood_engine.wasm').arrayBuffer());
   expect(WebAssembly.Module.imports(module)).toEqual([]);
   for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'train_steps',
-    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring', 'fire_ignite', 'fire_step']) {
+    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'sound_metrics', 'fire_ignite', 'fire_step']) {
     expect(typeof instance.exports[`eng_${name}`]).toBe('function');
   }
   const { createWasmEngine } = await import('./engine_bridge.js');
-  const { post } = await createWasmEngine();
-  const start = post('/api/grow/start?mode=wetland_surge');
+  const { post, destroy } = await createWasmEngine();
+  const startUrl = '/api/grow/start?mode=wetland_surge&seed=1051';
+  const start = post(startUrl);
   const controller = new AbortController();
   const cancelled = post('/api/grow/step?steps=100', controller.signal);
   controller.abort();
@@ -100,21 +113,62 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   expect(garden.headers.get('X-Alive-Plants')).toBe('524288');
   expect(garden.data.byteLength).toBe(8388608);
   expect(new Uint8Array(garden.data).every((byte, i) => i % 16 !== 15 || byte === 2)).toBe(true);
+  const initial = await post('/api/eco/step?tick=0');
+  expect(initial.data.ground.every((b, i) => i % 4 < 2 || b === 128)).toBe(true);
   const spring = await post('/api/spring?x=512&y=256');
   expect(new TextDecoder().decode(spring.data.slice(0, 4))).toBe('BGPT');
   expect(Number(spring.headers.get('X-Total-Tokens'))).toBe(15728640 + new DataView(spring.data).getUint32(8, true));
+  let totalTokens = Number(spring.headers.get('X-Total-Tokens'));
+  let landed = false;
+  for (let tick = 1; tick <= 20; tick++) {
+    const { data, headers } = await post(`/api/eco/step?tick=${tick}&wx=1&wy=0.2&la=1&lx=512&ly=256`);
+    expect(data.fauna).toBeInstanceOf(Float32Array);
+    expect(data.seeds).toBeInstanceOf(Float32Array);
+    expect(data.fauna.length).toBe(32768);
+    expect(data.seeds.length).toBe(32768);
+    expect(data.stats[1]).toBeGreaterThan(0);
+    expect(data.stats[2]).toBeGreaterThan(0);
+    if (tick === 1 || tick % 10 === 0) {
+      expect(data.ground.byteLength).toBe(2097152);
+      expect(data.ground.some((b, i) => i % 4 >= 2 && b !== 128)).toBe(true);
+    } else expect(data.ground).toBeUndefined();
+    const patch = new DataView(data.patch.buffer);
+    expect(patch.getUint32(0, true)).toBe(0x54504742);
+    expect(patch.getUint32(4, true)).toBe(data.stats[0]);
+    totalTokens += data.stats[4];
+    expect(Number(headers.get('X-Total-Tokens'))).toBe(totalTokens);
+    if (data.stats[0] && !landed) {
+      const { data: lineage } = await post(`/api/lineage?slot=${patch.getUint32(16, true)}`);
+      expect(lineage.parentage >>> 24).toBeGreaterThan(0);
+      expect(lineage.ground & 255).toBeLessThanOrEqual(7);
+      landed = true;
+    }
+  }
+  expect(landed).toBe(true);
+  const { data: metrics } = await post('/api/sound/metrics?cx=512&cy=256&vw=128&vh=72&wind=1');
+  expect(metrics).toBeInstanceOf(Float32Array);
+  expect(metrics.length).toBe(8);
+  expect(metrics.every(n => n >= 0 && n <= 1)).toBe(true);
   const burst = await post('/api/burst');
   expect(Number(burst.headers.get('X-Alive-Plants'))).toBeLessThan(524288);
   for (const url of ['/api/fire/ignite?x=64&y=256', '/api/fire/step?dt=0.05']) {
     const fire = await post(url);
     expect(new TextDecoder().decode(fire.data.slice(0, 4))).toBe('BGFR');
   }
+  await post(startUrl);
+  const again = await post('/api/grow/step?steps=200&final=1');
+  expect(Bun.hash(again.data)).toEqual(Bun.hash(garden.data));
+  const reset = await post('/api/eco/step?tick=0');
+  expect(Bun.hash(reset.data.ground)).toEqual(Bun.hash(initial.data.ground));
+  expect(Bun.hash(reset.data.fauna)).toEqual(Bun.hash(initial.data.fauna));
+  destroy();
 }, 30000);
 
 test('WebGPU compiles the garden shaders', async () => {
-  const names = ['common', 'cull_recruit', 'bake_atlas', 'splat_vis', 'resolve_dither', 'blit'];
+  const names = ['common', 'cull_recruit', 'bake_atlas', 'splat_vis', 'resolve_dither', 'fauna_seeds', 'blit'];
   const sources = Object.fromEntries(await Promise.all(names.map(async name =>
     [name, await asset(`shaders/${name}.wgsl`).text()])));
+  expect(sources.resolve_dither).toMatch(/@binding\(17\)\s+var<storage, read> groundField: array<u32>/);
   // Run Dawn with a null backend so shader validation works on machines without a GPU.
   const compiler = Bun.spawn([process.execPath, '-e', `
     import { create } from 'webgpu@0.6.2';
@@ -129,6 +183,9 @@ test('WebGPU compiles the garden shaders', async () => {
       for (const m of info.messages) {
         if (m.type === 'error') throw new Error(label + ':' + m.lineNum + ' ' + m.message);
       }
+      if (label === 'blit') device.createRenderPipeline({ layout: 'auto',
+        vertex: { module, entryPoint: 'vertexMain' },
+        fragment: { module, entryPoint: 'fragmentMain', targets: [{ format: 'bgra8unorm' }] } });
       for (const [, entryPoint] of source.matchAll(/@compute\\s+@workgroup_size\\([^)]+\\)\\s+fn\\s+(\\w+)/g)) {
         device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } });
       }

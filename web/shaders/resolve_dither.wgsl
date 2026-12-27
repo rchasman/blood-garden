@@ -1,3 +1,4 @@
+@group(0) @binding(17) var<storage, read> groundField: array<u32>;
 const bayer = array<u32, 16>(0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5);
 fn studio() -> bool { return frame.plateSlot>=0; }
 fn worldPx(p: vec2i) -> vec2i { return p + vec2i(i32(frame.packed & 63u), i32((frame.packed >> 8u) & 63u)); }
@@ -5,7 +6,8 @@ fn worldAt(p: vec2i) -> vec2f { return frame.anchor + (frame.cameraPx + vec2f(p-
 fn inGarden(w: vec2f) -> bool { return all(w>=vec2f(0.)) && all(w<vec2f(1024.,512.)); }
 fn stipple(p: vec2i, seed: u32) -> f32 {
     let q = vec2u(p) + vec2u(seed, seed >> 8u);
-    return (f32(noise[(q.x & 63u) + (q.y & 63u) * 64u]) + 0.5) / 256.;
+    let i = (q.x & 63u) + (q.y & 63u) * 64u;
+    return (f32(noise[i >> 2u][i & 3u]) + 0.5) / 256.;
 }
 fn rampInk(ramp: u32, tone: f32, threshold: f32) -> u32 {
     // Whites occupy the ivory end of the gold plate; orange overprints
@@ -80,7 +82,9 @@ fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let w = worldAt(p);
     if studio() || !inGarden(w) { return 0u; }
     let cell = vec2i(w);
-    let h = pendingGenomes[cell.y*1024+cell.x].x;
+    let index = cell.y*1024+cell.x;
+    let h = pendingGenomes[index].x;
+    let gf = groundField[index];
     let elev = h & 255u;
     let moist = (h >> 8u) & 255u;
     let soil = (h >> 16u) & 255u;
@@ -88,12 +92,26 @@ fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let lattice = vec2u(worldPx(p));
     let test = (f32(bayer[(lattice.x & 3u) + (lattice.y & 3u) * 4u]) + 0.5) / 16.;
     if (moist >= 7u || (moist >= 6u && elev <= 1u)) {
-        let ripple = sin(dot(w,vec2f(1.7,5.3)) + frame.time*2.);
+        var ripple = sin(dot(w,vec2f(1.7,5.3)) + frame.time*2.);
+        let flow = (vec2f(f32((gf >> 16u) & 255u),f32(gf >> 24u))-128.)/64.;
+        let speed = length(flow);
+        if moist==7u && speed>0.05 {
+            let phase = dot(w*frame.pitch,flow/speed)-frame.time*18.*speed;
+            ripple = sin(phase*0.51+1.4*valueNoise(w*0.7));
+            if ripple>0.88 && grain<0.32*light.sun { return 24u; }
+        }
         if test < 0.04 && ripple > 0.65 && light.sun > 0.65 { return 24u; }
         return select(7u, 1u, test < 0.1875 + 0.055*ripple);
     }
     let lit = light.lamp*light.lamp;
-    let shade = 0.76*(1.-light.sun)*(1.-0.74*light.lamp);
+    let cover = 1.-f32(gf & 255u)/7.;
+    let nutrients = (gf >> 8u) & 255u;
+    if nutrients>142u && grain<0.025+0.055*f32(nutrients-142u)/113. {
+        if test<0.125 { return 17u; }
+        return select(4u,21u,test<0.40);
+    }
+    let shade = (0.76*(1.-light.sun)+0.36*cover)*(1.-0.74*light.lamp);
+    if grain<shade*cover*0.55 { return 6u; }
     if grain<shade { return 0u; }
     let exposure = f32(soil + sun) - f32(moist) + 0.95*lit;
     if elev >= 6u {
@@ -331,5 +349,5 @@ fn resolveDither(@builtin(global_invocation_id) id: vec3u) {
     if (studio() && reticle(p)) {
         ink = 12u;
     }
-    textureStore(resolved, p, inks.rgb[ink]);
+    resolved[index] = ink;
 }

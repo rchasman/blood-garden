@@ -80,6 +80,8 @@ h1 { font: italic 26px/1 var(--serif); letter-spacing: -.035em; }
 #sparkline { width: 68px; height: 18px; stroke: var(--ink); stroke-width: 2; fill: none; }
 .actions { right: var(--edge); border-radius: 40px; padding: 4px; }
 #grow { padding-inline: 16px; font-weight: 600; }
+#mute[aria-pressed=false] .silent, #mute[aria-pressed=true] .waves { display: none; }
+.share-plant { border: 1px solid var(--rule); }
 #message, #tools { left: 50%; transform: translateX(-50%); max-width: calc(100vw - 2 * var(--edge)); width: max-content; }
 #message { top: 25%; padding: 9px 16px; pointer-events: none; text-align: center; }
 #tools { bottom: var(--edge); padding: 5px; border-radius: 30px; gap: 1px; }
@@ -169,13 +171,18 @@ td { padding-left: 8px; text-align: right; overflow-wrap: anywhere; }
   #tools { padding: 4px; gap: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #tools button { flex-direction: column; gap: 3px; font-size: clamp(8px, 2.4vw, 10px); min-height: 54px; padding-inline: 0; min-width: 0; width: min(21vw, 76px); border-radius: 18px; }
 }
+@media (max-width: 680px) {
+  #telemetry { top: calc(var(--edge) + 53px); }
+  .actions { max-width: calc(100vw - 2 * var(--edge)); }
+  .actions button, #grow { padding-inline: clamp(5px, 2vw, 10px); }
+}
 @media (max-width: 520px) {
   :root { --dock: 72px; }
   #telemetry { font-size: clamp(9px, 2.65vw, 11px); }
   #telemetry .line { min-height: 44px; margin-bottom: 2px; }
   h1 { font-size: 21px; }
   .actions { padding: 2px; }
-  .actions button, #grow { padding-inline: 9px; min-height: 44px; font-size: 11px; }
+  .actions button, #grow { min-height: 44px; font-size: clamp(10px, 3vw, 11px); }
   #ecology, #about { top: calc(var(--edge) + 94px); max-height: calc(100dvh - 2 * var(--edge) - 104px - var(--dock)); }
 }
 @media (max-width: 365px) {

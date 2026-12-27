@@ -27,10 +27,10 @@ struct Jobs {
 @group(0) @binding(8) var atlasOut: texture_storage_2d_array<r32uint, write>;
 @group(0) @binding(9) var atlas: texture_2d_array<u32>;
 @group(0) @binding(10) var<storage, read_write> visibility: array<atomic<u32>>;
-@group(0) @binding(11) var<storage, read> noise: array<u32>;
+@group(0) @binding(11) var<uniform> noise: array<vec4u, 1024>;
 struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
 @group(0) @binding(12) var<uniform> inks: Inks;
-@group(0) @binding(13) var resolved: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(13) var<storage, read_write> resolved: array<u32>;
 
 @group(0) @binding(14) var<storage, read> fireState: array<u32>;
 
@@ -78,7 +78,7 @@ fn sway(slot: u32, v: View, row: i32) -> i32 {
     // The upper half of pose.w is zero on an atlas miss, otherwise biased wind.
     let wind = v.pose.w >> 16u;
     let ambient = select((f32(wind)-32768.)/2047.,0.,wind==0u);
-    let bend = clamp((ambient+springState[slot].x)*(0.15+0.85*v.growth),-16.,16.);
+    let bend = ambient*(0.15+0.85*v.growth);
     let h = clamp(1.-f32(row+1)/f32(plateSide(v)),0.,1.25);
     return i32(floor(bend*h*sqrt(h)+0.5));
 }

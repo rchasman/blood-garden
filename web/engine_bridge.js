@@ -29,8 +29,8 @@ export async function createWasmEngine() {
   const [{ masks }] = await Promise.all([sim('init', { role: 'sim' }),
     ...decoders.map(({ call, count }) => call('init', { role: 'decode', maxCount: count }))]);
   await Promise.all(decoders.map(({ call }) => call('set_static', { masks })));
-  let weights, unsynced, step = 0, seed = 42, mode = 0, climateC = 0, canopy = 0;
-  let epoch = 0, generation = 0, alive = 0, totalTokens = 0, fractionalTicks = 0;
+  let weights, unsynced, step = 0, seed = 42, mode = 0, climateC = 0;
+  let epoch = 0, generation = 0, alive = 0, totalTokens = 0;
   let loss = 4.64, trainMs = 0, decodeMs = 0, tokPerSec = 0, masked = 0, unmasked = 0;
 
   function reply(data, extra) {
@@ -39,7 +39,7 @@ export async function createWasmEngine() {
       'X-Epoch': epoch, 'X-Step': step, 'X-Total-Steps': STEPS, 'X-Loss': loss,
       'X-Train-Ms': trainMs, 'X-Decode-Ms': decodeMs, 'X-Tok-Per-Sec': tokPerSec,
       'X-Total-Tokens': totalTokens, 'X-Alive-Plants': alive, 'X-Params': weights.length,
-      'X-Climate-Shift-C': climateC, 'X-Canopy-Shade': canopy, 'X-Selection-Mode': MODES[mode],
+      'X-Climate-Shift-C': climateC, 'X-Selection-Mode': MODES[mode],
       'X-Unmasked-Legal-Pct': unmasked, 'X-Masked-Legal-Pct': masked, ...extra,
     }) };
   }
@@ -51,7 +51,7 @@ export async function createWasmEngine() {
   async function syncGarden() {
     if (!unsynced) return;
     const buffer = unsynced.data.slice(0);
-    const result = await sim('set_garden', { buffer, driftSeed: unsynced.driftSeed }, [buffer]);
+    const result = await sim('set_garden', { buffer, seed, driftSeed: unsynced.driftSeed }, [buffer]);
     if (masked) unmasked = result.legality;
     unsynced = undefined;
   }
@@ -60,7 +60,7 @@ export async function createWasmEngine() {
     generation = epoch % 255 + 1;
     const start = performance.now();
     const chunks = await Promise.all(decoders.map(({ call, startSlot, count }) => call('decode', {
-      weights, overrides: overridesChanged, startSlot, count, climateC, canopy, generation,
+      weights, overrides: overridesChanged, startSlot, count, climateC, generation,
       driftSeed, enforceMasks, bareIfIllegal,
     })));
     const garden = new Uint8Array(SLOTS * 16);
@@ -70,7 +70,6 @@ export async function createWasmEngine() {
     }, 0);
     record(SLOTS * 15, performance.now() - start);
     epoch++;
-    fractionalTicks = 0;
     masked = enforceMasks * 100;
     unmasked = alive * 100 / SLOTS;
     // An interrupted growth wave only needs a simulation copy if a brush follows.
@@ -103,13 +102,15 @@ export async function createWasmEngine() {
     if (pathname === '/api/grow/start' || pathname === '/api/evolve') {
       const grow = pathname === '/api/grow/start';
       const nextMode = Math.max(0, MODES.indexOf(query.get('mode') ?? MODES[mode]));
-      const climate = number('climate', climateC), shade = number('canopy', canopy);
+      const climate = number('climate', climateC);
       const retrain = number('retrain', 0);
-      if (!Number.isInteger(shade) || shade < 0 || ![0, 1].includes(retrain)) throw new Error('Invalid garden controls');
+      if (![0, 1].includes(retrain)) throw new Error('Invalid garden controls');
       climateC = Math.max(-1, Math.min(4, climate));
-      canopy = Math.min(4, shade);
       if (grow || !weights || retrain || mode !== nextMode) {
-        if (grow || retrain) seed += 1009;
+        if (grow) {
+          seed = number('seed', seed + 1009) >>> 0;
+          epoch = 0;
+        } else if (retrain) seed += 1009;
         mode = nextMode;
         const initial = await sim('grow_start', { seed, mode, preserveTerrain: !grow });
         ({ weights, loss } = initial);
@@ -129,6 +130,24 @@ export async function createWasmEngine() {
     }
     if (pathname === '/api/burst') return decodeAll({ weights, driftSeed: DRIFT + epoch + 1 });
     await syncGarden();
+    if (pathname === '/api/eco/step') {
+      const tick = number('tick'), lantern = number('la', 0);
+      if (!Number.isInteger(tick) || tick < 0 || tick > 0xffffffff || ![0, 1].includes(lantern)) throw new Error('Invalid ecosystem tick');
+      const result = await sim('eco_step', { tick, generation, lantern, windX: number('wx', 0), windY: number('wy', 0),
+        lx: number('lx', 0), ly: number('ly', 0) });
+      totalTokens += result.stats[4];
+      return reply(result);
+    }
+    if (pathname === '/api/lineage') {
+      const slot = number('slot');
+      if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) throw new Error('Invalid slot');
+      return reply(await sim('lineage', { slot }));
+    }
+    if (pathname === '/api/sound/metrics') {
+      const { metrics } = await sim('sound_metrics', { cx: number('cx'), cy: number('cy'), vw: number('vw'),
+        vh: number('vh'), wind: number('wind') });
+      return reply(metrics);
+    }
     if (pathname === '/api/breed') {
       const brush = { ...point(), radius: number('radius') };
       seed += 1009;
@@ -138,8 +157,8 @@ export async function createWasmEngine() {
       return decodeAll({ weights, focus: result.focus });
     }
     if (pathname === '/api/spring') {
-      const result = await sim('spring', { ...point(), climateC, canopy, generation });
-      record(result.count * 15, result.decodeMs);
+      const result = await sim('spring', { ...point(), generation });
+      totalTokens += result.tokens;
       alive = result.alive;
       await Promise.all(decoders.map(({ call }) => call('set_static', { overrides: result.overrides })));
       return reply(result.packet);
@@ -151,9 +170,7 @@ export async function createWasmEngine() {
     if (pathname === '/api/fire/step') {
       const dt = number('dt'), windX = number('windX', 0), windY = number('windY', 0);
       if (dt <= 0) throw new Error('Invalid fire timestep');
-      const ticks = fractionalTicks + Math.min(dt, 0.5) * 40;
-      fractionalTicks = ticks % 1;
-      const { packet, pioneerTokens } = await sim('fire_step', { dt: Math.floor(ticks) / 40, windX, windY, generation });
+      const { packet, pioneerTokens } = await sim('fire_step', { dt: 0.05, windX, windY, generation });
       totalTokens += pioneerTokens;
       alive += pioneerTokens / 15;
       const cells = new DataView(packet).getUint32(4, true);

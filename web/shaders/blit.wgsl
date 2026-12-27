@@ -1,4 +1,5 @@
-@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(0) var<storage, read> source: array<u32>;
+@group(0) @binding(2) var<uniform> palette: array<vec4f, 32>;
 @group(0) @binding(1) var<uniform> placement: vec4f; // device origin, square pixel scale, contain flag
 
 @vertex fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -10,5 +11,6 @@
     if (placement.w > 0. && (any(texel < vec2i(0)) || any(texel >= vec2i(1280, 720)))) {
         return vec4f(vec3f(9. / 255.), 1.);
     }
-    return textureLoad(source, clamp(texel, vec2i(0), vec2i(1279, 719)), 0);
+    let q = clamp(texel, vec2i(0), vec2i(1279, 719));
+    return palette[source[q.y*1280+q.x]];
 }
