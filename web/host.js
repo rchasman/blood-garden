@@ -10,7 +10,7 @@ const message = text => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm');
+  const response = await fetch('/blood_client.wasm?v=2');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;

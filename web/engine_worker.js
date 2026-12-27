@@ -1,7 +1,9 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const response = await fetch(new URL('./blood_engine.wasm', import.meta.url));
+  const url = new URL('./blood_engine.wasm', import.meta.url);
+  if (url.protocol !== 'file:') url.search = '?v=2';
+  const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
