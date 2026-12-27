@@ -2,7 +2,7 @@ const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
   const url = new URL('./blood_engine.wasm', import.meta.url);
-  if (url.protocol !== 'file:') url.search = '?v=2';
+  if (url.protocol !== 'file:') url.search = '?v=3';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
   try {
@@ -49,8 +49,9 @@ function allocate(wasm, role, maxCount) {
   const corpus = alloc(DOCS * 15), fireBuf = alloc(SLOTS * 5), garden = alloc(SLOTS * 16);
   const groundField = alloc(SLOTS * 4), pollenBuf = alloc(SLOTS * 2, Uint32Array);
   const parentageBuf = alloc(SLOTS, Uint32Array), faunaBuf = alloc(4096 * 8, Float32Array);
-  const seedsBuf = alloc(4096 * 8, Float32Array), soundOut = alloc(8, Float32Array);
-  const statsOut = alloc(5, Uint32Array), ecoPatch = alloc(2576);
+  const seedsBuf = alloc(4096 * 8, Float32Array), birds = alloc(228 * 12, Float32Array);
+  const soundOut = alloc(11, Float32Array);
+  const ecoStats = alloc(6, Uint32Array), ecoPatch = alloc(2576);
   const floats = slice => new Float32Array(wasm.memory.buffer, ...slice).slice();
   const words = slice => new Uint32Array(wasm.memory.buffer, ...slice);
   let groundDirty = false;
@@ -87,34 +88,34 @@ function allocate(wasm, role, maxCount) {
     set_garden({ buffer, driftSeed, seed }) {
       bytes(garden).set(new Uint8Array(buffer));
       bytes(fireBuf).fill(0);
-      wasm.eng_init_world(...garden, ...groundField, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, seed);
+      wasm.eng_init_world(...garden, ...groundField, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, ...birds, seed);
       groundDirty = true;
       return { legality: wasm.eng_unmasked_legality(...weights, ...masks, 2000, driftSeed) };
     },
     eco_step({ tick, windX, windY, lantern, lx, ly, generation }) {
       const size = wasm.eng_eco_step(tick, windX, windY, lantern, lx, ly, generation, ...weights, ...masks,
         ...overrides, ...groundField, ...fireBuf, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf,
-        ...garden, ...ecoPatch, ...statsOut) >>> 0;
+        ...birds, ...garden, ...ecoPatch, ...ecoStats) >>> 0;
       const ground = groundDirty || tick % 10 === 0 ? bytes(groundField).slice() : undefined;
       groundDirty = false;
       return { patch: bytes(ecoPatch).slice(0, size), fauna: floats(faunaBuf), seeds: floats(seedsBuf),
-        ground, stats: [...words(statsOut)] };
+        birds: floats(birds), ground, stats: [...words(ecoStats)] };
     },
     lineage({ slot }) {
       const ground = new DataView(wasm.memory.buffer, groundField[0]).getUint32(slot * 4, true);
       return { parentage: words(parentageBuf)[slot], ground };
     },
     sound_metrics({ cx, cy, vw, vh, wind }) {
-      wasm.eng_sound_metrics(...garden, ...groundField, ...fireBuf, ...faunaBuf, cx, cy, vw, vh, wind, ...soundOut);
+      wasm.eng_sound_metrics(...garden, ...groundField, ...fireBuf, ...faunaBuf, ...birds, cx, cy, vw, vh, wind, ...soundOut);
       return { metrics: floats(soundOut) };
     },
     spring({ cx, cy, generation }) {
       const start = performance.now();
       const size = wasm.eng_spring_flow(cx, cy, generation, ...weights, ...masks,
-        ...overrides, ...groundField, ...fireBuf, ...garden, ...packetOut, statsOut[0], 2);
+        ...overrides, ...groundField, ...fireBuf, ...garden, ...packetOut, ecoStats[0], 2);
       groundDirty = true;
       const decodeMs = performance.now() - start;
-      const [count, tokens] = words(statsOut);
+      const [count, tokens] = words(ecoStats);
       const patch = new DataView(wasm.memory.buffer, packetOut[0]);
       const parents = words(parentageBuf), pollen = words(pollenBuf);
       for (let i = 0; i < count; i++) {

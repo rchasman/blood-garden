@@ -1,7 +1,7 @@
 export function createSoundscape() {
   let context, node;
   let muted = false, paused = false, destroyed = false;
-  const latest = new Float32Array(8);
+  const latest = new Float32Array(11);
 
   async function syncPlayback() {
     if (!context || destroyed) return;
@@ -46,9 +46,10 @@ export function createSoundscape() {
 
   return {
     unlock,
-    update(metrics8) {
+    update(metrics) {
       if (destroyed) return;
-      latest.set(metrics8);
+      latest.set(metrics);
+      latest.fill(0, metrics.length);
       node?.port.postMessage(latest);
     },
     setMuted(value) {

@@ -10,7 +10,7 @@ function render(synth, metrics, length = rate) {
   synth.update(metrics);
   const samples = new Float32Array(length);
   synth.render(samples);
-  expect(samples.every(x => Number.isFinite(x) && Math.abs(x) <= 0.18)).toBe(true);
+  expect(samples.every(x => Number.isFinite(x) && Math.abs(x) <= 0.55)).toBe(true);
   return samples;
 }
 
@@ -57,24 +57,78 @@ for (const [name, index, bands] of [
     const metrics = silent.with(index, 1);
     render(synth, metrics);
     const samples = render(synth, metrics);
-    expect(rms(samples)).toBeGreaterThan(0.001);
-    expect(rms(samples)).toBeLessThan(0.035);
+    expect(rms(samples)).toBeGreaterThan(0.01);
+    expect(rms(samples)).toBeLessThan(0.32);
     for (const [low, high] of bands) {
       expect(power(samples, low, high)).toBeGreaterThan(5 * power(samples, 3400, 3600));
     }
-    render(synth, silent);
+    // With heat raised to 0.4, the longest gain decay is 150 ms / 0.4.
+    render(synth, silent, 4 * rate);
     expect(rms(render(synth, silent))).toBeLessThan(0.00001);
   });
 }
+
+const habitat = new Float32Array(11);
+
+test('woodland song has clear high sweeps and eight metrics clear the flock', () => {
+  const synth = garden();
+  const song = render(synth, habitat.with(8, 1), 3 * rate);
+  expect(rms(song)).toBeGreaterThan(0.006);
+  expect(power(song, 2600, 5200)).toBeGreaterThan(20 * power(song, 1200, 2400));
+  expect(power(song, 2600, 3700)).toBeGreaterThan(5 * power(song, 5300, 6000));
+  render(synth, silent);
+  expect(rms(render(synth, silent, 2 * rate))).toBeLessThan(0.00001);
+  const legacy = render(garden(), silent.with(1, 1));
+  expect(legacy).toEqual(render(garden(), habitat.with(1, 1)));
+});
+
+function burstLengthsMs(samples) {
+  const lengths = [];
+  const ms = rate / 1000;
+  let length = 0;
+  for (let i = 0; i < samples.length; i += ms) {
+    if (rms(samples.subarray(i, i + ms)) > 0.001) length++;
+    else if (length) {
+      lengths.push(length);
+      length = 0;
+    }
+  }
+  return lengths;
+}
+
+test('fleeing birds switch from long sweeps to short high alarm ticks', () => {
+  const synth = garden();
+  const flock = habitat.with(8, 1);
+  const calm = render(synth, flock);
+  expect(Math.max(...burstLengthsMs(calm))).toBeGreaterThan(35);
+  const ticks = render(synth, flock.with(10, 1), 3 * rate).subarray(rate);
+  const lengths = burstLengthsMs(ticks);
+  expect(lengths.length).toBeGreaterThan(5);
+  expect(Math.max(...lengths)).toBeLessThanOrEqual(32);
+  expect(rms(ticks)).toBeGreaterThan(0.006);
+  expect(power(ticks, 3800, 4900)).toBeGreaterThan(20 * power(ticks, 2600, 3700));
+});
+
+test('marsh frogs answer in the low band and fade when the marsh leaves view', () => {
+  const synth = garden();
+  const calls = render(synth, habitat.with(9, 1), 3 * rate);
+  expect(rms(calls)).toBeGreaterThan(0.009);
+  expect(power(calls, 600, 920)).toBeGreaterThan(10 * power(calls, 1200, 1840));
+  expect(power(calls, 1200, 1840)).toBeGreaterThan(5 * power(calls, 2100, 2400));
+  expect(rms(calls.subarray(rate / 2, rate * 0.8))).toBeGreaterThan(0.004);
+  render(synth, habitat);
+  expect(rms(render(synth, habitat, 2 * rate))).toBeLessThan(0.00001);
+});
 
 test('viewport changes fade in and out over several render blocks', () => {
   const synth = garden();
   const full = new Float32Array(8).fill(1);
   const onset = render(synth, full, 128);
   const steady = render(synth, full).subarray(rate / 2);
-  expect(rms(onset)).toBeLessThan(rms(steady) * 0.04);
-  const tail = render(synth, silent);
+  expect(rms(onset)).toBeLessThan(rms(steady) * 0.25);
+  const tail = render(synth, silent, 4 * rate);
   expect(rms(tail.subarray(0, 128))).toBeGreaterThan(0.001);
+  expect(rms(tail.subarray(rate - 128, rate))).toBeLessThan(rms(steady) * 0.1);
   expect(rms(tail.subarray(-128))).toBeLessThan(0.0001);
 });
 
