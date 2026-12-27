@@ -36,8 +36,8 @@
 
     <aside class="glass panel" id="about" aria-label="What is happening here" hidden>
       <div class="line"><h2>What is happening here</h2><button class="close" aria-label="Close explainer">×</button></div>
-      <p class="about-copy">A <strong>7,456-parameter (29.8 KB) transformer</strong> written in pure <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">Blood</a> compiles to SIMD128 WebAssembly and trains from scratch inside your browser, decoding <strong>524,288 unique plants</strong> across a transect from coastal salt marsh (0 m) to alpine scree (2,400 m).</p>
-      <p class="about-copy">Each cell passes four Ellenberg habitat coordinates (elevation, moisture, soil, light) into the model, which samples a 15-symbol botanical genome across <strong>112 genera (~250 species)</strong>. Per-slot DNA makes every individual unique, rendered in 32 dithered herbarium inks on WebGPU.</p>
+      <p class="about-copy">A <strong>7,456-parameter (29.8 KB) transformer</strong> inspired by <a href="https://github.com/vixhal-baraiya/microgpt-blood" target="_blank" rel="noreferrer">microgpt-blood</a>, written in pure <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">Blood</a> and compiled to SIMD128 <a href="https://en.wikipedia.org/wiki/WebAssembly" target="_blank" rel="noreferrer">WebAssembly</a>, trains from scratch inside your browser across Web Workers and decodes <strong>524,288 unique plants</strong> along an <a href="https://en.wikipedia.org/wiki/Altitudinal_zonation" target="_blank" rel="noreferrer">altitude transect</a> from coastal salt marsh (0 m) to alpine scree (2,400 m), after <a href="https://en.wikipedia.org/wiki/Alexander_von_Humboldt" target="_blank" rel="noreferrer">Humboldt's</a> <em>Naturgemälde</em>.</p>
+      <p class="about-copy">Each cell passes four <a href="https://en.wikipedia.org/wiki/Ellenberg%27s_indicator_values" target="_blank" rel="noreferrer">Ellenberg indicator values</a> (elevation, moisture, soil, light) into the model, which samples a 15-symbol botanical genome across <strong>112 genera (~250 species)</strong> with real <a href="https://en.wikipedia.org/wiki/Floral_formula" target="_blank" rel="noreferrer">floral formulas</a> and <a href="https://en.wikipedia.org/wiki/Phyllotaxis" target="_blank" rel="noreferrer">phyllotaxis</a>. Per-slot DNA makes every plant unique, rendered in 32 <a href="https://en.wikipedia.org/wiki/Dither" target="_blank" rel="noreferrer">dithered</a> herbarium inks on <a href="https://en.wikipedia.org/wiki/WebGPU" target="_blank" rel="noreferrer">WebGPU</a>.</p>
       <h3>Tools</h3>
       <dl class="about-tools">
         <div><dt>Inspect (1)</dt><dd>Explore with a warm cursor lantern; click any plant to read its species key and floral formula.</dd></div>
@@ -45,6 +45,13 @@
         <div><dt>Spring (3)</dt><dd>Click uphill to carve an emergent meandering river down to the coast with blooming riparian banks.</dd></div>
         <div><dt>Breed (4)</dt><dd>Click any cluster to retrain the 29.8 KB Blood model in under a second and evolve all 524,288 plants.</dd></div>
       </dl>
+      <h3>Links</h3>
+      <ul class="about-links">
+        <li><a href="https://blood-lang.org/" target="_blank" rel="noreferrer">Blood language</a> · <a href="https://github.com/anomalyco/blood" target="_blank" rel="noreferrer">GitHub</a></li>
+        <li><a href="https://github.com/vixhal-baraiya/microgpt-blood" target="_blank" rel="noreferrer">vixhal-baraiya/microgpt-blood</a></li>
+        <li><a href="https://arxiv.org/abs/2506.17604" target="_blank" rel="noreferrer">Morphoelastic ribbons (arXiv:2506.17604)</a></li>
+        <li><a href="https://en.wikipedia.org/wiki/Ellenberg%27s_indicator_values" target="_blank" rel="noreferrer">Ellenberg values</a> · <a href="https://en.wikipedia.org/wiki/Floral_formula" target="_blank" rel="noreferrer">Floral formula</a> · <a href="https://en.wikipedia.org/wiki/Phyllotaxis" target="_blank" rel="noreferrer">Phyllotaxis</a></li>
+      </ul>
       <p class="about-foot">Scroll to zoom · Drag to pan · <code>0</code> reset · <code>H</code> hide UI</p>
     </aside>
 

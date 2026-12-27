@@ -111,11 +111,13 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border: none; b
 .close { margin-right: -10px; }
 #ecology h2, #about h2 { font: 23px var(--serif); }
 .about-copy { font-size: 11.5px; line-height: 1.55; color: var(--ink); margin: 0 0 11px; }
-.about-copy a { color: var(--ink); text-decoration-color: var(--stone); text-underline-offset: 2px; }
+.about-copy a, .about-links a { color: var(--ink); text-decoration-color: var(--stone); text-underline-offset: 2px; }
+.about-copy a:hover, .about-links a:hover { color: #fff; text-decoration-color: var(--blood); }
 .about-copy strong { font-weight: 600; }
-.about-tools { margin: 0 0 14px; display: grid; gap: 8px; font-size: 11px; line-height: 1.45; }
+.about-tools { margin: 0 0 12px; display: grid; gap: 8px; font-size: 11px; line-height: 1.45; }
 .about-tools dt { color: var(--ink); font-weight: 600; margin-bottom: 1px; }
 .about-tools dd { margin: 0; color: var(--stone); }
+.about-links { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 5px; font-size: 11px; line-height: 1.4; color: var(--stone); }
 .about-foot { margin: 0; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 10px; color: var(--stone); }
 .range-notes, fieldset { margin-bottom: 18px; }
 #warm { font-size: 11px; min-height: 28px; border: 1px solid var(--rule); }
