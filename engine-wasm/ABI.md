@@ -29,10 +29,11 @@ outside the caller's buffers.
 | pollen_buf | 1048576 u32 | 4194304 | two packed words per slot |
 | parentage_buf | 524288 u32 | 2097152 | one packed word per slot |
 | fauna_buf, seeds_buf | 32768 f32 each | 131072 each | 4096 records of eight floats each |
+| birds_buf | 2736 f32 | 10944 | 228 records of twelve floats |
 | patch_out (ecosystem) | 2576 u8 | 2576 | 16 + 128 × 20 maximum |
-| stats_out (ecosystem) | 5 u32 | 20 | patch count, active seeds, active bees, flies caught this tick, decoded tokens |
+| stats_out (ecosystem) | 6 u32 | 24 | patch count, active seeds, active bees, flies trapped this tick, decoded tokens, active birds |
 | stats_out (spring) | 2 u32 | 8 | patch count, decoded tokens |
-| out8 | 8 f32 | 32 | viewport sound metrics |
+| out11 | 11 f32 | 44 | viewport sound metrics |
 
 ## Exports
 
@@ -67,15 +68,15 @@ eng_spring_flow(x: f32, y: f32, generation: u32, weights: [f32], masks: [u16], m
                 mut ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32
 
 eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32], mut parentage_buf: [u32],
-               mut fauna_buf: [f32], mut seeds_buf: [f32], seed: u32)
+               mut fauna_buf: [f32], mut seeds_buf: [f32], mut birds_buf: [f32], seed: u32)
 
 eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, lantern_x: f32, lantern_y: f32,
              generation: u32, weights: [f32], masks: [u16], overrides: [u8], mut ground_field: [u8], mut fire_buf: [u8],
-             mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32],
+             mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32], mut birds_buf: [f32],
              mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32
 
-eng_sound_metrics(garden: [u8], ground_field: [u8], fire_buf: [u8], fauna_buf: [f32],
-                  cam_x: f32, cam_y: f32, view_w: f32, view_h: f32, wind: f32, mut out8: [f32])
+eng_sound_metrics(garden: [u8], ground_field: [u8], fire_buf: [u8], fauna_buf: [f32], birds_buf: [f32],
+                  cam_x: f32, cam_y: f32, view_w: f32, view_h: f32, wind: f32, mut out11: [f32])
 
 eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8]) -> u32
 
@@ -119,13 +120,15 @@ bit once to credit 24 nutrients. Soil type stays unchanged across burns.
 Zero `ground_field` for a new map. Call `eng_init_world` after full garden
 decode. It preserves existing flow, sets still cells to (128, 128), sets
 nutrients to 128, computes canopy light (0 through 7), clears pollen, lineage
-and seeds, and places 2400 bees, 1100 flies and 596 moths. Each flow byte
+and seeds, and initializes the fauna and birds below. Each flow byte
 is 128 plus the rounded component times 64, clamped to ±127 before addition.
 `eng_spring_flow` uses the spring packet capacity and writes currents and
 bank flow. Use `eng_spring` for callers without a ground buffer.
 
 Call `eng_eco_step` at 10 Hz with a monotonically increasing tick. Keep the
-same garden, ground, fire, overrides, pollen, lineage, fauna and seed buffers.
+same garden, ground, fire, overrides, pollen, lineage, fauna, seed and bird buffers.
+Bird initialization uses `seed ^ 0xB17D5001`. Each tick applies the same
+stream key to the tick seed. Camera and lantern input do not steer birds.
 Leave each mature plant visible until its replacement arrives. Seeds can also
 colonize cool ash and open banks. A landing costs 12 nutrients. Nutrient gains
 saturate at 255. The legacy fire decoder fills remaining ash gaps.
@@ -134,16 +137,27 @@ saturate at 255. The legacy fire decoder fills remaining ash gaps.
   nibbles. The high word contains traits 6..9 in four low nibbles and the
   pollen distance in the upper 16 bits. Zero means no pollen.
 - Parentage: low to high bytes are mother token, father token, seed distance
-  and origin (0 initial, 1 wind, 2 bee cross, 3 river, 4 model immigrant).
+  and origin (0 initial, 1 wind, 2 bee cross, 3 river, 4 model immigrant,
+  5 carried by bird). A bird cross retains the father token.
   Genus tokens include offset 16. The four traps use 83, 115, 116 and 117.
-- Fauna: X, Y, previous X, previous Y, kind (0 bee, 1 fly, 2 moth), state
-  (0 inactive, 1 flying, 2 foraging, 3 carrying pollen, 4 trapped), pollen
-  slot (-1 for none), phase or trap countdown.
+- Fauna: X, Y, previous X/Y, kind, state, pollen slot (-1 for none), phase.
+  Records 0..2299 are bees (0), 2300..3399 flies (1), 3400..3903 moths (2),
+  3904..4095 frogs (3). States: 0 dormant, 1 active, 2 forage, 3 carry pollen.
+  A catch, trap or burn starts a 40..120 tick countdown in phase. Bees need a
+  flower, flies need wet ground. At most one dormant frog returns per tick,
+  at a randomly sampled current. Spring writes moisture to garden byte 1.
+- Birds: X, Y, previous X/Y, guild, state, altitude, energy, mother slot
+  (-1 for none), mother token, timer, goal slot. Songbirds (0) occupy 0..159,
+  swallows (1) 160..223 and kites (2) 224..227. States: 0 dead, 1 cruise,
+  2 hunt or feed, 3 carry, 4 flee, 5 roost. Altitude ranges from 0.5 to 3.5.
 - Seeds: X, Y, start X/Y, target X/Y, progress, kind (0 inactive, 1 plume,
-  2 wing or herb, 3 raft, 4 heavy).
+  2 wing or herb, 3 raft, 4 heavy). For kind 5, the first two fields are the
+  mother slot and token. Interpolate from drop X/Y to target X/Y with progress.
 - Sound: pass the camera centre and view size in cells. Results in [0, 1]
   are stature, wind energy, heat, flow speed, bee density, fly density,
-  bloom density and elevation, in that order.
+  bloom density, elevation, songbird density, frog density and alarm fraction.
+  Densities 8 and 9 scale visible counts by 750 and 1500 respectively, divided
+  by the view area. Alarm is the fraction of visible songbirds in state 4.
 
 Spring, ecosystem and fire return packet lengths in bytes. All words are little-endian u32.
 

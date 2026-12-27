@@ -1,0 +1,418 @@
+namespace blood_engine
+
+const BIRD_STREAM: u64 = 0xB17D5001
+
+priv fn bucket(slot: u64) -> u64 { (slot / 16384) * 64 + slot % WORLD_W / 16 }
+
+struct Heat {
+    counts: [u16; 2048] = [0; 2048],
+    hot: Vec<u64> = Vec.new<u64>()
+}
+
+fn Heat.add(mut heat: Heat, slot: u64) {
+    let index = bucket(slot)
+    if heat.counts[index] == 0 { heat.hot.push(index) }
+    heat.counts[index] += 1
+}
+
+struct Insects {
+    head: [u16; 2048] = [4096; 2048],
+    next: [u16; 4096] = [4096; 4096],
+    counts: [u16; 2048] = [0; 2048]
+}
+
+fn insect_grid(fauna: [f32]) -> Insects {
+    let grid = Insects {}
+    for i in 0..3400u64 {
+        let at = i * 8
+        if fauna[at + 5] == 0.0 || fauna[at + 4] > 1.0 { continue }
+        let index = bucket(cell_at(fauna[at], fauna[at + 1]))
+        grid.next[i] = grid.head[index]
+        grid.head[index] = i.to_u16()
+        grid.counts[index] += 1
+    }
+    grid
+}
+
+priv fn prey(grid: Insects, fauna: [f32], x: f32, y: f32, frog: bool) -> u64 {
+    let radius = if frog { 3.0f32 } else { 12.0f32 }
+    let first = bucket(cell_at(x - radius, y - radius))
+    let last = bucket(cell_at(x + radius, y + radius))
+    let best = 145.0f32
+    let target = AGENTS
+    for row in first / 64..last / 64 + 1 {
+        for col in first % 64..last % 64 + 1 {
+            let index = row * 64 + col
+            if !frog && grid.counts[index] < 3 { continue }
+            let i = grid.head[index].to_u64()
+            while i < AGENTS {
+                let at = i * 8
+                i = grid.next[i].to_u64()
+                let fly = fauna[at + 4] == 1.0
+                if fauna[at + 5] == 0.0 || (frog && !fly) { continue }
+                let dx = x - fauna[at]
+                let dy = y - fauna[at + 1]
+                let d2 = dx * dx + dy * dy
+                if d2 > radius * radius { continue }
+                let score = if fly { (d2 + 0.01) / 3.0 } else { d2 + 0.01 }
+                if score < best { best = score; target = at / 8 }
+            }
+        }
+    }
+    target
+}
+
+priv fn consume(mut grid: Insects, mut fauna: [f32], i: u64, mut rng: Rng) {
+    let at = i * 8
+    grid.counts[bucket(cell_at(fauna[at], fauna[at + 1]))] -= 1
+    dormant(mut fauna[at..at + 8], mut rng)
+}
+
+fn frog_hunt(mut grid: Insects, mut fauna: [f32], mut rng: Rng) -> u64 {
+    let waiting = AGENTS
+    for i in 3904..AGENTS {
+        let at = i * 8
+        if fauna[at + 4] != 3.0 { continue }
+        if fauna[at + 5] == 0.0 {
+            if fauna[at + 7] == 0.0 { waiting = i }
+            continue
+        }
+        let fly = prey(grid, fauna, fauna[at], fauna[at + 1], true)
+        if fly < AGENTS { consume(mut grid, mut fauna, fly, mut rng) }
+    }
+    waiting
+}
+
+priv fn place(mut b: [f32], x: f32, y: f32, guild: f32, mut rng: Rng) {
+    b[0] = x.clamp(0.0, 1023.99)
+    b[1] = y.clamp(0.0, 511.99)
+    b[2] = b[0]
+    b[3] = b[1]
+    b[4] = guild
+    b[5] = 1.0
+    b[6] = 0.7 + guild + rng.uniform().to_f32() * 0.7
+    b[7] = 1.0
+    b[8] = -1.0
+    b[9] = 0.0
+    b[10] = 0.0
+    b[11] = -1.0
+}
+
+fn init_birds(mut birds: [f32], seed: u32) {
+    let rng_birds = Rng.new(seed.to_u64() ^ BIRD_STREAM)
+    let x = 0.0f32
+    let y = 0.0f32
+    for i in 0..228u64 {
+        let guild = if i < 160 { 0.0f32 } else if i < 224 { 1.0f32 } else { 2.0f32 }
+        if i % 32 == 0 || (i >= 160 && i % 16 == 0) || i >= 224 {
+            x = 16.0 + rng_birds.uniform().to_f32() * 992.0
+            y = 16.0 + rng_birds.uniform().to_f32() * 480.0
+        }
+        let dx = rng_birds.uniform().to_f32() * 24.0 - 12.0
+        let dy = rng_birds.uniform().to_f32() * 24.0 - 12.0
+        place(mut birds[i * 12..i * 12 + 12], x + dx, y + dy, guild, mut rng_birds)
+    }
+}
+
+priv fn fruit(garden: [u8], slot: u64) -> bool {
+    let token = garden[slot * 16 + 4]
+    garden[slot * 16 + 15] != 0 && ((token >= 22 && token <= 24) || (token >= 31 && token <= 33)
+        || token == 42 || (token >= 64 && token <= 75) || token == 109 || token == 111 || token == 113)
+}
+
+priv fn nearest_heat(heat: Heat, fire: [u8], x: f32, y: f32) -> u64 {
+    if heat.hot.is_empty() { return PLANT_COUNT }
+    let first = bucket(cell_at(x - 40.0, y - 40.0))
+    let last = bucket(cell_at(x + 40.0, y + 40.0))
+    let best = 1600.01f32
+    let target = PLANT_COUNT
+    for row in first / 64..last / 64 + 1 {
+        for col in first % 64..last % 64 + 1 {
+            if heat.counts[row * 64 + col] == 0 { continue }
+            let left = col * 16
+            let top = row * 16
+            let dx = x - x.clamp(left.to_f32(), left.to_f32() + 16.0)
+            let dy = y - y.clamp(top.to_f32(), top.to_f32() + 16.0)
+            if dx * dx + dy * dy >= best { continue }
+            for sy in top..top + 16 {
+                for sx in left..left + 16 {
+                    let slot = sy * WORLD_W + sx
+                    if fire[slot * 5] <= 15 { continue }
+                    let rx = x - sx.to_f32() - 0.5
+                    let ry = y - sy.to_f32() - 0.5
+                    let d2 = rx * rx + ry * ry
+                    if d2 < best { best = d2; target = slot }
+                }
+            }
+        }
+    }
+    target
+}
+
+priv fn goal(x: f32, y: f32, garden: [u8], ground: [u8], fire: [u8], heat: Heat, swallow: bool, mut rng: Rng) -> u64 {
+    let target = cell_at(x, y)
+    for attempt in 0..40 {
+        let dx = (rng.next() % 225).to_f32() - 112.0
+        let dy = (rng.next() % 225).to_f32() - 112.0
+        let slot = cell_at(x + dx, y + dy)
+        if attempt == 0 { target = slot }
+        if swallow {
+            if flowing(ground, slot) { return slot }
+            if flower(garden[slot * 16..slot * 16 + 16]) { target = slot }
+        } else if fruit(garden, slot) && nearest_heat(heat, fire, (slot % WORLD_W).to_f32() + 0.5, (slot / WORLD_W).to_f32() + 0.5) == PLANT_COUNT {
+            return slot
+        }
+    }
+    target
+}
+
+priv fn glide(mut b: [f32], dx: f32, dy: f32, speed: f32) {
+    let scale = speed / (dx * dx + dy * dy).sqrt().max(1.0)
+    b[2] = b[0]
+    b[3] = b[1]
+    b[0] = (b[0] + dx * scale).clamp(0.0, 1023.99)
+    b[1] = (b[1] + dy * scale).clamp(0.0, 511.99)
+}
+
+priv fn boid(birds: [f32], index: u64, goal_slot: u64) -> (f32, f32) {
+    let at = index * 12
+    let x = birds[at]
+    let y = birds[at + 1]
+    let start = index / 32 * 32
+    let dx = (goal_slot % WORLD_W).to_f32() + 0.5 - x
+    let dy = (goal_slot / WORLD_W).to_f32() + 0.5 - y
+    let scale = 2.0 / (dx * dx + dy * dy).sqrt().max(1.0)
+    dx *= scale
+    dy *= scale
+    for i in start..start + 32 {
+        let other = i * 12
+        if i == index || birds[other + 5] == 0.0 { continue }
+        let rx = birds[other] - x
+        let ry = birds[other + 1] - y
+        let d2 = rx * rx + ry * ry
+        let attraction = if d2 < 9.0 { -1.6 / d2.max(0.2) } else { 0.002f32 }
+        dx += rx * attraction + (birds[other] - birds[other + 2]) * 0.018
+        dy += ry * attraction + (birds[other + 1] - birds[other + 3]) * 0.018
+    }
+    (dx, dy)
+}
+
+priv fn drop_seed(b: [f32], ash: [u64], garden: [u8], ground: [u8], fire: [u8], overrides: [u8],
+                  species: [SpeciesSpec], mut pending: [u8], mut seed: [f32], mut rng: Rng) -> bool {
+    let mother = b[8].to_u64()
+    let token = garden[mother * 16 + 4]
+    if !fruit(garden, mother) || token.to_f32() != b[9] { return false }
+    let here = cell_at(b[0], b[1])
+    for i in 0..24u64 {
+        let slot = here
+        if i < 12 && !ash.is_empty() {
+            slot = ash[rng.next() % ash.len()]
+            if distance(here, slot) > 48.0 { continue }
+        } else if i != 12 {
+            slot = cell_at(b[0] + (rng.next() % 17).to_f32() - 8.0, b[1] + (rng.next() % 17).to_f32() - 8.0)
+        }
+        let stage = fire[slot * 5 + 4]
+        if slot == mother || pending[slot] != 0 || (stage != 0 && stage != 2) || fire[slot * 5] > 15 { continue }
+        if !suitable(species, token.to_u64() - GENUS_OFFSET, habitat_at(slot, garden, overrides, ground), overrides[slot * 4 + 1] == 7) { continue }
+        seed[0] = b[8]
+        seed[1] = b[9]
+        seed[2] = b[0]
+        seed[3] = b[1]
+        seed[4] = (slot % WORLD_W).to_f32()
+        seed[5] = (slot / WORLD_W).to_f32()
+        seed[6] = 0.0
+        seed[7] = 5.0
+        pending[slot] = 1
+        return true
+    }
+    false
+}
+
+priv fn escape(birds: [f32], at: u64, heat: Heat, fire: [u8]) -> (bool, f32, f32) {
+    let x = birds[at]
+    let y = birds[at + 1]
+    let hot = nearest_heat(heat, fire, x, y)
+    if hot < PLANT_COUNT {
+        let dx = x - (hot % WORLD_W).to_f32() - 0.5
+        let dy = y - (hot / WORLD_W).to_f32() - 0.5
+        if dx * dx + dy * dy < 1.0 {
+            // Inside a fire, the nearest cell changes every step. Keep the escape heading.
+            if birds[at + 5] == 4.0 { return (true, x - birds[at + 2], y - birds[at + 3]) }
+            let bx = (hot % WORLD_W).to_f32() - 511.5
+            let by = (hot / WORLD_W).to_f32() - 255.5
+            return (true, -bx, -by)
+        }
+        return (true, dx, dy)
+    }
+    for i in 224..228u64 {
+        let dx = x - birds[i * 12]
+        let dy = y - birds[i * 12 + 1]
+        if birds[i * 12 + 5] != 0.0 && dx * dx + dy * dy <= 576.0 { return (true, dx, dy) }
+    }
+    (false, 0.0, 0.0)
+}
+
+priv fn swallow_step(mut b: [f32], patrol: u64, mut insects: Insects, mut fauna: [f32], mut rng: Rng) {
+    b[11] = patrol.to_f32()
+    b[5] = 1.0
+    b[10] = (b[10] - 1.0).max(0.0)
+    let dx = (patrol % WORLD_W).to_f32() + 0.5 - b[0]
+    let dy = (patrol / WORLD_W).to_f32() + 0.5 - b[1]
+    if b[10] == 0.0 {
+        let target = prey(insects, fauna, b[0], b[1], false)
+        if target < AGENTS {
+            b[5] = 2.0
+            dx = fauna[target * 8] - b[0]
+            dy = fauna[target * 8 + 1] - b[1]
+            if dx * dx + dy * dy <= 2.25 {
+                consume(mut insects, mut fauna, target, mut rng)
+                b[10] = 12.0
+            }
+        }
+    }
+    glide(mut b, dx, dy, 2.2)
+}
+
+priv fn isolated(birds: [f32], index: u64) -> bool {
+    let start = index / 32 * 32
+    for i in start..start + 32 {
+        if i == index || birds[i * 12 + 5] == 0.0 { continue }
+        let dx = birds[index * 12] - birds[i * 12]
+        let dy = birds[index * 12 + 1] - birds[i * 12 + 1]
+        if dx * dx + dy * dy <= 16.0 { return false }
+    }
+    true
+}
+
+priv fn kite_step(mut birds: [f32], index: u64, tick: u32, heat: Heat, fire: [u8]) {
+    let at = index * 12
+    let angle = (tick % 360).to_f32() * (std.f32.TAU / 360.0) + (index - 224).to_f32() * (std.f32.TAU * 0.25)
+    let ux = angle.cos()
+    let uy = angle.sin()
+    let x = birds[at]
+    let y = birds[at + 1]
+    birds[at + 5] = 1.0
+    birds[at + 10] = (birds[at + 10] - 1.0).max(0.0)
+    let dx = ux * 32.0 + (512.0 - x) * 0.06
+    let dy = uy * 32.0 + (256.0 - y) * 0.12
+    if !heat.hot.is_empty() {
+        let best = -2048.0f32
+        let edge = 0u64
+        for id in heat.hot {
+            let left = id % 64 * 16
+            let top = id / 64 * 16
+            let bound = left.to_f32() * ux + top.to_f32() * uy + 16.0 * (ux.max(0.0) + uy.max(0.0))
+            if bound <= best { continue }
+            for sy in top..top + 16 {
+                for sx in left..left + 16 {
+                    let slot = sy * WORLD_W + sx
+                    let score = sx.to_f32() * ux + sy.to_f32() * uy
+                    if score > best && fire[slot * 5] > 15 { best = score; edge = slot }
+                }
+            }
+        }
+        birds[at + 11] = edge.to_f32()
+        dx = (edge % WORLD_W).to_f32() + 0.5 + ux * 25.0 - x
+        dy = (edge / WORLD_W).to_f32() + 0.5 + uy * 25.0 - y
+    } else if birds[at + 10] == 0.0 {
+        let best = 1310720.0f32
+        let victim = 160u64
+        for i in 0..160u64 {
+            if birds[i * 12 + 5] == 0.0 { continue }
+            let rx = birds[i * 12] - x
+            let ry = birds[i * 12 + 1] - y
+            let d2 = rx * rx + ry * ry
+            if d2 < best && isolated(birds, i) { best = d2; victim = i; dx = rx; dy = ry }
+        }
+        if victim < 160 {
+            birds[at + 5] = 2.0
+            if best <= 12.25 {
+                birds[victim * 12 + 5] = 0.0
+                birds[victim * 12 + 8] = -1.0
+                birds[victim * 12 + 9] = 0.0
+                birds[victim * 12 + 10] = 300.0
+                birds[at + 10] = 400.0
+            }
+        }
+    }
+    glide(mut birds[at..at + 12], dx, dy, (dx * dx + dy * dy).sqrt().min(3.8))
+}
+
+fn birds_step(mut birds: [f32], mut rng: Rng, tick: u32, heat: Heat, ash: [u64], mut insects: Insects, mut fauna: [f32],
+              garden: [u8], ground: [u8], fire: [u8], overrides: [u8], species: [SpeciesSpec], mut pending: [u8],
+              free: [u64], mut seeds: [f32]) -> u64 {
+    let drops = 0u64
+    let target = PLANT_COUNT
+    for i in 0..224u64 {
+        let at = i * 12
+        let swallow = i >= 160
+        if i % 32 == 0 || (swallow && i % 16 == 0) { target = PLANT_COUNT }
+        if birds[at + 5] == 0.0 {
+            if swallow { continue }
+            birds[at + 10] = (birds[at + 10] - 1.0).max(0.0)
+            if birds[at + 10] == 0.0 {
+                for _ in 0..32 {
+                    let nest = rng.next() % PLANT_COUNT
+                    if garden[nest * 16 + 15] != 0 && garden[nest * 16 + 14] >= 11 && fire[nest * 5] <= 15 {
+                        place(mut birds[at..at + 12], (nest % WORLD_W).to_f32() + 0.5, (nest / WORLD_W).to_f32() + 0.5, 0.0, mut rng)
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        let x = birds[at]
+        let y = birds[at + 1]
+        let slot = cell_at(x, y)
+        if target == PLANT_COUNT {
+            if birds[at + 11] >= 0.0 { target = birds[at + 11].to_u64() }
+            let unsafe_goal = !swallow && target < PLANT_COUNT && nearest_heat(heat, fire,
+                (target % WORLD_W).to_f32() + 0.5, (target / WORLD_W).to_f32() + 0.5) < PLANT_COUNT
+            if target == PLANT_COUNT || distance(slot, target) < 6.0 || tick % 80 == 0 || unsafe_goal || (!swallow && !fruit(garden, target)) {
+                target = goal(x, y, garden, ground, fire, heat, swallow, mut rng)
+            }
+        }
+        if swallow {
+            swallow_step(mut birds[at..at + 12], target, mut insects, mut fauna, mut rng)
+            continue
+        }
+        birds[at + 11] = target.to_f32()
+        let danger = escape(birds, at, heat, fire)
+        birds[at + 10] = (birds[at + 10] - 1.0).max(0.0)
+        if danger.0 {
+            birds[at + 5] = 4.0
+            let dx = if danger.1 == 0.0 && danger.2 == 0.0 { 1.0f32 } else { danger.1 }
+            glide(mut birds[at..at + 12], dx, danger.2, 3.0)
+            continue
+        }
+        birds[at + 5] = 1.0
+        let heading = target
+        if birds[at + 8] >= 0.0 {
+            birds[at + 5] = 3.0
+            if !ash.is_empty() {
+                let candidate = ash[flora_hash(i, 0, 71) % ash.len()]
+                if distance(slot, candidate) < 170.0 { heading = candidate }
+            }
+            if birds[at + 10] == 0.0 && drops < 8 && drops < free.len() {
+                let offset = free[drops]
+                if drop_seed(birds[at..at + 12], ash, garden, ground, fire, overrides, species, mut pending, mut seeds[offset..offset + 8], mut rng) {
+                    drops += 1
+                }
+                birds[at + 8] = -1.0
+                birds[at + 9] = 0.0
+                birds[at + 5] = 1.0
+            }
+        } else if fruit(garden, slot) {
+            birds[at + 8] = slot.to_f32()
+            birds[at + 9] = garden[slot * 16 + 4].to_f32()
+            birds[at + 10] = 20.0 + (rng.next() % 41).to_f32()
+            birds[at + 5] = 3.0
+        }
+        let velocity = boid(birds, i, heading)
+        glide(mut birds[at..at + 12], velocity.0, velocity.1, 1.8)
+    }
+    for i in 224..228u64 {
+        if birds[i * 12 + 5] != 0.0 { kite_step(mut birds, i, tick, heat, fire) }
+    }
+    drops
+}
