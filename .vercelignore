@@ -1,0 +1,10 @@
+src/
+wasm/
+engine-wasm/
+experiments/
+docs/
+scripts/
+blood-garden
+.blood/
+*.blood
+web/*.test.js

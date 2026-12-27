@@ -80,6 +80,37 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(new TextDecoder().decode(bytes(html, n))).toMatch(/^.{15} · Leucanthemum vulgare$/);
 });
 
+test('the import-free Blood engine serves full gardens and sparse packets through workers', async () => {
+  const { module, instance } = await WebAssembly.instantiate(await asset('blood_engine.wasm').arrayBuffer());
+  expect(WebAssembly.Module.imports(module)).toEqual([]);
+  for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'train_steps',
+    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring', 'fire_ignite', 'fire_step']) {
+    expect(typeof instance.exports[`eng_${name}`]).toBe('function');
+  }
+  const { createWasmEngine } = await import('./engine_bridge.js');
+  const { post } = await createWasmEngine();
+  const start = post('/api/grow/start?mode=wetland_surge');
+  const controller = new AbortController();
+  const cancelled = post('/api/grow/step?steps=100', controller.signal);
+  controller.abort();
+  await expect(cancelled).rejects.toHaveProperty('name', 'AbortError');
+  expect((await start).headers.get('X-Selection-Mode')).toBe('wetland_surge');
+  const garden = await post('/api/grow/step?steps=200&final=1');
+  expect(garden.headers.get('X-Step')).toBe('200');
+  expect(garden.headers.get('X-Alive-Plants')).toBe('524288');
+  expect(garden.data.byteLength).toBe(8388608);
+  expect(new Uint8Array(garden.data).every((byte, i) => i % 16 !== 15 || byte === 2)).toBe(true);
+  const spring = await post('/api/spring?x=512&y=256');
+  expect(new TextDecoder().decode(spring.data.slice(0, 4))).toBe('BGPT');
+  expect(Number(spring.headers.get('X-Total-Tokens'))).toBe(15728640 + new DataView(spring.data).getUint32(8, true));
+  const burst = await post('/api/burst');
+  expect(Number(burst.headers.get('X-Alive-Plants'))).toBeLessThan(524288);
+  for (const url of ['/api/fire/ignite?x=64&y=256', '/api/fire/step?dt=0.05']) {
+    const fire = await post(url);
+    expect(new TextDecoder().decode(fire.data.slice(0, 4))).toBe('BGFR');
+  }
+}, 30000);
+
 test('WebGPU compiles the garden shaders', async () => {
   const names = ['common', 'cull_recruit', 'bake_atlas', 'splat_vis', 'resolve_dither', 'blit'];
   const sources = Object.fromEntries(await Promise.all(names.map(async name =>

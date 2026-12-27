@@ -32,10 +32,28 @@ async function shaders(device) {
   return modules;
 }
 
+async function nativePost(url, signal) {
+  const response = await fetch(url, { method: 'POST', signal, cache: 'no-store' });
+  if (!response.ok) throw new Error(`${url.split('?')[0]} returned ${response.status}`);
+  const data = await response.arrayBuffer();
+  signal.throwIfAborted();
+  return { data, headers: response.headers };
+}
+
+async function connectEngine() {
+  const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(500) }).catch(() => null);
+  if (response?.ok && response.headers.get('content-type')?.includes('application/json')) return nativePost;
+  const { createWasmEngine } = await import('./engine_bridge.js');
+  const engine = await createWasmEngine();
+  return engine.post;
+}
+
 async function boot() {
-  const [wasm, adapter] = await Promise.all([loadClient(), navigator.gpu?.requestAdapter()]);
+  const gpuHelp = 'This garden requires WebGPU. Please use a browser and device with WebGPU enabled.';
+  if (!navigator.gpu) return message(gpuHelp);
+  const [wasm, adapter, post] = await Promise.all([loadClient(), navigator.gpu.requestAdapter(), connectEngine()]);
   const context = adapter && canvas.getContext('webgpu');
-  if (!context) throw new Error('WebGPU is unavailable');
+  if (!context) return message(gpuHelp);
   const device = await adapter.requestDevice();
   wasm.__wasm_call_ctors?.();
   function alloc(size) {
@@ -273,14 +291,6 @@ async function boot() {
     const high = Math.max(...losses), range = high - Math.min(...losses) || 1;
     const points = losses.map((n, i) => `${1 + 98 * i / (steps.length - 1)},${2 + 20 * (high - n) / range}`);
     $('sparkline').querySelector('polyline').setAttribute('points', points.join(' '));
-  }
-
-  async function post(url, signal) {
-    const response = await fetch(url, { method: 'POST', signal, cache: 'no-store' });
-    if (!response.ok) throw new Error(`${url.split('?')[0]} returned ${response.status}`);
-    const data = await response.arrayBuffer();
-    signal.throwIfAborted();
-    return { data, headers: response.headers };
   }
 
   let stream, debounce, upload, wave, growing = false;
