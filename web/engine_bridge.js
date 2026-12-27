@@ -5,7 +5,7 @@ function endpoint() {
   const worker = new Worker(new URL('./engine_worker.js', import.meta.url), { type: 'module' });
   // A rejected Promise.all can leave other slices in flight. Finish each before reusing its worker.
   let ready = Promise.resolve();
-  return (type, payload = {}, transfer = []) => {
+  const call = (type, payload = {}, transfer = []) => {
     const result = ready.then(() => new Promise((resolve, reject) => {
       worker.onerror = event => reject(new Error(event.message || 'Blood worker failed'));
       worker.onmessageerror = () => reject(new Error('Invalid Blood worker reply'));
@@ -15,10 +15,12 @@ function endpoint() {
     ready = result.then(() => {}, () => {});
     return result;
   };
+  call.terminate = () => worker.terminate();
+  return call;
 }
 
 export async function createWasmEngine() {
-  const n = Math.min(12, Math.max(2, navigator.hardwareConcurrency || 4));
+  const n = Math.min(6, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
   const sim = endpoint();
   const decoders = Array.from({ length: n }, (_, i) => {
     const startSlot = Math.floor(i * SLOTS / n);
@@ -178,5 +180,9 @@ export async function createWasmEngine() {
       task.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
     });
   }
-  return { post };
+  function destroy() {
+    sim.terminate();
+    for (const { call } of decoders) call.terminate();
+  }
+  return { post, destroy };
 }

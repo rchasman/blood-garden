@@ -42,16 +42,18 @@ async function nativePost(url, signal) {
 
 async function connectEngine() {
   const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(500) }).catch(() => null);
-  if (response?.ok && response.headers.get('content-type')?.includes('application/json')) return nativePost;
+  if (response?.ok && response.headers.get('content-type')?.includes('application/json')) {
+    return { post: nativePost, destroy() {} };
+  }
   const { createWasmEngine } = await import('./engine_bridge.js');
-  const engine = await createWasmEngine();
-  return engine.post;
+  return createWasmEngine();
 }
 
 async function boot() {
   const gpuHelp = 'This garden requires WebGPU. Please use a browser and device with WebGPU enabled.';
   if (!navigator.gpu) return message(gpuHelp);
-  const [wasm, adapter, post] = await Promise.all([loadClient(), navigator.gpu.requestAdapter(), connectEngine()]);
+  const [wasm, adapter, engine] = await Promise.all([loadClient(), navigator.gpu.requestAdapter(), connectEngine()]);
+  const { post } = engine;
   const context = adapter && canvas.getContext('webgpu');
   if (!context) return message(gpuHelp);
   const device = await adapter.requestDevice();
@@ -584,8 +586,22 @@ async function boot() {
     canvas.focus({ preventScroll: true });
   });
 
-  let previous, request;
+  let previous, request = 0, focused = true, dead = false;
+  const shouldRun = () => !dead && !document.hidden && focused;
+  function pauseLoop() {
+    if (!request) return;
+    cancelAnimationFrame(request);
+    request = 0;
+    previous = undefined;
+  }
+  function resumeLoop() {
+    if (!shouldRun() || request) return;
+    previous = undefined;
+    request = requestAnimationFrame(tick);
+  }
   function tick(time) {
+    request = 0;
+    if (!shouldRun()) return;
     if (upload) stageChunk();
     const dt = (time - (previous ?? time)) / 1000;
     previous = time;
@@ -602,22 +618,29 @@ async function boot() {
         ignite(impacts[at], impacts[at + 1], impacts[at + 2]);
       }
     }
-    request = requestAnimationFrame(tick);
+    if (shouldRun()) request = requestAnimationFrame(tick);
   }
+  document.addEventListener('visibilitychange', () => document.hidden ? pauseLoop() : resumeLoop());
+  window.addEventListener('blur', () => { focused = false; pauseLoop(); });
+  window.addEventListener('focus', () => { focused = true; resumeLoop(); });
   device.lost.then(info => {
     if (info.reason === 'destroyed') return;
-    cancelAnimationFrame(request);
+    dead = true;
+    pauseLoop();
     stopSession();
+    engine.destroy();
     message(`WebGPU device lost: ${info.message}. Reload to retry.`);
   });
   window.addEventListener('pagehide', event => {
     if (event.persisted) return;
-    cancelAnimationFrame(request);
+    dead = true;
+    pauseLoop();
     stopSession();
+    engine.destroy();
     resize.disconnect();
     device.destroy();
   });
-  request = requestAnimationFrame(tick);
+  resumeLoop();
   grow();
 }
 
