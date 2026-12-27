@@ -31,7 +31,22 @@
     <nav class="glass actions" aria-label="Garden actions">
       <button id="grow" aria-keyshortcuts="R" title="Grow from scratch (R)" disabled>Grow</button>
       <button id="ecology-toggle" disabled aria-expanded="false" aria-controls="ecology">Field</button>
+      <button id="about-toggle" aria-expanded="false" aria-controls="about" title="What is happening here?">What is this?</button>
     </nav>
+
+    <aside class="glass panel" id="about" aria-label="What is happening here" hidden>
+      <div class="line"><h2>What is happening here</h2><button class="close" aria-label="Close explainer">×</button></div>
+      <p class="about-copy">A <strong>7,456-parameter (29.8 KB) transformer</strong> written in pure <a href="https://blood-lang.org/" target="_blank" rel="noreferrer">Blood</a> compiles to SIMD128 WebAssembly and trains from scratch inside your browser, decoding <strong>524,288 unique plants</strong> across a transect from coastal salt marsh (0 m) to alpine scree (2,400 m).</p>
+      <p class="about-copy">Each cell passes four Ellenberg habitat coordinates (elevation, moisture, soil, light) into the model, which samples a 15-symbol botanical genome across <strong>112 genera (~250 species)</strong>. Per-slot DNA makes every individual unique, rendered in 32 dithered herbarium inks on WebGPU.</p>
+      <h3>Tools</h3>
+      <dl class="about-tools">
+        <div><dt>Inspect (1)</dt><dd>Explore with a warm cursor lantern; click any plant to read its species key and floral formula.</dd></div>
+        <div><dt>Fireball (2)</dt><dd>Throw stackable wildfires that spread downwind, steam out on water, and sprout Blood pioneers from ash.</dd></div>
+        <div><dt>Spring (3)</dt><dd>Click uphill to carve an emergent meandering river down to the coast with blooming riparian banks.</dd></div>
+        <div><dt>Breed (4)</dt><dd>Click any cluster to retrain the 29.8 KB Blood model in under a second and evolve all 524,288 plants.</dd></div>
+      </dl>
+      <p class="about-foot">Scroll to zoom · Drag to pan · <code>0</code> reset · <code>H</code> hide UI</p>
+    </aside>
 
     <aside class="glass panel" id="ecology" aria-label="Live ecology" hidden>
       <div class="line"><h2>Field notes</h2><button class="close" aria-label="Close ecology">×</button></div>

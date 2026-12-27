@@ -1,6 +1,6 @@
 const WIDTH = 1280, HEIGHT = 720, COUNT = 524288;
 const $ = id => document.getElementById(id);
-const canvas = $('garden-canvas'), plate = $('plate'), ecology = $('ecology');
+const canvas = $('garden-canvas'), plate = $('plate'), ecology = $('ecology'), about = $('about');
 const message = text => {
   $('message').textContent = text;
   $('message').hidden = !text;
@@ -194,9 +194,14 @@ async function boot() {
     wasm.bg_select_slot(...state, -1, 1);
   }
   function field(open) {
-    if (open) closePlate();
+    if (open) { closePlate(); explain(false); }
     ecology.hidden = !open;
     $('ecology-toggle').setAttribute('aria-expanded', String(open));
+  }
+  function explain(open) {
+    if (open) { closePlate(); field(false); }
+    about.hidden = !open;
+    $('about-toggle').setAttribute('aria-expanded', String(open));
   }
   async function pickKey(u, v) {
     const r = 2, x0 = Math.max(0, u - r), x1 = Math.min(WIDTH - 1, u + r);
@@ -236,6 +241,7 @@ async function boot() {
     const length = wasm.bg_format_specimen(genome16, 16, epoch, htmlOut, 4096);
     if (!length) return closePlate();
     field(false);
+    explain(false);
     document.body.classList.remove('expanded');
     plate.innerHTML = new TextDecoder().decode(bytes(htmlOut, length));
     plate.querySelector('.close').onclick = () => { closePlate(); canvas.focus(); };
@@ -478,6 +484,7 @@ async function boot() {
     if (!event.isPrimary || event.button !== 0) return;
     pick++;
     field(false);
+    explain(false);
     canvas.setPointerCapture(event.pointerId);
     wasm.bg_pointer_down(...state, event.offsetX, event.offsetY);
   };
@@ -526,9 +533,11 @@ async function boot() {
     tools[next].focus();
   };
   selectTool(0);
-  $('grow').onclick = () => { field(false); grow(); };
+  $('grow').onclick = () => { field(false); explain(false); grow(); };
   $('ecology-toggle').onclick = () => field(ecology.hidden);
   ecology.querySelector('.close').onclick = () => { field(false); $('ecology-toggle').focus(); };
+  $('about-toggle').onclick = () => explain(about.hidden);
+  about.querySelector('.close').onclick = () => { explain(false); $('about-toggle').focus(); };
   $('wind').onclick = () => {
     const enabled = $('wind').ariaPressed !== 'true';
     $('wind').ariaPressed = String(enabled);
@@ -573,10 +582,12 @@ async function boot() {
     else if (key === 'escape') {
       if (!plate.hidden) closePlate();
       else if (!ecology.hidden) field(false);
+      else if (!about.hidden) explain(false);
       else { pick++; document.body.classList.remove('expanded'); }
     } else if (key === '0') {
       closePlate();
       field(false);
+      explain(false);
       wasm.bg_reset_view(...state);
     } else if (key === 'enter' && event.target === canvas) {
       const x = canvas.clientWidth / 2, y = canvas.clientHeight / 2;
