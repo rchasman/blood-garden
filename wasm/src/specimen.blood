@@ -767,7 +767,24 @@ fn write_utf8(text: str, mut out: [u8]) -> u32 {
     text.len().to_u32()
 }
 
-fn format_specimen(g: [u8], epoch: u32) -> str {
+fn lineage_section(parentage: u32, ground: u32) -> str {
+    let mother = genus((parentage & 255).to_u8())
+    let father = genus(((parentage >> 8) & 255).to_u8())
+    let dist = (parentage >> 16) & 255
+    let origin = match parentage >> 24 {
+        0 => "First-generation Blood decode",
+        1 => "Wind-borne seed · $dist m from $mother",
+        2 => "Bee-pollinated · $mother × $father · $dist m",
+        3 => "River-borne seed · $dist m downstream from $mother",
+        4 => "Pioneer immigrant (Blood model)",
+        _ => "Unknown origin",
+    }
+    let light = ground & 255
+    let fertility = (((ground >> 8) & 255) * 100 + 127) / 255
+    "<h3>Lineage</h3><ul><li>$origin</li><li>Canopy light $light/7</li><li>Soil fertility $fertility%</li></ul>"
+}
+
+fn format_specimen(g: [u8], epoch: u32, lineage: str) -> str {
     if !valid_genome(g) { return "" }
     let taxon = genus(g[4])
     let family_info = family(g[4])
@@ -795,6 +812,11 @@ fn format_specimen(g: [u8], epoch: u32) -> str {
     let height = 1000 * cm / extent
     html.push("<tr><th scope=\"row\">Stature</th><td>$cm cm</td></tr></tbody></table>")
     html.push("<div class=\"scale\" aria-label=\"Stature scale\" style=\"--height:${height / 10}.${height % 10}%\"><span>0</span><i></i><span>$extent cm</span></div>")
-    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g, true)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span></div>")
+    html.push(lineage)
+    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g, true)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span>")
+    if !lineage.is_empty() {
+        html.push("<button class=\"share-plant\" type=\"button\">Copy garden link</button>")
+    }
+    html.push("</div>")
     html
 }

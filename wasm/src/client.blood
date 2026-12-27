@@ -2,7 +2,24 @@ namespace blood_client
 
 @export("bg_format_specimen")
 pub fn bg_format_specimen(genome16: [u8], epoch: u32, mut html_out: [u8]) -> u32 {
-    write_utf8(format_specimen(genome16, epoch), mut html_out)
+    write_utf8(format_specimen(genome16, epoch, ""), mut html_out)
+}
+
+@export("bg_format_specimen_lineage")
+pub fn bg_format_specimen_lineage(genome16: [u8], parentage: u32, ground_packed: u32,
+                                  epoch: u32, mut html_out: [u8]) -> u32 {
+    let lineage = lineage_section(parentage, ground_packed)
+    write_utf8(format_specimen(genome16, epoch, lineage), mut html_out)
+}
+
+@export("bg_replay_encode")
+pub fn bg_replay_encode(seed: u32, events_bytes: [u8], event_count: u32, mut b64_out: [u8]) -> u32 {
+    encode_replay(seed, events_bytes, event_count, mut b64_out)
+}
+
+@export("bg_replay_decode")
+pub fn bg_replay_decode(b64_in: [u8], mut seed_out: [u32], mut events_out: [u8]) -> u32 {
+    decode_replay(b64_in, mut seed_out, mut events_out)
 }
 
 @export("bg_parse_fire")

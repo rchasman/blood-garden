@@ -34,6 +34,9 @@ relative to the canvas, and seconds for all times. `S` means `!B[512]`.
 | `bg_parse_patch(B[n], !U[p], !B[16*p], !U[3])` | BGPT: return packet count. Copy up to `p` slot/genome pairs. |
 | `bg_format_tape_line(B[16], !B[capacity])` | Plain UTF-8 byte count, no NUL. Use 96 bytes. Zero on invalid genome or insufficient capacity. |
 | `bg_format_specimen(B[16], epoch, !B[capacity])` | UTF-8 byte count for `#plate` inner HTML, no NUL. Use 4096 bytes. Zero on invalid genome or insufficient capacity. |
+| `bg_format_specimen_lineage(B[16], parentage, ground_packed, epoch, !B[capacity])` | Same limits and return as `bg_format_specimen`. Adds lineage, living ground and a `.share-plant` button inside `.record`. |
+| `bg_replay_encode(seed, B[8*count], count, !B[capacity])` | Return unpadded base64url byte count, or 0 on invalid input or insufficient capacity. Allow 694 bytes for 64 events. |
+| `bg_replay_decode(B[length], !U[1], !B[8*count])` | Write seed and events. Return count (including zero), or `0xffffffff` on error without changing outputs. Allow 512 event bytes for any link. |
 
 All tools pan on drag and suppress the click. World coordinates and radii are
 in cells. Fireball supports up to eight in flight. A full pool accepts another
@@ -88,6 +91,25 @@ Generation zero (byte 15) marks open water. The first four bytes still carry hab
 Tape lines use 15 raw genome symbols, ` · ` and a plain species identification:
 `Genus species`, `Genus cf. species` or `Genus sp.`. Render as text, not HTML.
 
-The embedded key contains 80 genera, 28 family groups and 179 species across
-187 phenotype records. Matching ignores habitat and generation. No catalog
-request is needed. The host binds the close button after replacing plate HTML.
+The embedded key covers genus tokens 16..127. Matching ignores habitat and
+generation. No catalog request is needed. Bind the close and share buttons
+after replacing plate HTML. The original plate has only the close button.
+
+Read `parentage` from low byte to high: mother token, father token, distance
+in metres, origin (0 initial decode, 1 wind, 2 bee cross, 3 river, 4 immigrant).
+The low two bytes of `ground_packed` give canopy light (0..7) and nutrients
+(0..255, displayed as the nearest whole percentage). Flow bytes are ignored.
+
+## Garden replay v1
+
+Use RFC 4648 base64url (`-` and `_`, no padding or whitespace). All multibyte
+fields are little-endian. The header is `version:u8 = 1, flags:u8 = 0,
+count:u16, seed:u32`. Exactly `count` records follow (0..64):
+`tick_delta:u16, kind:u8, param:u8, x:u16, y:u16`. The caller supplies packed
+records in replay order. Kinds are 1 Fireball, 2 Spring, 3 Breed, 4 Climate
+(`round((temp + 1) * 10)`, 0..50), 5 Mode (0..4). Fifty events use 544 characters.
+
+Pass exactly the encoded length to decode. Invalid alphabet, nonzero unused
+bits, unsupported headers, length mismatches, invalid kinds or parameters,
+and short buffers fail. Version 1 has no checksum. Changes that still encode
+valid records or a different seed cannot be detected.

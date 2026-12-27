@@ -32,7 +32,7 @@ test "BGFR validates all records before mutation and clears pioneer death flags"
 }
 
 fn card(g: [u8]) -> str {
-    format_specimen(g, 42)
+    format_specimen(g, 42, "")
 }
 
 test "species key ignores habitat and generation and reports one, two and three differences" {
@@ -53,6 +53,103 @@ test "species key ignores habitat and generation and reports one, two and three 
     assert card(g).contains("&lt;")
     g[4] = 128
     assert card(g).is_empty()
+}
+
+test "Inspect shows lineage and living ground before the shareable record" {
+    let g: [u8; 16] = [2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,255]
+    let out = [0u8; 4096]
+    let plain = bg_format_specimen(g, 42, mut out)
+    let original = std.text.from_utf8_slice(out[..plain.to_u64()])?
+    assert !original.contains("Lineage") && !original.contains("share-plant")
+    let cases: Vec<(u32, str)> = [
+        (0, "First-generation Blood decode"),
+        (0x010e0046, "Wind-borne seed · 14 m from Betula"),
+        (0x02067f10, "Bee-pollinated · Leucanthemum × Monstera · 6 m"),
+        (0x03ff0058, "River-borne seed · 255 m downstream from Nymphaea"),
+        (0x04000000, "Pioneer immigrant (Blood model)"),
+    ]
+    for entry in cases {
+        let n = bg_format_specimen_lineage(g, entry.0, 0x80809e04, 42, mut out)
+        let html = std.text.from_utf8_slice(out[..n.to_u64()])?
+        assert html.contains(entry.1) && html.contains("Canopy light 4/7") && html.contains("Soil fertility 62%")
+        let heading = html.find("<h3>Lineage</h3>")?
+        let record = html.find("<div class=\"line record\">")?
+        assert heading < record && html[..heading] == original[..heading]
+        assert html.ends_with("Epoch 42 / Gen. 255</span><button class=\"share-plant\" type=\"button\">Copy garden link</button></div>")
+    }
+    let short = [0u8; 8]
+    assert bg_format_specimen_lineage(g, 0, 0, 42, mut short) == 0
+    assert bg_format_specimen_lineage(g[..15], 0, 0, 42, mut out) == 0
+}
+
+test "replay links match base64url vectors with zero and one event" {
+    let event: [u8; 8] = [255,255,1,14,255,3,255,1]
+    let text = [0u8; 22]
+    let seed = [0u32; 1]
+    let decoded = [0u8; 8]
+    let n = bg_replay_encode(0xdeadbeef, event[..0], 0, mut text)
+    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AQAAAO--rd4"
+    assert bg_replay_decode(text[..n.to_u64()], mut seed, mut decoded) == 0
+    assert seed[0] == 0xdeadbeef
+    seed[0] = 0
+    n = bg_replay_encode(0xdeadbeef, event, 1, mut text)
+    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AQABAO--rd7__wEO_wP_AQ"
+    assert bg_replay_decode(text, mut seed, mut decoded) == 1
+    assert seed[0] == 0xdeadbeef
+    for i in 0..8 { assert decoded[i] == event[i] }
+}
+
+test "replay preserves all five event kinds and fits 50 events in 544 URL characters" {
+    let events = [0u8; 512]
+    for i in 0..64 {
+        let pos = i * 8
+        events[pos] = (255 - i).to_u8()
+        events[pos + 1] = i.to_u8()
+        events[pos + 2] = (1 + i % 5).to_u8()
+        events[pos + 3] = if i % 5 == 3 { 50u8 } else { (i % 5).to_u8() }
+        events[pos + 4] = (3 * i).to_u8()
+        events[pos + 5] = 3
+        events[pos + 6] = (4 * i).to_u8()
+        events[pos + 7] = 1
+    }
+    let text = [0u8; 694]
+    let seed = [0u32; 1]
+    let decoded = [0u8; 512]
+    for count in [50u32, 64u32] {
+        let n = bg_replay_encode(0xffffffff, events, count, mut text)
+        assert n == if count == 50 { 544u32 } else { 694u32 }
+        for c in text[..n.to_u64()] {
+            assert (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
+        }
+        assert bg_replay_decode(text[..n.to_u64()], mut seed, mut decoded) == count
+        assert seed[0] == 0xffffffff
+        for i in 0..count.to_u64() * 8 { assert events[i] == decoded[i] }
+    }
+    assert bg_replay_encode(0, events, 65, mut text) == 0
+    assert bg_replay_encode(0, events[..7], 1, mut text) == 0
+    let short = [0u8; 693]
+    assert bg_replay_encode(0, events, 64, mut short) == 0
+}
+
+test "replay rejects invalid symbols, padding bits, truncation, headers and events before writing" {
+    let seed = [42u32; 1]
+    let out = [255u8; 8]
+    let malformed: Vec<str> = [
+        "", "AQAAAO--rd", "AQAAAO--rd4=", "AQAAAO++rd4", "AQAAAO--rd5",
+        "AgAAAO--rd4", "AQEAAO--rd4", "AQABAO--rd4", "AQABAO--rd7__wEO_wP_",
+        "AQABAO--rd7__wYO_wP_AQ", "AQABAO--rd7__wUF_wP_AQ",
+    ]
+    for bad in malformed {
+        let bytes = std.bytes.of_str(bad)
+        assert bg_replay_decode(bytes, mut seed, mut out) == 0xffffffff
+        assert seed[0] == 42 && out[2] == 255
+    }
+    let valid = std.bytes.of_str("AQABAO--rd7__wEO_wP_AQ")
+    let short = [0u8; 7]
+    assert bg_replay_decode(valid, mut seed, mut short) == 0xffffffff
+    let event: [u8; 8] = [0,0,4,51,0,0,0,0]
+    let text = [0u8; 22]
+    assert bg_replay_encode(0, event, 1, mut text) == 0
 }
 
 test "frame and placement follow the shader byte layout" {
