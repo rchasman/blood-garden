@@ -777,6 +777,11 @@ fn lineage_section(parentage: u32, ground: u32) -> str {
         2 => "Bee-pollinated · $mother × $father · $dist m",
         3 => "River-borne seed · $dist m downstream from $mother",
         4 => "Pioneer immigrant (Blood model)",
+        5 => if father.is_empty() {
+            "Carried by bird · $dist m from $mother"
+        } else {
+            "Carried by bird · $mother × $father · $dist m"
+        },
         _ => "Unknown origin",
     }
     let light = ground & 255

@@ -67,6 +67,10 @@ test "Inspect shows lineage and living ground before the shareable record" {
         (0x02067f10, "Bee-pollinated · Leucanthemum × Monstera · 6 m"),
         (0x03ff0058, "River-borne seed · 255 m downstream from Nymphaea"),
         (0x04000000, "Pioneer immigrant (Blood model)"),
+        (0x050e0046, "Carried by bird · 14 m from Betula"),
+        (0x05061016, "Carried by bird · Rosa × Leucanthemum · 6 m"),
+        (0x05ff7f10, "Carried by bird · Leucanthemum × Monstera · 255 m"),
+        (0x05088016, "Carried by bird · 8 m from Rosa"),
     ]
     for entry in cases {
         let n = bg_format_specimen_lineage(g, entry.0, 0x80809e04, 42, mut out)
@@ -82,21 +86,25 @@ test "Inspect shows lineage and living ground before the shareable record" {
     assert bg_format_specimen_lineage(g[..15], 0, 0, 42, mut out) == 0
 }
 
-test "replay links match base64url vectors with zero and one event" {
+test "replay v2 matches base64url vectors and decodes the same event as v1" {
     let event: [u8; 8] = [255,255,1,14,255,3,255,1]
     let text = [0u8; 22]
     let seed = [0u32; 1]
     let decoded = [0u8; 8]
     let n = bg_replay_encode(0xdeadbeef, event[..0], 0, mut text)
-    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AQAAAO--rd4"
+    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AgAAAO--rd4"
     assert bg_replay_decode(text[..n.to_u64()], mut seed, mut decoded) == 0
     assert seed[0] == 0xdeadbeef
-    seed[0] = 0
     n = bg_replay_encode(0xdeadbeef, event, 1, mut text)
-    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AQABAO--rd7__wEO_wP_AQ"
-    assert bg_replay_decode(text, mut seed, mut decoded) == 1
-    assert seed[0] == 0xdeadbeef
-    for i in 0..8 { assert decoded[i] == event[i] }
+    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AgABAO--rd7__wEO_wP_AQ"
+    let legacy = std.bytes.of_str("AQABAO--rd7__wEO_wP_AQ")
+    for link in [text[..], legacy[..]] {
+        let restored_seed = [0u32; 1]
+        let restored = [0u8; 8]
+        assert bg_replay_decode(link, mut restored_seed, mut restored) == 1
+        assert restored_seed[0] == 0xdeadbeef
+        for i in 0..8 { assert restored[i] == event[i] }
+    }
 }
 
 test "replay preserves all five event kinds and fits 50 events in 544 URL characters" {
@@ -136,7 +144,8 @@ test "replay rejects invalid symbols, padding bits, truncation, headers and even
     let out = [255u8; 8]
     let malformed: Vec<str> = [
         "", "AQAAAO--rd", "AQAAAO--rd4=", "AQAAAO++rd4", "AQAAAO--rd5",
-        "AgAAAO--rd4", "AQEAAO--rd4", "AQABAO--rd4", "AQABAO--rd7__wEO_wP_",
+        "AAAAAO--rd4", "AwAAAO--rd4", "_wAAAO--rd4",
+        "AQEAAO--rd4", "AQABAO--rd4", "AQABAO--rd7__wEO_wP_",
         "AQABAO--rd7__wYO_wP_AQ", "AQABAO--rd7__wUF_wP_AQ",
     ]
     for bad in malformed {

@@ -20,7 +20,7 @@ fn encode_replay(seed: u32, events: [u8], count: u32, mut out: [u8]) -> u32 {
     if events.len() < body || out.len() < length || !valid_events(events[..body]) { return 0 }
     // One zero byte after the payload supplies the final partial sextet.
     let packet = [0u8; 521]
-    put(mut packet, 0, 1 | (count << 16))
+    put(mut packet, 0, 2 | (count << 16))
     put(mut packet, 4, seed)
     for i in 0..body { packet[8 + i] = events[i] }
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -62,7 +62,8 @@ fn decode_replay(text: [u8], mut seed: [u32], mut events: [u8]) -> u32 {
             pending &= (1u64 << bits) - 1
         }
     }
-    if pending != 0 || packet[0] != 1 || packet[1] != 0 { return INVALID_REPLAY }
+    let version = packet[0]
+    if pending != 0 || (version != 1 && version != 2) || packet[1] != 0 { return INVALID_REPLAY }
     let count = word(packet, 0) >> 16
     let body = count.to_u64() * 8
     if length != 8 + body || events.len() < body || !valid_events(packet[8..length]) {

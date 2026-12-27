@@ -96,14 +96,17 @@ generation. No catalog request is needed. Bind the close and share buttons
 after replacing plate HTML. The original plate has only the close button.
 
 Read `parentage` from low byte to high: mother token, father token, distance
-in metres, origin (0 initial decode, 1 wind, 2 bee cross, 3 river, 4 immigrant).
+in metres, origin (0 initial decode, 1 wind, 2 bee cross, 3 river, 4 immigrant,
+5 carried by bird). Bird-carried seeds show both parents for father tokens
+16..127 and only the mother otherwise.
 The low two bytes of `ground_packed` give canopy light (0..7) and nutrients
 (0..255, displayed as the nearest whole percentage). Flow bytes are ignored.
 
-## Garden replay v1
+## Garden replay v2
 
 Use RFC 4648 base64url (`-` and `_`, no padding or whitespace). All multibyte
-fields are little-endian. The header is `version:u8 = 1, flags:u8 = 0,
+fields are little-endian. Encode version 2 for food-web gardens. Decode
+versions 1 and 2 with the same layout. The header is `version:u8, flags:u8 = 0,
 count:u16, seed:u32`. Exactly `count` records follow (0..64):
 `tick_delta:u16, kind:u8, param:u8, x:u16, y:u16`. The caller supplies packed
 records in replay order. Kinds are 1 Fireball, 2 Spring, 3 Breed, 4 Climate
@@ -111,5 +114,5 @@ records in replay order. Kinds are 1 Fireball, 2 Spring, 3 Breed, 4 Climate
 
 Pass exactly the encoded length to decode. Invalid alphabet, nonzero unused
 bits, unsupported headers, length mismatches, invalid kinds or parameters,
-and short buffers fail. Version 1 has no checksum. Changes that still encode
+and short buffers fail. Neither version has a checksum. Changes that still encode
 valid records or a different seed cannot be detected.
