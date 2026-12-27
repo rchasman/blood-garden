@@ -50,3 +50,172 @@ test "fire sends heat and steam in separate BGFR cells" {
     assert packet[4] == 2 && packet[12] == 2
     assert packet[20] >= 230 && packet[24] == 1 && packet[28] == 0 && packet[30] == 240
 }
+
+test "fire advances one fixed tick and regrows without changing soil" {
+    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let packet = [0u8; 44]
+    let tokens = [0u32; 1]
+    let masks = build_genus_masks()
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let terrain = [255u8; 4]
+    garden[2] = 3
+    fire[3] = 8
+    fire[4] = 1
+    assert eng_fire_step(0.008, 0.0, 0.0, 1, weights, masks, terrain, mut fire, mut garden, mut packet, mut tokens) == 24
+    assert fire[4] == 2 && fire[1] == 245
+    fire[1] = 96
+    assert eng_fire_step(0.016, 0.0, 0.0, 1, weights, masks, terrain, mut fire, mut garden, mut packet, mut tokens) == 44
+    assert garden[2] == 3 && garden[15] == 2 && tokens[0] == 15
+}
+
+test "spring vectors run downstream faster than the banks" {
+    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 128)
+    let terrain = Vec.filled<u8>(PLANT_COUNT * 4, 255)
+    let packet = Vec.filled<u8>(560016, 0)
+    let stats = [0u32; 2]
+    let masks = build_genus_masks()
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let size = eng_spring_flow(42.0, 50.0, 1, weights, masks, mut terrain, mut ground, mut fire, mut garden, mut packet, mut stats)
+    assert stats[0] > 100 && size == 16 + stats[0] * 20
+    let source = (50u64 * WORLD_W + 42) * 4
+    assert terrain[source + 1] == 7 && ground[source + 2] == 64 && ground[source + 3] == 128
+    assert ground[source + 22] > 100 && ground[source + 22] < 128
+}
+
+test "canopy responds to a living tree and preserves the river" {
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 0)
+    let pollen = Vec.filled<u32>(PLANT_COUNT * 2, 5)
+    let lineage = Vec.filled<u32>(PLANT_COUNT, 5)
+    let fauna = Vec.filled<f32>(32768, 0.0)
+    let seeds = Vec.filled<f32>(32768, 5.0)
+    garden[14] = 15
+    garden[15] = 1
+    ground[2] = 64
+    ground[3] = 128
+    eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 1)
+    assert ground[4] == 3 && ground[8] == 7 && ground[5] == 128 && ground[6] == 128
+    assert ground[2] == 64 && pollen[0] == 0 && lineage[0] == 0 && seeds[7] == 0.0
+    assert fauna[4] == 0.0 && fauna[19204] == 1.0 && fauna[28004] == 2.0
+    garden[15] = 0
+    eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 1)
+    assert ground[4] == 7
+}
+
+test "sound samples visible heat and current independently" {
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 128)
+    let fauna = Vec.filled<f32>(32768, 0.0)
+    let out = [0.0f32; 8]
+    eng_sound_metrics(garden, ground, fire, fauna, 8.0, 6.0, 16.0, 12.0, 2.0, mut out)
+    assert out[2] == 0.0 && out[3] == 0.0
+    fire[0] = 255
+    ground[2] = 64
+    eng_sound_metrics(garden, ground, fire, fauna, 8.0, 6.0, 16.0, 12.0, 12.0, mut out)
+    assert out[2] > 0.0 && out[3] > 0.0 && out[1] == 1.0
+    for value in out { assert value >= 0.0 && value <= 1.0 }
+}
+
+test "bee pollen reaches an upwind mother, flies feed traps and ash grows a legal child" {
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 0)
+    let terrain = Vec.filled<u8>(PLANT_COUNT * 4, 255)
+    let pollen = Vec.filled<u32>(PLANT_COUNT * 2, 0)
+    let lineage = Vec.filled<u32>(PLANT_COUNT, 0)
+    let fauna = Vec.filled<f32>(32768, 0.0)
+    let seeds = Vec.filled<f32>(32768, 0.0)
+    let stats = [0u32; 5]
+    let packet = [0u8; 2576]
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let masks = build_genus_masks()
+    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for k in 0..16u64 {
+        garden[16 + k] = plant[k]
+        garden[160 + k] = plant[k]
+        garden[208 + k] = plant[k]
+    }
+    garden[30] = 8
+    garden[223] = 0
+    fire[69] = 2
+    fire[66] = 201
+    eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 42)
+    for i in 0..4096u64 { fauna[i * 8 + 4] = 2.0 }
+    fauna[0] = 10.5
+    fauna[1] = 0.5
+    fauna[4] = 0.0
+    fauna[5] = 3.0
+    fauna[6] = 1.0
+    let traps = [83u8, 115, 116, 117]
+    for i in 0..4u64 {
+        garden[(30 + i) * 16 + 4] = traps[i]
+        garden[(30 + i) * 16 + 15] = 1
+        fauna[8 + i * 8] = 30.5 + i.to_f32()
+        fauna[9 + i * 8] = 0.5
+        fauna[12 + i * 8] = 1.0
+    }
+    let landed = false
+    for tick in 0..16u32 {
+        let size = eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, weights, masks, terrain, mut ground, mut fire,
+            mut pollen, mut lineage, mut fauna, mut seeds, mut garden, mut packet, mut stats)
+        assert size == 16 + stats[0] * 20 && stats[4] == stats[0] * 15
+        if tick == 0 {
+            assert fauna[0] != 10.5 || fauna[1] != 0.5
+            assert pollen[20] == 0xd4084110 && pollen[21] == 0x00098891
+            assert stats[2] == 1 && stats[3] == 4
+            for i in 0..4u64 { assert fauna[13 + i * 8] == 4.0 && ground[121 + i * 4] == 158 }
+            assert stats[1] == 1 && seeds[2] == 10.0 && seeds[4] == 13.0 && ground[53] == 152
+        }
+        if lineage[13] != 0 {
+            assert lineage[13] == 0x02031010 && fire[69] == 3 && ground[53] == 140
+            assert packet[0] == 66 && packet[1] == 71 && packet[2] == 80 && packet[3] == 84
+            assert packet[16] == 13 && garden[212] == 16 && garden[223] == 2
+            for k in 0..16u64 { assert packet[20 + k] == garden[208 + k] }
+            for k in 0..9u64 { assert garden[213 + k] == plant[5 + k] }
+            assert garden[222] == 7 || garden[222] == 8
+            landed = true
+            break
+        }
+    }
+    assert landed && fauna[13] != 4.0
+}
+
+test "river recruits travel downstream and unsuitable mothers yield immigrants" {
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 0)
+    let terrain = Vec.filled<u8>(PLANT_COUNT * 4, 255)
+    let pollen = Vec.filled<u32>(PLANT_COUNT * 2, 0)
+    let lineage = Vec.filled<u32>(PLANT_COUNT, 0)
+    let fauna = Vec.filled<f32>(32768, 0.0)
+    let seeds = Vec.filled<f32>(32768, 0.0)
+    let stats = [0u32; 5]
+    let packet = [0u8; 2576]
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let masks = build_genus_masks()
+    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for k in 0..16u64 { garden[208 + k] = plant[k] }
+    for k in 0..4u64 { terrain[40 + k] = plant[k] }
+    eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 42)
+    ground[42] = 64
+    ground[54] = 64
+    for tick in 0..9u32 {
+        let size = eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, weights, masks, terrain, mut ground, mut fire,
+            mut pollen, mut lineage, mut fauna, mut seeds, mut garden, mut packet, mut stats)
+        if tick == 0 { assert size == 16 && seeds[2] == 13.0 && seeds[4] == 10.0 && seeds[7] == 3.0 }
+    }
+    assert lineage[10] == 0x03030010
+    seeds[2] = 13.0
+    seeds[3] = 0.0
+    seeds[4] = 11.0
+    seeds[5] = 0.0
+    seeds[6] = 0.99
+    seeds[7] = 4.0
+    assert eng_eco_step(8, 1.0, 0.0, 0, 0.0, 0.0, 1, weights, masks, terrain, mut ground, mut fire,
+        mut pollen, mut lineage, mut fauna, mut seeds, mut garden, mut packet, mut stats) == 36
+    assert lineage[11] == 0x04000000 && garden[179] == 7 && garden[191] == 2
+}

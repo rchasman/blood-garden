@@ -11,6 +11,10 @@ Package {
         "eng_decode_chunk",
         "eng_unmasked_legality",
         "eng_spring",
+        "eng_spring_flow",
+        "eng_init_world",
+        "eng_eco_step",
+        "eng_sound_metrics",
         "eng_fire_ignite",
         "eng_fire_step",
         "eng_clear_sim"

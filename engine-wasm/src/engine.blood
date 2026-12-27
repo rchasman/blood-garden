@@ -134,23 +134,54 @@ fn put_word(mut out: [u8], at: u64, value: u32) {
 pub fn eng_spring(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
                   weights: [f32], masks: [u16], mut overrides: [u8], mut fire_buf: [u8],
                   mut garden: [u8], mut packet_out: [u8]) -> u32 {
-    let c = trace_spring(cx, cy, overrides)
+    let empty = Vec.new<u8>()
+    let stats = [0u32; 2]
+    carve(cx, cy, climate_c, canopy, generation, weights, masks, mut overrides, mut empty, mut fire_buf, mut garden, mut packet_out, mut stats)
+}
+
+@export("eng_spring_flow")
+pub fn eng_spring_flow(x: f32, y: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
+                       mut ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
+    carve(x, y, 0.0, 0, generation, weights, masks, mut overrides, mut ground_field, mut fire_buf, mut garden, mut patch_out, mut stats_out)
+}
+
+fn patch_header(mut packet: [u8], count: u64) -> u32 {
+    put_word(mut packet, 0, 0x54504742)
+    put_word(mut packet, 4, count.to_u32())
+    put_word(mut packet, 8, (count * 15).to_u32())
+    put_word(mut packet, 12, 1)
+    (16 + count * 20).to_u32()
+}
+
+fn patch_record(mut packet: [u8], index: u64, slot: u64, garden: [u8]) {
+    let offset = 16 + index * 20
+    put_word(mut packet, offset, slot.to_u32())
+    for k in 0..16u64 { packet[offset + 4 + k] = garden[slot * 16 + k] }
+}
+
+priv fn carve(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
+              weights: [f32], masks: [u16], mut overrides: [u8], mut ground: [u8], mut fire_buf: [u8],
+              mut garden: [u8], mut packet_out: [u8], mut stats: [u32]) -> u32 {
+    let c = trace_spring(cx, cy, overrides, mut ground)
     let count = c.slots.len()
-    put_word(mut packet_out, 0, 0x54504742)
-    put_word(mut packet_out, 4, count.to_u32())
-    put_word(mut packet_out, 8, (count * 15).to_u32())
-    put_word(mut packet_out, 12, 1)
+    stats[0] = count.to_u32()
+    stats[1] = (count * 15).to_u32()
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
     for i in 0..count {
         let slot = c.slots[i].to_u64()
         let x = slot % WORLD_W
         let y = slot / WORLD_W
         let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
+        if !ground.is_empty() && garden[slot * 16 + 15] != 0 {
+            for k in 0..3u64 { habitat[k] = garden[slot * 16 + k] }
+            habitat[3] = std.num.min(ground[slot * 4], 7u8)
+        }
         let band = c.bands[slot]
         if band >= 3 {
             habitat[1] = 7
             habitat[3] = 6
             quench(mut fire_buf, slot)
+            if !ground.is_empty() { ground[slot * 4 + 1] -= std.num.min(ground[slot * 4 + 1], 12u8) }
         } else if band == 2 {
             habitat[1] = 6
         } else {
@@ -169,11 +200,12 @@ pub fn eng_spring(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32
             fire_buf[slot * 5 + 4] = 3
             fire_buf[slot * 5] = 0
         }
-        let offset = 16 + i * 20
-        put_word(mut packet_out, offset, c.slots[i])
-        for k in 0..16u64 { packet_out[offset + 4 + k] = garden[at + k] }
+        patch_record(mut packet_out, i, slot, garden)
     }
-    (16 + count * 20).to_u32()
+    if !ground.is_empty() {
+        for id in c.slots { refresh_canopy(garden, id.to_u64(), mut ground) }
+    }
+    patch_header(mut packet_out, count)
 }
 
 @export("eng_fire_ignite")
@@ -199,70 +231,4 @@ pub fn eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut ga
         }
     }
     fire_header(mut packet_out, f.active.len() - before, 0, f.active.len())
-}
-
-@export("eng_fire_step")
-pub fn eng_fire_step(dt: f32, wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
-                     overrides: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8], mut tokens_out: [u32]) -> u32 {
-    let f = FireSim.scan(fire_buf)
-    let ticks = (dt.clamp(0.0, 0.5) * 40.0).round().to_u8()
-    tokens_out[0] = 0
-    if ticks == 0 { return fire_header(mut packet_out, 0, 0, f.active.len()) }
-    let wx = std.num.clamp(wind_x, -8.0, 8.0)
-    let wy = std.num.clamp(wind_y, -8.0, 8.0)
-    let before = f.active.len()
-    let seeds = Vec.new<u32>()
-    for i in 0..before {
-        let slot = f.active[i].to_u64()
-        let flags = 0u8
-        match fire_buf[slot * 5 + 4] {
-            4 => {
-                fire_buf[slot * 5 + 2] -= std.num.min(fire_buf[slot * 5 + 2], ticks * 8)
-                if fire_buf[slot * 5 + 2] == 0 { fire_buf[slot * 5 + 4] = 0 }
-            },
-            1 => {
-                if f.active.len() < FIRE_LIMIT { f.spread(mut fire_buf, slot, ticks.to_f32() / 40.0, wx, wy, garden) }
-                fire_buf[slot * 5 + 3] -= std.num.min(fire_buf[slot * 5 + 3], ticks * 4)
-                if fire_buf[slot * 5 + 3] == 0 {
-                    flags = 1
-                    garden[slot * 16 + 15] = 0
-                    fire_buf[slot * 5 + 4] = 2
-                    fire_buf[slot * 5] = 55
-                    fire_buf[slot * 5 + 1] = 245
-                } else {
-                    fire_buf[slot * 5 + 1] += std.num.min(240 - fire_buf[slot * 5 + 1], ticks * 5)
-                    fire_buf[slot * 5] = 196 + (f.rng.next() % 60).to_u8()
-                }
-            },
-            2 => {
-                fire_buf[slot * 5] -= std.num.min(fire_buf[slot * 5], ticks * 2)
-                fire_buf[slot * 5 + 1] -= ticks
-                if fire_buf[slot * 5 + 1] < 95 {
-                    // Keep excess cells at the threshold until the next decoder batch.
-                    if seeds.len() < PIONEERS_PER_STEP {
-                        seeds.push(slot.to_u32())
-                        fire_buf[slot * 5 + 4] = 3
-                    } else {
-                        fire_buf[slot * 5 + 1] = 95
-                    }
-                }
-            },
-            3 => {
-                fire_buf[slot * 5 + 1] -= std.num.min(fire_buf[slot * 5 + 1], ticks)
-                if fire_buf[slot * 5 + 1] == 0 { fire_buf[slot * 5 + 4] = 0 }
-            },
-            _ => {},
-        }
-        write_cell(fire_buf, slot, flags, mut packet_out, i)
-    }
-    let kept = 0u64
-    for i in 0..f.active.len() {
-        let slot = f.active[i].to_u64()
-        if i >= before { write_cell(fire_buf, slot, 0, mut packet_out, i) }
-        if fire_buf[slot * 5 + 4] != 0 { kept += 1 }
-    }
-    let at = 16 + f.active.len() * 8
-    f.pioneers(seeds, generation, weights, masks, overrides, mut garden, mut packet_out[at..])
-    tokens_out[0] = (seeds.len() * 15).to_u32()
-    fire_header(mut packet_out, f.active.len(), seeds.len(), kept)
 }

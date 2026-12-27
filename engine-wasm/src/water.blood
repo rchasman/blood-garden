@@ -13,7 +13,7 @@ fn terrain_height(x: f32, y: f32) -> f32 {
 struct Corridor { slots: Vec<u32>, bands: Vec<u8> }
 
 // Resolve overlaps before changing terrain, so the flow only joins older channels.
-priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8]) {
+priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8], vx: f32, vy: f32, mut ground: [u8]) {
     let outer = r + 6.5
     let x0 = (x - outer).max(0.0).to_u64()
     let y0 = (y - outer).max(0.0).to_u64()
@@ -32,12 +32,18 @@ priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8]) {
                 if c.slots.len() == SPRING_LIMIT { return }
                 c.slots.push(slot.to_u32())
             }
-            c.bands[slot] = std.num.max(c.bands[slot], band)
+            if band <= c.bands[slot] { continue }
+            c.bands[slot] = band
+            if !ground.is_empty() {
+                let scale = if band >= 3 { 64.0f32 } else { band.to_f32() * 12.0 }
+                ground[slot * 4 + 2] = (128.0 + (vx * scale).round().clamp(-127.0, 127.0)).to_u8()
+                ground[slot * 4 + 3] = (128.0 + (vy * scale).round().clamp(-127.0, 127.0)).to_u8()
+            }
         }
     }
 }
 
-fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
+fn trace_spring(cx: f32, cy: f32, channel: [u8], mut ground: [u8]) -> Corridor {
     let c = Corridor { slots: Vec.with_capacity<u32>(SPRING_LIMIT), bands: Vec.filled<u8>(PLANT_COUNT, 0) }
     let x = cx.clamp(0.0, WORLD_W.to_f32() - 1.0)
     let y = cy.clamp(0.0, WORLD_H.to_f32() - 1.0)
@@ -58,7 +64,7 @@ fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
         let flat = 1.0 - std.f32.smoothstep(1.1, 2.55, slope)
         let flow = std.f32.smoothstep(0.0, (cx - 24.0).max(1.0), cx - x)
         let radius = 1.2 + flow * (2.6 + 1.5 * flat * phase.cos().abs())
-        c.mark(x, y, radius, channel)
+        c.mark(x, y, radius, channel, vx, vy, mut ground)
         if x <= 24.0 { break }
         // A side arm diverges on a flat reach and converges as the bar narrows.
         if fork_age == 0 && forks < 2 && x < 570.0 - forks.to_f32() * 290.0 && x > 135.0 && flat > 0.38 {
@@ -71,7 +77,8 @@ fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
             let arm_y = (y + side * spread * spread * 16.0).clamp(0.0, WORLD_H.to_f32() - 1.0)
             let arm_slot = arm_y.round().to_u64() * WORLD_W + x.round().to_u64()
             if channel[arm_slot * 4 + 1] == 7 { fork_age = 0 } else {
-                c.mark(x, arm_y, radius * 0.6, channel)
+                let arm_vy = vy + side * (fork_age.to_f32() * std.f32.TAU / 110.0).sin() * (16.0 * std.f32.PI / 110.0)
+                c.mark(x, arm_y, radius * 0.6, channel, vx, arm_vy, mut ground)
                 fork_age = (fork_age + 1) % 110
             }
         }

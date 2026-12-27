@@ -1,0 +1,451 @@
+namespace blood_engine
+
+const AGENTS: u64 = 4096
+const RECRUITS: u64 = 128
+
+priv fn cell_at(x: f32, y: f32) -> u64 {
+    y.clamp(0.0, 511.0).to_u64() * WORLD_W + x.clamp(0.0, 1023.0).to_u64()
+}
+
+priv fn neighbours(slot: u64) -> (u64, u64, u64, u64) {
+    let x = slot % WORLD_W
+    let y = slot / WORLD_W
+    (std.num.max(x, 1u64) - 1, std.num.min(x + 2, WORLD_W), std.num.max(y, 1u64) - 1, std.num.min(y + 2, WORLD_H))
+}
+
+priv fn light_at(garden: [u8], slot: u64) -> u8 {
+    let box = neighbours(slot)
+    let shade = 0u8
+    for y in box.2..box.3 {
+        for x in box.0..box.1 {
+            let other = y * WORLD_W + x
+            let at = other * 16
+            if other != slot && garden[at + 15] != 0 && garden[at + 14] >= 11 {
+                shade = std.num.max(shade, 2 + (garden[at + 14] - 11) / 2)
+            }
+        }
+    }
+    7 - shade
+}
+
+fn refresh_canopy(garden: [u8], slot: u64, mut ground: [u8]) {
+    let box = neighbours(slot)
+    for y in box.2..box.3 {
+        for x in box.0..box.1 {
+            let other = y * WORLD_W + x
+            ground[other * 4] = light_at(garden, other)
+        }
+    }
+}
+
+priv fn flower(g: [u8]) -> bool {
+    g[15] != 0 && g[4] >= 16 && g[4] < 128 && (g[6] < 9 || g[6] > 12)
+}
+
+priv fn forage_score(g: [u8], kind: f32, carried: u8) -> f32 {
+    if kind == 1.0 { return g[1].to_f32() + if g[15] != 0 { 2.0 } else { 0.0 } }
+    if !flower(g) { return 0.0 }
+    let score = 1.0f32
+    if g[11] != 0 { score += 2.0 }
+    if g[6] == 5 || g[6] == 7 || g[6] == 8 { score += 2.0 }
+    if g[13] >= 6 && g[13] <= 12 { score += 1.5 }
+    if g[4] == carried { score += 8.0 }
+    score
+}
+
+priv fn spawn(mut a: [f32], garden: [u8], kind: f32, mut rng: Rng) {
+    let slot = rng.next() % PLANT_COUNT
+    let best = -1.0f32
+    if kind != 2.0 {
+        for _ in 0..8 {
+            let candidate = rng.next() % PLANT_COUNT
+            let at = candidate * 16
+            let score = forage_score(garden[at..at + 16], kind, 0)
+            if score > best { best = score; slot = candidate }
+        }
+    }
+    a[0] = (slot % WORLD_W).to_f32() + 0.5
+    a[1] = (slot / WORLD_W).to_f32() + 0.5
+    a[2] = a[0]
+    a[3] = a[1]
+    a[4] = kind
+    a[5] = 1.0
+    a[6] = -1.0
+    a[7] = rng.uniform().to_f32() * std.f32.TAU
+}
+
+@export("eng_init_world")
+pub fn eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32], mut parentage_buf: [u32],
+                      mut fauna_buf: [f32], mut seeds_buf: [f32], seed: u32) {
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 4
+        ground_field[at] = light_at(garden, slot)
+        ground_field[at + 1] = 128
+        if ground_field[at + 2] == 0 && ground_field[at + 3] == 0 {
+            ground_field[at + 2] = 128
+            ground_field[at + 3] = 128
+        }
+    }
+    for word in mut pollen_buf { word = 0 }
+    for word in mut parentage_buf { word = 0 }
+    for component in mut seeds_buf { component = 0.0 }
+    let rng = Rng.new(seed.to_u64())
+    for i in 0..AGENTS {
+        let kind = if i < 2400 { 0.0f32 } else if i < 3500 { 1.0f32 } else { 2.0f32 }
+        spawn(mut fauna_buf[i * 8..i * 8 + 8], garden, kind, mut rng)
+    }
+}
+
+@export("eng_sound_metrics")
+pub fn eng_sound_metrics(garden: [u8], ground_field: [u8], fire_buf: [u8], fauna_buf: [f32],
+                         cam_x: f32, cam_y: f32, view_w: f32, view_h: f32, wind: f32, mut out8: [f32]) {
+    let left = cam_x - view_w * 0.5
+    let top = cam_y - view_h * 0.5
+    for v in mut out8 { v = 0.0 }
+    for row in 0..12u64 {
+        for col in 0..16u64 {
+            let slot = cell_at(left + (col.to_f32() + 0.5) * view_w / 16.0, top + (row.to_f32() + 0.5) * view_h / 12.0)
+            let at = slot * 16
+            if garden[at + 15] != 0 { out8[0] += garden[at + 14].to_f32() / (15.0 * 192.0) }
+            out8[2] += fire_buf[slot * 5].to_f32() / (255.0 * 192.0)
+            let vx = ground_field[slot * 4 + 2].to_f32() - 128.0
+            let vy = ground_field[slot * 4 + 3].to_f32() - 128.0
+            out8[3] += (vx * vx + vy * vy).sqrt() / (64.0 * 192.0)
+            if flower(garden[at..at + 16]) { out8[6] += 1.0 / 192.0 }
+            out8[7] += garden[at].to_f32() / (7.0 * 192.0)
+        }
+    }
+    out8[1] = wind.abs() / 8.0
+    let area = (view_w * view_h).max(1.0)
+    for i in 0..AGENTS {
+        let at = i * 8
+        let x = fauna_buf[at] - left
+        let y = fauna_buf[at + 1] - top
+        if x < 0.0 || y < 0.0 || x >= view_w || y >= view_h || fauna_buf[at + 5] == 0.0 || fauna_buf[at + 5] == 4.0 { continue }
+        if fauna_buf[at + 4] == 0.0 { out8[4] += 100.0 / area }
+        if fauna_buf[at + 4] == 1.0 { out8[5] += 200.0 / area }
+    }
+    for v in mut out8 { v = v.clamp(0.0, 1.0) }
+}
+
+priv fn enrich(mut ground: [u8], slot: u64, dose: u8) {
+    let at = slot * 4 + 1
+    ground[at] += std.num.min(255 - ground[at], dose)
+}
+
+priv fn distance(a: u64, b: u64) -> f32 {
+    let dx = (a % WORLD_W).to_f32() - (b % WORLD_W).to_f32()
+    let dy = (a / WORLD_W).to_f32() - (b / WORLD_W).to_f32()
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn pollinate(garden: [u8], father: u64, slot: u64, mut pollen: [u32]) {
+    let at = father * 16
+    let lo = garden[at + 4].to_u32()
+    let hi = distance(father, slot).round().to_u32() << 16
+    for k in 0..6u64 { lo |= garden[at + 5 + k].to_u32() << (8 + 4 * k).to_u32() }
+    for k in 0..4u64 { hi |= garden[at + 11 + k].to_u32() << (4 * k).to_u32() }
+    pollen[slot * 2] = lo
+    pollen[slot * 2 + 1] = hi
+}
+
+priv fn flight(mut a: [f32], garden: [u8], mut pollen: [u32], mut ground: [u8], mut rng: Rng,
+               lantern: u32, lx: f32, ly: f32) -> bool {
+    let kind = a[4]
+    if a[5] == 4.0 {
+        a[7] -= 1.0
+        if a[7] <= 0.0 { spawn(mut a, garden, kind, mut rng) }
+        return false
+    }
+    let x = a[0]
+    let y = a[1]
+    let slot = cell_at(x, y)
+    let at = slot * 16
+    let token = garden[at + 4]
+    let vx = (x - a[2]).clamp(-1.0, 1.0)
+    let vy = (y - a[3]).clamp(-1.0, 1.0)
+    a[2] = x
+    a[3] = y
+    a[7] += 0.22
+    let dx = a[7].cos() * 0.55
+    let dy = a[7].sin() * 0.55
+    if kind == 2.0 {
+        let rx = x - lx
+        let ry = y - ly
+        let r = (rx * rx + ry * ry).sqrt()
+        if lantern != 0 && r < 70.0 && r > 0.01 {
+            let inward = (r - 12.0) * 0.025
+            dx = (-ry - inward * rx) / r
+            dy = (rx - inward * ry) / r
+        }
+    } else {
+        if kind == 1.0 && garden[at + 15] != 0 && (token == 83 || (token >= 115 && token <= 117)) {
+            a[5] = 4.0
+            a[7] = 5.0
+            enrich(mut ground, slot, 30)
+            return true
+        }
+        let carried = 0u8
+        if kind == 0.0 {
+            if a[6] >= 0.0 && a[6] < PLANT_COUNT.to_f32() {
+                let father = a[6].to_u64()
+                if flower(garden[father * 16..father * 16 + 16]) {
+                    carried = garden[father * 16 + 4]
+                    if father != slot && carried == token && flower(garden[at..at + 16]) {
+                        pollinate(garden, father, slot, mut pollen)
+                    }
+                }
+            }
+            if flower(garden[at..at + 16]) { a[6] = slot.to_f32(); carried = token }
+            a[5] = if carried != 0 { 3.0 } else { 1.0 }
+        } else { a[5] = 2.0 }
+        let best = 0.0f32
+        for _ in 0..8 {
+            let candidate = cell_at(x + (rng.next() % 11).to_f32() - 5.0, y + (rng.next() % 11).to_f32() - 5.0)
+            if candidate == slot { continue }
+            let start = candidate * 16
+            let tx = (candidate % WORLD_W).to_f32() + 0.5 - x
+            let ty = (candidate / WORLD_W).to_f32() + 0.5 - y
+            let d = (tx * tx + ty * ty).sqrt()
+            let score = forage_score(garden[start..start + 16], kind, carried) - d * 0.12
+            if score > best {
+                best = score
+                dx = tx / d.max(1.0)
+                dy = ty / d.max(1.0)
+            }
+        }
+    }
+    a[0] = (x + vx * 0.35 + dx * 0.65).clamp(0.0, 1023.99)
+    a[1] = (y + vy * 0.35 + dy * 0.65).clamp(0.0, 511.99)
+    false
+}
+
+priv fn habitat_at(slot: u64, garden: [u8], overrides: [u8], ground: [u8]) -> [u8; 4] {
+    let at = slot * 16
+    let h = if overrides[slot * 4] == 255 {
+        [garden[at], garden[at + 1], garden[at + 2], ground[slot * 4]]
+    } else { slot_habitat(overrides, slot) }
+    h[3] = ground[slot * 4]
+    h
+}
+
+priv fn suitable(species: [SpeciesSpec], genus: u64, h: [u8; 4], channel: bool) -> bool {
+    if channel {
+        let aquatic = false
+        for g in AQUATIC { if g == genus { aquatic = true } }
+        if !aquatic { return false }
+    }
+    for sp in species {
+        if sp.genus_id == genus && flora_overlaps(sp.elev, [h[0], h[0]]) && flora_overlaps(sp.moist, [h[1], h[1]])
+            && flora_overlaps(sp.soil, [h[2], h[2]]) && flora_overlaps(sp.light, [h[3], h[3]]) { return true }
+    }
+    false
+}
+
+priv fn crowded(slot: u64, token: u8, garden: [u8]) -> bool {
+    let box = neighbours(slot)
+    let count = 0u64
+    for y in box.2..box.3 {
+        for x in box.0..box.1 {
+            let other = y * WORLD_W + x
+            if other != slot && garden[other * 16 + 15] != 0 && garden[other * 16 + 4] == token { count += 1 }
+        }
+    }
+    count >= 5
+}
+
+priv fn seed_class(token: u8, stature: u8) -> u8 {
+    if token == 89 || token == 90 { return 1 }
+    if token == 70 || (token >= 64 && token <= 66) { return 2 }
+    if (token >= 67 && token <= 69) || stature < 5 { return 4 }
+    0
+}
+
+priv fn flowing(ground: [u8], slot: u64) -> bool {
+    ground[slot * 4 + 2] != 128 || ground[slot * 4 + 3] != 128
+}
+
+priv fn launch(slot: u64, wx: f32, wy: f32, garden: [u8], ground: [u8], fire: [u8], overrides: [u8],
+               species: [SpeciesSpec], mut rng: Rng, mut seed: [f32]) -> bool {
+    let x = (slot % WORLD_W).to_f32()
+    let y = (slot / WORLD_W).to_f32()
+    let speed = (wx * wx + wy * wy).sqrt()
+    let angle = rng.uniform().to_f32() * std.f32.TAU
+    let wind_x = if speed > 0.01 { wx / speed } else { angle.cos() }
+    let wind_y = if speed > 0.01 { wy / speed } else { angle.sin() }
+    let habitat = habitat_at(slot, garden, overrides, ground)
+    let best = -1.0f32
+    for i in 0..8u64 {
+        let raft = i < 3 && flowing(ground, slot)
+        let dx = wind_x
+        let dy = wind_y
+        if raft {
+            dx = ground[slot * 4 + 2].to_f32() - 128.0
+            dy = ground[slot * 4 + 3].to_f32() - 128.0
+            let length = (dx * dx + dy * dy).sqrt().max(1.0)
+            dx /= length
+            dy /= length
+        }
+        let reach = (0.5 + speed * 0.5).clamp(0.0, 1.0)
+        let range = if i == 0 || i == 3 { 3.0f32 } else if i == 1 || i == 4 { 1.0f32 + (rng.next() % 5).to_f32() }
+            else if i == 2 || i == 5 { 8.0f32 + (rng.next() % 29).to_f32() * reach }
+            else { 3.0f32 + (rng.next() % 10).to_f32() * reach }
+        let jitter = if i == 0 || i == 3 { 0.0f32 } else { (rng.uniform().to_f32() - 0.5) * range * 0.5 }
+        let parent = cell_at((x - dx * range + dy * jitter).round(), (y - dy * range - dx * jitter).round())
+        let at = parent * 16
+        let token = garden[at + 4]
+        if parent == slot || garden[at + 15] == 0 || token < 16 || token >= 128 || fire[parent * 5 + 4] == 1 { continue }
+        if raft && !flowing(ground, parent) { continue }
+        let class = seed_class(token, garden[at + 14])
+        let d = distance(slot, parent).round()
+        if !raft && ((class == 4 && d > 5.0) || (class == 0 && (d < 3.0 || d > 12.0))
+            || ((class == 1 || class == 2) && (d < 8.0 || d > 36.0))) { continue }
+        let score = rng.uniform().to_f32()
+        if raft { score += 1.0 }
+        if suitable(species, token.to_u64() - GENUS_OFFSET, habitat, overrides[slot * 4 + 1] == 7) { score += 3.0 }
+        if score <= best { continue }
+        best = score
+        seed[0] = (parent % WORLD_W).to_f32()
+        seed[1] = (parent / WORLD_W).to_f32()
+        seed[2] = seed[0]
+        seed[3] = seed[1]
+        seed[4] = x
+        seed[5] = y
+        seed[6] = 0.0
+        seed[7] = if raft { 3.0 } else if class == 0 { 2.0 } else { class.to_f32() }
+    }
+    best >= 0.0
+}
+
+priv fn recruit(mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], mut rng: Rng, generation: u8,
+                mother: u64, slot: u64, raft: bool, overrides: [u8], ground: [u8], pollen: [u32], mut garden: [u8]) -> u32 {
+    let h = habitat_at(slot, garden, overrides, ground)
+    let water = overrides[slot * 4 + 1] == 7
+    let token = garden[mother * 16 + 4]
+    let at = slot * 16
+    let u = rng.uniform().to_f32()
+    if token >= 16 && token < 128 && garden[mother * 16 + 15] != 0 && rng.next() % 20 != 0
+        && !crowded(slot, token, garden) && suitable(species, token.to_u64() - GENUS_OFFSET, h, water) {
+        let genus = [token.to_u64() - GENUS_OFFSET]
+        let lo = pollen[mother * 2]
+        let hi = pollen[mother * 2 + 1]
+        let cross = (lo & 255) == token.to_u32()
+        let inherited = [0u16; 1120]
+        let valid = true
+        for k in 0..NUM_TRAITS {
+            let index = genus[0] * NUM_TRAITS + k
+            let alleles = 1u16 << garden[mother * 16 + 5 + k].to_u16()
+            if cross {
+                let paternal = if k < 6 { lo >> (8 + 4 * k).to_u32() } else { hi >> (4 * (k - 6)).to_u32() }
+                alleles |= 1u16 << (paternal & 15).to_u16()
+            }
+            inherited[index] = masks[index] & alleles
+            if inherited[index] == 0 { valid = false }
+        }
+        if valid && decoder.generate_plant(h, inherited, INV_TEMP, u, mut rng, true, generation, mut garden[at..at + 16], .Some(genus[..])) {
+            let origin = if cross { 2u32 } else if raft { 3u32 } else { 1u32 }
+            let father = if cross { token.to_u32() } else { 0u32 }
+            return token.to_u32() | (father << 8) | (distance(mother, slot).round().min(255.0).to_u32() << 16) | (origin << 24)
+        }
+    }
+    let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation, mut garden[at..at + 16],
+        if water { .Some(AQUATIC[..]) } else { .None })
+    assert legal
+    4u32 << 24
+}
+
+@export("eng_eco_step")
+pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, lantern_x: f32, lantern_y: f32,
+                    generation: u32, weights: [f32], masks: [u16], overrides: [u8], mut ground_field: [u8], mut fire_buf: [u8],
+                    mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32],
+                    mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
+    let rng = Rng.new(flora_hash(tick.to_u64(), generation.to_u64(), DRIFT_SEED))
+    for n in mut stats_out { n = 0 }
+    for i in 0..AGENTS {
+        let at = i * 8
+        if flight(mut fauna_buf[at..at + 8], garden, mut pollen_buf, mut ground_field, mut rng, lantern_active, lantern_x, lantern_y) {
+            stats_out[3] += 1
+        }
+        if fauna_buf[at + 4] == 0.0 && fauna_buf[at + 5] != 0.0 { stats_out[2] += 1 }
+    }
+    let species = flora_species()
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let next = (generation % 255 + 1).to_u8()
+    let count = 0u64
+    let pending = Vec.filled<u8>(PLANT_COUNT, 0)
+    let free = Vec.with_capacity<u64>(AGENTS)
+    for i in 0..AGENTS {
+        let at = i * 8
+        if seeds_buf[at + 7] == 0.0 { free.push(at); continue }
+        let slot = cell_at(seeds_buf[at + 4], seeds_buf[at + 5])
+        let stage = fire_buf[slot * 5 + 4]
+        if stage == 1 || stage == 3 || stage == 4 || (overrides[slot * 4 + 1] == 7 && is_open_water(slot % WORLD_W, slot / WORLD_W)) {
+            seeds_buf[at + 7] = 0.0
+            free.push(at)
+            continue
+        }
+        let mother = cell_at(seeds_buf[at + 2], seeds_buf[at + 3])
+        let travel = (distance(mother, slot) * 0.5).clamp(8.0, 18.0)
+        let t = (seeds_buf[at + 6] + 1.0 / travel).min(1.0)
+        seeds_buf[at + 6] = t
+        for axis in 0..2u64 {
+            let start = seeds_buf[at + 2 + axis]
+            seeds_buf[at + axis] = start + t * (seeds_buf[at + 4 + axis] - start)
+        }
+        pending[slot] = 1
+        if t < 1.0 || count >= RECRUITS { continue }
+        parentage_buf[slot] = recruit(mut decoder, masks, species, mut rng, next, mother, slot, seeds_buf[at + 7] == 3.0,
+            overrides, ground_field, pollen_buf, mut garden)
+        pollen_buf[slot * 2] = 0
+        pollen_buf[slot * 2 + 1] = 0
+        if stage == 2 { fire_buf[slot * 5 + 4] = 3; fire_buf[slot * 5] = 0 }
+        ground_field[slot * 4 + 1] -= std.num.min(ground_field[slot * 4 + 1], 12u8)
+        refresh_canopy(garden, slot, mut ground_field)
+        patch_record(mut patch_out, count, slot, garden)
+        count += 1
+        seeds_buf[at + 7] = 0.0
+        free.push(at)
+    }
+    let used = 0u64
+    for _ in 0..54 {
+        if used == 18 || used == free.len() { break }
+        let slot = rng.next() % PLANT_COUNT
+        if pending[slot] != 0 || garden[slot * 16 + 15] == 0 || fire_buf[slot * 5 + 4] != 0 { continue }
+        let at = free[used]
+        if launch(slot, wind_x, wind_y, garden, ground_field, fire_buf, overrides, species, mut rng, mut seeds_buf[at..at + 8]) {
+            pending[slot] = 1
+            enrich(mut ground_field, slot, 24)
+            used += 1
+        }
+    }
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 5
+        let ash = fire_buf[at + 4] == 2
+        if ash {
+            // Cooling removes two units per tick. Clear the odd bit once to credit the burn.
+            if fire_buf[at + 1] % 2 == 1 {
+                fire_buf[at + 1] -= 1
+                enrich(mut ground_field, slot, 24)
+                refresh_canopy(garden, slot, mut ground_field)
+                pollen_buf[slot * 2] = 0
+                pollen_buf[slot * 2 + 1] = 0
+                parentage_buf[slot] = 0
+            }
+            if fire_buf[at] != 0 { continue }
+        } else if fire_buf[at + 4] == 3 {
+            if fire_buf[at + 1] >= 90 && fire_buf[at + 1] < 95 { refresh_canopy(garden, slot, mut ground_field) }
+            continue
+        } else if fire_buf[at + 4] != 0 || garden[slot * 16 + 15] != 0 || !flowing(ground_field, slot) || overrides[slot * 4 + 1] == 7 {
+            continue
+        }
+        if used >= RECRUITS || used == free.len() || pending[slot] != 0 { continue }
+        let index = free[used]
+        if launch(slot, wind_x, wind_y, garden, ground_field, fire_buf, overrides, species, mut rng, mut seeds_buf[index..index + 8]) {
+            used += 1
+        }
+    }
+    stats_out[0] = count.to_u32()
+    stats_out[1] = (AGENTS - free.len() + used).to_u32()
+    stats_out[4] = (count * 15).to_u32()
+    patch_header(mut patch_out, count)
+}
