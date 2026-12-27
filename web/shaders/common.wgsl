@@ -176,18 +176,16 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
     let sb = unpack2x16unorm(v.pose.z);
     var stem = P;
     var wiltTip = tip;
-    var slump = 0.;
+    var bow = 0.;
     if w>0.001 {
-        slump = smoothstep(0.,0.96,w);
+        bow = smoothstep(0.,0.65,w);
         let H = max(125.-apex.y,1.);
-        let heightLeft = max(0.05,1.-0.93*pow(slump,1.8));
-        let collapsedY = 125.-(125.-P.y)/heightLeft;
-        let s = clamp((125.-collapsedY)/H,0.,1.);
+        let s = clamp((125.-P.y)/H,0.,1.);
         let sideSign = select(-1.,1.,(v.tile & 1u)!=0u);
-        let sideDroop = sideSign*slump*s*s*28.;
-        stem = vec2f(P.x-sideDroop,collapsedY);
-        let tipH = max(0.,125.-tip.y);
-        wiltTip = vec2f(tip.x+sideSign*slump*28.,125.-tipH*heightLeft);
+        let neckBow = sideSign*bow*s*s*s*6.5;
+        let tipDrop = bow*s*s*4.0;
+        stem = vec2f(P.x-neckBow,P.y-tipDrop);
+        wiltTip = vec2f(tip.x+sideSign*bow*6.5,tip.y+bow*4.0);
     }
     if wr.y==0. { return seedlingInk(stem,vec2f(64.,125.),min(v.growth,0.14),0.,side); }
     if sb.x>0. {
@@ -196,41 +194,61 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
         let middle = smoothstep(0.25,0.86,o);
         let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
         let flare = 0.34+0.66*(0.68*outer+0.32*middle);
-        let wiltScale = max(0.05,sb.x*(1.-0.35*smoothstep(0.2,0.9,w)));
-        let wiltFlare = flare*(1.-0.48*smoothstep(0.15,0.80,w));
+        let dryHead = smoothstep(0.08,0.68,w);
+        let wiltScale = max(0.35,sb.x*(1.-0.28*dryHead));
+        let wiltFlare = flare*(1.-0.42*dryHead);
         let delta = P-wiltTip;
         let head = headSample(v,apex,delta,wiltScale,wiltFlare,twist);
-        let shedding = w>0.25;
+        let shedding = w>0.18;
         if (head & HEAD)!=0u && !(shedding && inkOrgan(head)==4u) {
-            if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) { return head; }
-            if (head & BUD_UNDER)!=0u { return green(3u,107u); }
+            if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) {
+                if w<0.78 || inkOrgan(head)==1u { return head; }
+            }
+            if (head & BUD_UNDER)!=0u && w<0.65 { return green(3u,107u); }
         }
-        // Invert each fall separately so a petal can land on an empty texel.
-        // Adjacent petals share a fall if their baked directions match.
-        if shedding && w<0.82 && sb.y>0. {
+        // Dried petals detach sequentially and blow downwind with gentle tumble.
+        if shedding && w<0.86 && sb.y>0. {
             for (var group=0u; group<4u; group++) {
                 let petalRank = f32(group)/3.;
-                let dropP = smoothstep(0.22+0.32*petalRank,0.82,w);
-                if dropP>0.96 { continue; }
-                let flutter = 3.*dropP*sin(10.*dropP+6.28*dna01(v.tile,group));
-                let fallen = headSample(v,apex,delta-vec2f(flutter,22.*dropP),wiltScale,wiltFlare,twist);
+                let dropP = smoothstep(0.16+0.24*petalRank,0.76+0.10*petalRank,w);
+                if dropP>0.98 { continue; }
+                let phase = 6.28*dna01(v.tile,group);
+                let windDrift = 38.*dropP*dropP + 3.5*dropP*sin(9.*dropP+phase);
+                let liftDrift = 11.*dropP - 4.5*sin(6.*dropP+phase)*dropP;
+                let fallen = headSample(v,apex,delta-vec2f(windDrift,liftDrift),wiltScale*(1.-0.22*dropP),wiltFlare,twist+0.35*dropP);
                 if (fallen & HEAD)!=0u && inkOrgan(fallen)==4u && ((fallen >> 19u) & 3u)==group && inkGate(fallen)<=sb.y {
                     return fallen;
                 }
             }
         }
     }
+    let stemDry = smoothstep(0.68,1.0,w);
     let m = loadPlate(v,stem);
-    if (m & STEM_UNDER)!=0u && stem.y>=tip.y { return green(1u,145u); }
-    if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
+    if stemDry<0.99 {
+        let H = max(125.-apex.y,1.);
+        let s = clamp((125.-stem.y)/H,0.,1.);
+        if s<=1.-stemDry*1.05 {
+            if (m & STEM_UNDER)!=0u && stem.y>=tip.y { return green(1u,145u); }
+            if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
+        }
+    }
     let young = 1.-smoothstep(0.18,0.75,v.growth);
     let dx = stem.x-64.;
+    let leafDry = smoothstep(0.36,0.84,w);
     var leaf = m;
-    if young>0. || slump>0. {
-        let leafSag = slump*abs(dx)*0.45;
-        leaf = loadPlate(v,stem+vec2f(0.30*young*dx,0.40*young*abs(dx)-leafSag));
+    if young>0. || bow>0. {
+        let leafSag = bow*abs(dx)*0.24;
+        let leafCurl = leafDry*dx*0.28;
+        let leafBlow = vec2f(22.*leafDry*leafDry, 6.*leafDry);
+        let q = stem - leafBlow + vec2f(0.30*young*dx + leafCurl, 0.40*young*abs(dx) - leafSag);
+        leaf = loadPlate(v,q);
+        if leaf!=0u && leafDry>0.02 {
+            let edgeDist = clamp(abs(q.x-64.)/44.,0.,1.);
+            if edgeDist > 1.08 - leafDry*1.18 { leaf = 0u; }
+        }
     }
     if leaf!=0u && (leaf & HEAD)==0u && inkOrgan(leaf)!=1u && inkGate(leaf)<=v.growth { return leaf; }
+    if w>0.25 { return 0u; }
     return seedlingInk(stem,tip,v.growth,sb.x,side);
 }
 

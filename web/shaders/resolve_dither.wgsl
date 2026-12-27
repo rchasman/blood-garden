@@ -78,48 +78,93 @@ fn illumination(p: vec2i, key: u32, grain: f32) -> Light {
     }
     return Light(sun,lamp);
 }
-fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
-    let w = worldAt(p);
-    if studio() || !inGarden(w) { return 0u; }
-    let cell = vec2i(w);
-    let index = cell.y*1024+cell.x;
-    let h = pendingGenomes[index].x;
-    let gf = groundField[index];
+struct GroundCell { elev: f32, moist: f32, soil: f32, sun: f32, water: f32, cover: f32, nutrients: f32, flow: vec2f }
+fn readGroundCell(c: vec2i) -> GroundCell {
+    let q = clamp(c, vec2i(0), vec2i(1023, 511));
+    let idx = q.y * 1024 + q.x;
+    let h = pendingGenomes[idx].x;
+    let gf = groundField[idx];
     let elev = h & 255u;
     let moist = (h >> 8u) & 255u;
     let soil = (h >> 16u) & 255u;
     let sun = h >> 24u;
+    let isWater = select(0., 1., moist >= 7u || (moist >= 6u && elev <= 1u));
+    let cover = 1. - f32(gf & 255u) / 7.;
+    let nutrients = f32((gf >> 8u) & 255u) / 255.;
+    let flow = (vec2f(f32((gf >> 16u) & 255u), f32(gf >> 24u)) - 128.) / 64.;
+    return GroundCell(f32(elev), f32(moist), f32(soil), f32(sun), isWater, cover, nutrients, flow);
+}
+fn sampleGround(w: vec2f) -> GroundCell {
+    // Organic multi-scale domain warp breaks 1-cell squares into natural shorelines & scree seams up close.
+    let n1 = vec2f(valueNoise(w * 1.15 + vec2f(3.1, 7.4)), valueNoise(w * 1.15 + vec2f(11.7, 2.3))) - 0.5;
+    let n2 = vec2f(valueNoise(w * 3.7 + vec2f(19.2, 5.8)), valueNoise(w * 3.7 + vec2f(4.6, 13.9))) - 0.5;
+    let warped = w - 0.5 + n1 * 0.55 + n2 * 0.18;
+    let c = vec2i(floor(warped));
+    let f = smoothstep(vec2f(0.), vec2f(1.), fract(warped));
+    let a = readGroundCell(c);
+    let b = readGroundCell(c + vec2i(1, 0));
+    let d = readGroundCell(c + vec2i(0, 1));
+    let e = readGroundCell(c + vec2i(1, 1));
+    let wx0 = 1. - f.x;
+    let wy0 = 1. - f.y;
+    let w00 = wx0 * wy0;
+    let w10 = f.x * wy0;
+    let w01 = wx0 * f.y;
+    let w11 = f.x * f.y;
+    return GroundCell(
+        a.elev * w00 + b.elev * w10 + d.elev * w01 + e.elev * w11,
+        a.moist * w00 + b.moist * w10 + d.moist * w01 + e.moist * w11,
+        a.soil * w00 + b.soil * w10 + d.soil * w01 + e.soil * w11,
+        a.sun * w00 + b.sun * w10 + d.sun * w01 + e.sun * w11,
+        a.water * w00 + b.water * w10 + d.water * w01 + e.water * w11,
+        a.cover * w00 + b.cover * w10 + d.cover * w01 + e.cover * w11,
+        a.nutrients * w00 + b.nutrients * w10 + d.nutrients * w01 + e.nutrients * w11,
+        a.flow * w00 + b.flow * w10 + d.flow * w01 + e.flow * w11
+    );
+}
+fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
+    let w = worldAt(p);
+    if studio() || !inGarden(w) { return 0u; }
+    let g = sampleGround(w);
+    let micro = valueNoise(w * 6.5 + vec2f(2.7, 9.1)) * 0.65 + valueNoise(w * 19.0 + vec2f(8.3, 1.4)) * 0.35;
     let lattice = vec2u(worldPx(p));
     let test = (f32(bayer[(lattice.x & 3u) + (lattice.y & 3u) * 4u]) + 0.5) / 16.;
-    if (moist >= 7u || (moist >= 6u && elev <= 1u)) {
-        var ripple = sin(dot(w,vec2f(1.7,5.3)) + frame.time*2.);
-        let flow = (vec2f(f32((gf >> 16u) & 255u),f32(gf >> 24u))-128.)/64.;
-        let speed = length(flow);
-        if moist==7u && speed>0.05 {
-            let phase = dot(w*frame.pitch,flow/speed)-frame.time*18.*speed;
-            ripple = sin(phase*0.51+1.4*valueNoise(w*0.7));
-            if ripple>0.88 && grain<0.32*light.sun { return 24u; }
+    let shoreline = g.water + (micro - 0.5) * 0.18;
+    if shoreline > 0.50 {
+        let speed = length(g.flow);
+        var ripple = sin(dot(w, vec2f(1.7, 5.3)) + frame.time * 2. + micro * 2.2);
+        if speed > 0.04 {
+            let phase = dot(w * min(frame.pitch, 12.), g.flow / speed) - frame.time * 14. * speed;
+            ripple = sin(phase * 0.55 + 1.8 * valueNoise(w * 0.9) + micro * 1.4);
+            if ripple > 0.84 && grain < 0.36 * light.sun { return 24u; }
         }
-        if test < 0.04 && ripple > 0.65 && light.sun > 0.65 { return 24u; }
-        return select(7u, 1u, test < 0.1875 + 0.055*ripple);
+        if shoreline < 0.60 && grain < (0.60 - shoreline) * 7.5 { return select(1u, 7u, micro > 0.45); }
+        if test < 0.045 && ripple > 0.62 && light.sun > 0.65 { return 24u; }
+        return select(7u, 1u, grain < 0.22 + 0.07 * ripple);
     }
-    let lit = light.lamp*light.lamp;
-    let cover = 1.-f32(gf & 255u)/7.;
-    let nutrients = (gf >> 8u) & 255u;
-    if nutrients>142u && grain<0.025+0.055*f32(nutrients-142u)/113. {
-        if test<0.125 { return 17u; }
-        return select(4u,21u,test<0.40);
+    let lit = light.lamp * light.lamp;
+    let shade = (0.74 * (1. - light.sun) + 0.34 * g.cover) * (1. - 0.74 * light.lamp);
+    if grain < shade * g.cover * 0.52 { return 6u; }
+    if grain < shade { return 0u; }
+    // Damp dark shore band beside rivers and marshes.
+    if shoreline > 0.30 {
+        let wet = smoothstep(0.30, 0.50, shoreline);
+        if grain < wet * 0.65 { return select(1u, 0u, micro < 0.45); }
     }
-    let shade = (0.76*(1.-light.sun)+0.36*cover)*(1.-0.74*light.lamp);
-    if grain<shade*cover*0.55 { return 6u; }
-    if grain<shade { return 0u; }
-    let exposure = f32(soil + sun) - f32(moist) + 0.95*lit;
-    if elev >= 6u {
-        let scree = exposure + 1. + (f32(elev) - 6.) * 5.;
-        return select(4u, 5u, test*16. < clamp(scree, 2., 14.));
+    if g.nutrients > 0.56 {
+        let litter = (g.nutrients - 0.56) / 0.44;
+        if grain < 0.02 + 0.055 * litter * (0.6 + 0.8 * micro) {
+            if test < 0.14 { return 16u; }
+            return select(4u, 15u, micro > 0.58);
+        }
     }
-    if elev == 5u { return select(2u, 3u, test*16. < exposure); }
-    return select(1u, 2u, test*16. < exposure + 3.);
+    // Continuous multi-ink terrain tone from coastal dark humus -> loam -> limestone scree.
+    let exposure = (g.soil + g.sun - g.moist) / 14. + 0.16 * lit;
+    let scree = smoothstep(4.3, 6.8, g.elev + (micro - 0.5) * 0.75);
+    let tone = clamp(0.85 + exposure * 1.15 + scree * 3.15 + (micro - 0.5) * 0.68, 0.25, 4.95);
+    let base = u32(floor(tone));
+    let frac = fract(tone);
+    return min(5u, base + select(0u, 1u, grain < frac));
 }
 // Clear picks only for actual holes. A lit plant can share its paper's ink.
 fn revealPaper(p: vec2i, paper: u32) -> u32 {
@@ -218,7 +263,8 @@ fn flameInk(power: f32, grain: f32) -> u32 {
     return ramp[u32(clamp(power*4.3+grain,0.,4.))];
 }
 fn ashAt(w: vec2f) -> f32 {
-    let x = w - 0.5;
+    let n = vec2f(valueNoise(w * 1.4 + vec2f(5.2, 1.9)), valueNoise(w * 1.4 + vec2f(9.7, 6.4))) - 0.5;
+    let x = w - 0.5 + n * 0.45;
     let c = vec2i(floor(x));
     let f = smoothstep(vec2f(0.), vec2f(1.), fract(x));
     let a00 = f32((fireAt(c) >> 8u) & 255u);
