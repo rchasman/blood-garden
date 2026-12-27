@@ -10,7 +10,7 @@ function render(synth, metrics, length = rate) {
   synth.update(metrics);
   const samples = new Float32Array(length);
   synth.render(samples);
-  expect(samples.every(x => Number.isFinite(x) && Math.abs(x) <= 0.55)).toBe(true);
+  expect(samples.every(x => Number.isFinite(x) && Math.abs(x) <= 0.30)).toBe(true);
   return samples;
 }
 
@@ -57,8 +57,8 @@ for (const [name, index, bands] of [
     const metrics = silent.with(index, 1);
     render(synth, metrics);
     const samples = render(synth, metrics);
-    expect(rms(samples)).toBeGreaterThan(0.01);
-    expect(rms(samples)).toBeLessThan(0.32);
+    expect(rms(samples)).toBeGreaterThan(0.002);
+    expect(rms(samples)).toBeLessThan(0.16);
     for (const [low, high] of bands) {
       expect(power(samples, low, high)).toBeGreaterThan(5 * power(samples, 3400, 3600));
     }
