@@ -1,0 +1,268 @@
+namespace blood_engine
+
+@export("eng_constants")
+pub fn eng_constants(mut out: [u32]) {
+    out[0] = VOCAB_SIZE.to_u32()
+    out[1] = NUM_GENERA.to_u32()
+    out[2] = Layout.new(VOCAB_SIZE).total.to_u32()
+    out[3] = (NUM_GENERA * NUM_TRAITS).to_u32()
+    out[4] = PLANT_COUNT.to_u32()
+    out[5] = 44000
+    out[6] = 32000
+}
+
+@export("eng_init_masks")
+pub fn eng_init_masks(mut masks: [u16]) {
+    let values = build_genus_masks()
+    for i in 0..values.len() { masks[i] = values[i] }
+}
+
+@export("eng_init_weights")
+pub fn eng_init_weights(seed: u32, mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) {
+    let rng = Rng.new(seed.to_u64())
+    let values = init_params(Layout.new(VOCAB_SIZE), mut rng)
+    for i in 0..values.len() {
+        weights[i] = values[i]
+        adam_m[i] = 0.0
+        adam_v[i] = 0.0
+    }
+}
+
+@export("eng_gen_corpus")
+pub fn eng_gen_corpus(seed: u32, num_docs: u32, mode: u32, mut corpus_out: [u8]) -> u32 {
+    let selection: SelectionMode = match mode {
+        1 => .PollinatorLoss,
+        2 => .AlpineRadiation,
+        3 => .WetlandSurge,
+        4 => .MeadowFire,
+        _ => .Balanced,
+    }
+    generate_botanical_corpus(seed.to_u64(), num_docs.to_u64(), selection, mut corpus_out)
+    num_docs
+}
+
+@export("eng_breed_corpus")
+pub fn eng_breed_corpus(garden: [u8], cx: f32, cy: f32, radius: f32, seed: u32, num_docs: u32,
+                        mut corpus_out: [u8], mut focus_out: [u8]) -> u32 {
+    let living = harvest(garden, cx, cy, radius.clamp(4.0, 80.0))
+    brush_corpus(garden, living, seed.to_u64(), num_docs.to_u64(), mut corpus_out)
+    let name = breed_focus(garden, living)
+    for i in 0..name.len() { focus_out[i] = name.byte(i) }
+    name.len().to_u32()
+}
+
+priv fn read_row(corpus: [u8], row: u64) -> [u64; 16] {
+    let tokens = [BOS; 16]
+    for j in 0..15u64 { tokens[j + 1] = corpus[row * 15 + j].to_u64() }
+    tokens
+}
+
+@export("eng_train_steps")
+pub fn eng_train_steps(corpus: [u8], num_docs: u32, start_step: u32, num_steps: u32, total_steps: u32,
+                       mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) -> f32 {
+    if num_docs == 0 || start_step >= total_steps || num_steps == 0 { return 0.0 }
+    let trainer = Trainer.new(VOCAB_SIZE)
+    let first = start_step.to_u64()
+    let total = total_steps.to_u64()
+    let loss = 0.0f32
+    for step in first..std.num.min(first + num_steps.to_u64(), total) {
+        let row = step * 2 % num_docs.to_u64()
+        let a = read_row(corpus, row)
+        let b = read_row(corpus, (row + 1) % num_docs.to_u64())
+        let loss_a = trainer.loss_masked(a, FORCED_PREFIX, weights)
+        trainer.backward_masked(a, FORCED_PREFIX, weights)
+        let loss_b = trainer.step_botanical(b, step, total, mut weights, mut adam_m, mut adam_v)
+        let mean = (loss_a + loss_b) * 0.5
+        if step == first { loss = mean } else { loss += (mean - loss) / 128.0 }
+    }
+    loss
+}
+
+@export("eng_decode_chunk")
+pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32, count: u32,
+                        climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
+                        bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let alive = 0u32
+    for i in 0..count.to_u64() {
+        let slot = start_slot.to_u64() + i
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
+        let water = overrides[slot * 4 + 1] == 7
+        let u = spatial_genus_u(x, y, drift_seed.to_u64(), 0.72)
+        let rng = Rng.new(flora_hash(x, y, drift_seed.to_u64()))
+        let at = i * 16
+        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, enforce_masks != 0,
+            generation.to_u8(), mut out_garden[at..at + 16], if water { .Some(AQUATIC[..]) } else { .None })
+        if (water && is_open_water(x, y)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
+        if out_garden[at + 15] != 0 { alive += 1 }
+    }
+    alive
+}
+
+@export("eng_unmasked_legality")
+pub fn eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> f32 {
+    if samples == 0 { return 0.0 }
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let cells = Rng.new(0x5eedcafe)
+    let record = [0u8; 16]
+    let legal = 0u32
+    for _ in 0..samples {
+        let slot = cells.next() % PLANT_COUNT
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let habitat = transect_habitat(x, y, 0.0, 0)
+        let u = spatial_genus_u(x, y, seed.to_u64(), 0.72)
+        let rng = Rng.new(flora_hash(x, y, seed.to_u64()))
+        if decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, false, 1, mut record) { legal += 1 }
+    }
+    100.0 * legal.to_f32() / samples.to_f32()
+}
+
+@export("eng_clear_sim")
+pub fn eng_clear_sim(mut overrides: [u8], mut fire_buf: [u8]) {
+    for b in mut overrides { b = 255 }
+    for b in mut fire_buf { b = 0 }
+}
+
+fn put_word(mut out: [u8], at: u64, value: u32) {
+    for i in 0..4u64 { out[at + i] = ((value >> (8 * i).to_u32()) & 255).to_u8() }
+}
+
+@export("eng_spring")
+pub fn eng_spring(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
+                  weights: [f32], masks: [u16], mut overrides: [u8], mut fire_buf: [u8],
+                  mut garden: [u8], mut packet_out: [u8]) -> u32 {
+    let c = trace_spring(cx, cy, overrides)
+    let count = c.slots.len()
+    put_word(mut packet_out, 0, 0x54504742)
+    put_word(mut packet_out, 4, count.to_u32())
+    put_word(mut packet_out, 8, (count * 15).to_u32())
+    put_word(mut packet_out, 12, 1)
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    for i in 0..count {
+        let slot = c.slots[i].to_u64()
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
+        let band = c.bands[slot]
+        if band >= 3 {
+            habitat[1] = 7
+            habitat[3] = 6
+            quench(mut fire_buf, slot)
+        } else if band == 2 {
+            habitat[1] = 6
+        } else {
+            habitat[1] = std.num.max(habitat[1], 5u8)
+        }
+        for k in 0..4u64 { overrides[slot * 4 + k] = habitat[k] }
+        let rng = Rng.new(flora_hash(x, y, generation.to_u64()))
+        let u = rng.uniform().to_f32()
+        let at = slot * 16
+        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, true,
+            std.num.max(generation.to_u8(), 1u8), mut garden[at..at + 16],
+            if habitat[1] == 7 { .Some(AQUATIC[..]) } else { .None })
+        assert legal
+        if habitat[1] == 7 && is_open_water(x, y) { garden[at + 15] = 0 }
+        if fire_buf[slot * 5 + 4] == 2 {
+            fire_buf[slot * 5 + 4] = 3
+            fire_buf[slot * 5] = 0
+        }
+        let offset = 16 + i * 20
+        put_word(mut packet_out, offset, c.slots[i])
+        for k in 0..16u64 { packet_out[offset + 4 + k] = garden[at + k] }
+    }
+    (16 + count * 20).to_u32()
+}
+
+@export("eng_fire_ignite")
+pub fn eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8]) -> u32 {
+    let f = FireSim.scan(fire_buf)
+    let r = std.num.clamp(radius, 2.0, 28.0)
+    let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
+    let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
+    let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
+    let y1 = std.num.clamp(cy + r + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
+    let before = f.active.len()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x.to_f32() - cx
+            let dy = y.to_f32() - cy
+            let d2 = dx * dx + dy * dy
+            let slot = y * WORLD_W + x
+            if d2 > r * r || fire_buf[slot * 5 + 4] != 0 || f.active.len() >= FIRE_LIMIT { continue }
+            let props = cell_fire_props(garden[slot * 16..slot * 16 + 16])
+            if !props.2 && props.1 == 0 { continue }
+            f.activate(mut fire_buf, slot, props.0, if props.2 { 240 } else { 0 }, d2 > r * r * 0.64)
+            write_cell(fire_buf, slot, 0, mut packet_out, f.active.len() - before - 1)
+        }
+    }
+    fire_header(mut packet_out, f.active.len() - before, 0, f.active.len())
+}
+
+@export("eng_fire_step")
+pub fn eng_fire_step(dt: f32, wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
+                     overrides: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8], mut tokens_out: [u32]) -> u32 {
+    let f = FireSim.scan(fire_buf)
+    let ticks = (dt.clamp(0.0, 0.5) * 40.0).round().to_u8()
+    tokens_out[0] = 0
+    if ticks == 0 { return fire_header(mut packet_out, 0, 0, f.active.len()) }
+    let wx = std.num.clamp(wind_x, -8.0, 8.0)
+    let wy = std.num.clamp(wind_y, -8.0, 8.0)
+    let before = f.active.len()
+    let seeds = Vec.new<u32>()
+    for i in 0..before {
+        let slot = f.active[i].to_u64()
+        let flags = 0u8
+        match fire_buf[slot * 5 + 4] {
+            4 => {
+                fire_buf[slot * 5 + 2] -= std.num.min(fire_buf[slot * 5 + 2], ticks * 8)
+                if fire_buf[slot * 5 + 2] == 0 { fire_buf[slot * 5 + 4] = 0 }
+            },
+            1 => {
+                if f.active.len() < FIRE_LIMIT { f.spread(mut fire_buf, slot, ticks.to_f32() / 40.0, wx, wy, garden) }
+                fire_buf[slot * 5 + 3] -= std.num.min(fire_buf[slot * 5 + 3], ticks * 4)
+                if fire_buf[slot * 5 + 3] == 0 {
+                    flags = 1
+                    garden[slot * 16 + 15] = 0
+                    fire_buf[slot * 5 + 4] = 2
+                    fire_buf[slot * 5] = 55
+                    fire_buf[slot * 5 + 1] = 245
+                } else {
+                    fire_buf[slot * 5 + 1] += std.num.min(240 - fire_buf[slot * 5 + 1], ticks * 5)
+                    fire_buf[slot * 5] = 196 + (f.rng.next() % 60).to_u8()
+                }
+            },
+            2 => {
+                fire_buf[slot * 5] -= std.num.min(fire_buf[slot * 5], ticks * 2)
+                fire_buf[slot * 5 + 1] -= ticks
+                if fire_buf[slot * 5 + 1] < 95 {
+                    // Keep excess cells at the threshold until the next decoder batch.
+                    if seeds.len() < PIONEERS_PER_STEP {
+                        seeds.push(slot.to_u32())
+                        fire_buf[slot * 5 + 4] = 3
+                    } else {
+                        fire_buf[slot * 5 + 1] = 95
+                    }
+                }
+            },
+            3 => {
+                fire_buf[slot * 5 + 1] -= std.num.min(fire_buf[slot * 5 + 1], ticks)
+                if fire_buf[slot * 5 + 1] == 0 { fire_buf[slot * 5 + 4] = 0 }
+            },
+            _ => {},
+        }
+        write_cell(fire_buf, slot, flags, mut packet_out, i)
+    }
+    let kept = 0u64
+    for i in 0..f.active.len() {
+        let slot = f.active[i].to_u64()
+        if i >= before { write_cell(fire_buf, slot, 0, mut packet_out, i) }
+        if fire_buf[slot * 5 + 4] != 0 { kept += 1 }
+    }
+    let at = 16 + f.active.len() * 8
+    f.pioneers(seeds, generation, weights, masks, overrides, mut garden, mut packet_out[at..])
+    tokens_out[0] = (seeds.len() * 15).to_u32()
+    fire_header(mut packet_out, f.active.len(), seeds.len(), kept)
+}

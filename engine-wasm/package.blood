@@ -1,0 +1,18 @@
+Package {
+    name: "blood_engine"
+    src: "src"
+    ffi: Ffi { symbols: [
+        "eng_constants",
+        "eng_init_masks",
+        "eng_init_weights",
+        "eng_gen_corpus",
+        "eng_breed_corpus",
+        "eng_train_steps",
+        "eng_decode_chunk",
+        "eng_unmasked_legality",
+        "eng_spring",
+        "eng_fire_ignite",
+        "eng_fire_step",
+        "eng_clear_sim"
+    ] }
+}

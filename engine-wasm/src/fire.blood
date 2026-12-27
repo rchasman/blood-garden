@@ -1,0 +1,126 @@
+namespace blood_engine
+
+const FIRE_LIMIT: u64 = 16000
+const PIONEERS_PER_STEP: u64 = 64
+
+struct FireSim { active: Vec<u32>, rng: Rng }
+
+fn FireSim.scan(buf: [u8]) -> FireSim {
+    let active = Vec.with_capacity<u32>(FIRE_LIMIT)
+    let seed = 0xf1ae5eedu64
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 5
+        if buf[at + 4] == 0 { continue }
+        active.push(slot.to_u32())
+        seed ^= flora_hash(slot, buf[at].to_u64(), buf[at + 1].to_u64())
+    }
+    FireSim { active: move active, rng: Rng.new(seed) }
+}
+
+pub fn cell_fire_props(g: [u8]) -> (u8, u8, bool, bool) {
+    let elev = g[0]
+    let moist = g[1]
+    let stature = g[14]
+    if moist == 7 || (moist == 6 && elev <= 1) || g[6] == 13 { return (0, 0, true, false) }
+    if g[15] == 0 { return (0, 0, false, false) }
+    if elev >= 6 { return (35 + stature * 2, 45, false, false) }
+    if g[6] == 14 || g[10] == 11 { return (80 + stature * 4, 55, false, false) }
+    if g[5] == 12 && g[6] == 10 { return (230, 210, false, true) }
+    if moist <= 3 { return (135 + stature * 6, 225, false, false) }
+    let flammability = std.num.clamp(150 - moist.to_i32() * 22, 25, 135)
+    (110 + stature * 5, flammability.to_u8(), false, false)
+}
+
+fn fire_header(mut packet: [u8], cells: u64, seeds: u64, active: u64) -> u32 {
+    put_word(mut packet, 0, 0x52464742)
+    put_word(mut packet, 4, cells.to_u32())
+    put_word(mut packet, 8, seeds.to_u32())
+    put_word(mut packet, 12, active.to_u32())
+    (16 + cells * 8 + seeds * 20).to_u32()
+}
+
+fn write_cell(buf: [u8], slot: u64, flags: u8, mut packet: [u8], index: u64) {
+    let at = 16 + index * 8
+    put_word(mut packet, at, slot.to_u32())
+    for k in 0..3u64 { packet[at + 4 + k] = buf[slot * 5 + k] }
+    packet[at + 7] = flags
+}
+
+fn FireSim.activate(mut f: FireSim, mut buf: [u8], slot: u64, biomass: u8, steam: u8, scorch: bool) {
+    f.active.push(slot.to_u32())
+    if steam > 0 {
+        buf[slot * 5 + 2] = steam
+        buf[slot * 5 + 4] = 4
+    } else {
+        buf[slot * 5 + 3] = biomass
+        buf[slot * 5] = if scorch { 90 + (f.rng.next() % 61).to_u8() } else { 230 + (f.rng.next() % 26).to_u8() }
+        buf[slot * 5 + 1] = 60
+        buf[slot * 5 + 4] = 1
+    }
+}
+
+fn quench(mut buf: [u8], slot: u64) {
+    if buf[slot * 5] == 0 { return }
+    buf[slot * 5] = 0
+    buf[slot * 5 + 3] = 0
+    buf[slot * 5 + 1] = 0
+    buf[slot * 5 + 2] = 230
+    buf[slot * 5 + 4] = 4
+}
+
+priv fn FireSim.spark(mut f: FireSim, mut buf: [u8], x: i32, y: i32, chance: f32, steam: u8, garden: [u8]) {
+    if x < 0 || y < 0 || x >= WORLD_W.to_i32() || y >= WORLD_H.to_i32() { return }
+    let slot = y.to_u64() * WORLD_W + x.to_u64()
+    if buf[slot * 5 + 4] != 0 || f.active.len() >= FIRE_LIMIT { return }
+    let props = cell_fire_props(garden[slot * 16..slot * 16 + 16])
+    if props.2 {
+        f.activate(mut buf, slot, 0, steam, false)
+    } else if props.1 > 0 && f.rng.uniform().to_f32() < chance * props.1.to_f32() {
+        f.activate(mut buf, slot, props.0, 0, true)
+    }
+}
+
+fn FireSim.spread(mut f: FireSim, mut buf: [u8], slot: u64, seconds: f32, wx: f32, wy: f32, garden: [u8]) {
+    let x = (slot % WORLD_W).to_i32()
+    let y = (slot / WORLD_W).to_i32()
+    let chance = seconds * buf[slot * 5].to_f32() * (1.6 / 65025.0)
+    for dy in -1i32..=1i32 {
+        for dx in -1i32..=1i32 {
+            if dx == 0 && dy == 0 { continue }
+            let boost = 1.0 + (dx.to_f32() * wx + dy.to_f32() * wy).max(0.0) * 0.85
+            f.spark(mut buf, x + dx, y + dy, chance * boost, 220, garden)
+        }
+    }
+    let speed = wx.abs().max(wy.abs())
+    if speed == 0.0 { return }
+    let conifer = cell_fire_props(garden[slot * 16..slot * 16 + 16]).3
+    if !conifer && buf[slot * 5] <= 220 { return }
+    let rate = if conifer { 1.5f32 } else { 0.35f32 }
+    if f.rng.uniform().to_f32() >= seconds * rate { return }
+    let distance = 2.0 + (f.rng.next() % 4).to_f32()
+    let dx = (wx / speed * distance).round().to_i32()
+    let dy = (wy / speed * distance).round().to_i32()
+    f.spark(mut buf, x + dx, y + dy, 1.0 / 255.0, 230, garden)
+}
+
+fn FireSim.pioneers(mut f: FireSim, slots: [u32], generation: u32, weights: [f32], masks: [u16],
+                     overrides: [u8], mut garden: [u8], mut packet: [u8]) {
+    if slots.is_empty() { return }
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let next = if generation == 255 { 1u8 } else { generation.to_u8() + 1 }
+    for i in 0..slots.len() {
+        let id = slots[i]
+        let slot = id.to_u64()
+        let at = slot * 16
+        let habitat: [u8; 4] = if overrides[slot * 4] != 255 {
+            slot_habitat(overrides, slot)
+        } else {
+            [garden[at], garden[at + 1], std.num.min(7u8, garden[at + 2] + 1), 7]
+        }
+        let u = f.rng.uniform().to_f32()
+        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut f.rng, true, next, mut garden[at..at + 16])
+        assert legal
+        put_word(mut packet, i * 20, id)
+        for k in 0..16u64 { packet[i * 20 + 4 + k] = garden[at + k] }
+    }
+}

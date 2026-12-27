@@ -1,0 +1,89 @@
+namespace blood_engine
+
+const MODEL_SEED: u64 = 123456
+const DRIFT_SEED: u64 = 0xc0a57a1
+const INV_TEMP: f32 = 1.0 / 0.40
+
+fn slot_habitat(habitats: [u8], slot: u64) -> [u8; 4] {
+    let at = slot * 4
+    [habitats[at], habitats[at + 1], habitats[at + 2], habitats[at + 3]]
+}
+
+fn effective_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64, overrides: [u8]) -> [u8; 4] {
+    let slot = y * WORLD_W + x
+    if overrides[slot * 4] == 255 { return transect_habitat(x, y, climate_shift_c, canopy_shade) }
+    slot_habitat(overrides, slot)
+}
+
+fn brush_slots(cx: f32, cy: f32, r: f32) -> Vec<u32> {
+    let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
+    let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
+    let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
+    let y1 = std.num.clamp(cy + r + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
+    let slots = Vec.with_capacity<u32>((x1 - x0) * (y1 - y0))
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x.to_f32() - cx
+            let dy = y.to_f32() - cy
+            if dx * dx + dy * dy <= r * r { slots.push((y * WORLD_W + x).to_u32()) }
+        }
+    }
+    slots
+}
+
+fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
+    let r = radius
+    let living = Vec.new<u32>()
+    while true {
+        living.clear()
+        for id in brush_slots(cx, cy, r) {
+            if garden[id.to_u64() * 16 + 15] != 0 { living.push(id) }
+        }
+        if living.len() >= 8 || r >= (WORLD_W + WORLD_H).to_f32() { break }
+        r *= 2.0
+    }
+    living
+}
+
+fn breed_focus(garden: [u8], living: [u32]) -> str {
+    if living.is_empty() { return "" }
+    let counts = Vec.filled<u64>(NUM_GENERA, 0)
+    let best = 0u64
+    for id in living {
+        let genus = garden[id.to_u64() * 16 + 4].to_u64() - GENUS_OFFSET
+        counts[genus] += 1
+        if counts[genus] > counts[best] { best = genus }
+    }
+    genus_name(best)
+}
+
+fn brush_corpus(garden: [u8], living: [u32], seed: u64, count: u64, mut docs: [u8]) {
+    generate_botanical_corpus(seed, count, .Balanced, mut docs)
+    if living.is_empty() { return }
+    let masks = build_genus_masks()
+    let rng = Rng.new(seed)
+    let donor = Vec.filled<u64>(VOCAB_SIZE, PLANT_COUNT)
+    let remaining = count * 70 / 100
+    for row in 0..count {
+        if rng.next() % (count - row) >= remaining { continue }
+        remaining -= 1
+        let slot = living[rng.next() % living.len()].to_u64()
+        let at = slot * 16
+        let genus = garden[at + 4].to_u64()
+        let partner = donor[genus]
+        donor[genus] = slot
+        for j in 0..5u64 { docs[row * 15 + j] = garden[at + j] }
+        for k in 0..NUM_TRAITS {
+            let cross = partner != PLANT_COUNT && rng.next() % 4 == 0
+            let parent = if cross { partner } else { slot }
+            let trait_value = garden[parent * 16 + 5 + k]
+            if k >= 8 && rng.next() % 4 == 0 {
+                let delta = if rng.next() % 2 == 0 { 1i32 } else { -1i32 }
+                let variant = std.num.clamp(trait_value.to_i32() + delta, 0, 15).to_u8()
+                let mask = masks[(genus - GENUS_OFFSET) * NUM_TRAITS + k]
+                if permits_trait(mask, variant.to_u64()) { trait_value = variant }
+            }
+            docs[row * 15 + 5 + k] = trait_value
+        }
+    }
+}

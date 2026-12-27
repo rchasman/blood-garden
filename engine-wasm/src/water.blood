@@ -1,0 +1,92 @@
+namespace blood_engine
+
+const SPRING_LIMIT: u64 = 28000
+// Iris, Salicornia, Nymphaea, Typha, Eriophorum, Nelumbo.
+const AQUATIC: [u64; 6] = [30, 45, 72, 73, 74, 104]
+
+fn terrain_height(x: f32, y: f32) -> f32 {
+    let t = x / 1023.0
+    let valley = (0.016 * x + 0.031 * y).sin() + 0.4 * (0.036 * x - 0.053 * y).sin()
+    2400.0 * t + t * (1.0 - t) * 245.0 * valley
+}
+
+struct Corridor { slots: Vec<u32>, bands: Vec<u8> }
+
+// Resolve overlaps before changing terrain, so the flow only joins older channels.
+priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8]) {
+    let outer = r + 6.5
+    let x0 = (x - outer).max(0.0).to_u64()
+    let y0 = (y - outer).max(0.0).to_u64()
+    let x1 = (x + outer + 1.0).min(WORLD_W.to_f32()).to_u64()
+    let y1 = (y + outer + 1.0).min(WORLD_H.to_f32()).to_u64()
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let slot = row * WORLD_W + col
+            if channel[slot * 4 + 1] == 7 { continue }
+            let dx = col.to_f32() - x
+            let dy = row.to_f32() - y
+            let d = (dx * dx + dy * dy).sqrt()
+            if d > outer { continue }
+            let band = if d <= r * 0.72 { 4u8 } else if d <= r { 3u8 } else if d <= r + 3.0 { 2u8 } else { 1u8 }
+            if c.bands[slot] == 0 {
+                if c.slots.len() == SPRING_LIMIT { return }
+                c.slots.push(slot.to_u32())
+            }
+            c.bands[slot] = std.num.max(c.bands[slot], band)
+        }
+    }
+}
+
+fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
+    let c = Corridor { slots: Vec.with_capacity<u32>(SPRING_LIMIT), bands: Vec.filled<u8>(PLANT_COUNT, 0) }
+    let x = cx.clamp(0.0, WORLD_W.to_f32() - 1.0)
+    let y = cy.clamp(0.0, WORLD_H.to_f32() - 1.0)
+    let seed = (flora_hash(x.to_u64(), y.to_u64(), DRIFT_SEED) % 6283).to_f32() * 0.001
+    let vx = -1.0f32
+    let vy = 0.0f32
+    let forks = 0u64
+    let fork_age = 0u64
+    let side = 1.0f32
+    for step in 0..1200u64 {
+        let slot = y.round().to_u64() * WORLD_W + x.round().to_u64()
+        if channel[slot * 4 + 1] == 7 || c.slots.len() == SPRING_LIMIT { break }
+        let gx = (terrain_height(x - 1.0, y) - terrain_height(x + 1.0, y)) * 0.5
+        let gy = (terrain_height(x, y - 1.0) - terrain_height(x, y + 1.0)) * 0.5
+        let slope = (gx * gx + gy * gy).sqrt()
+        let phase = step.to_f32() * 0.055 + seed
+        let bend = phase.sin() * 0.35
+        let flat = 1.0 - std.f32.smoothstep(1.1, 2.55, slope)
+        let flow = std.f32.smoothstep(0.0, (cx - 24.0).max(1.0), cx - x)
+        let radius = 1.2 + flow * (2.6 + 1.5 * flat * phase.cos().abs())
+        c.mark(x, y, radius, channel)
+        if x <= 24.0 { break }
+        // A side arm diverges on a flat reach and converges as the bar narrows.
+        if fork_age == 0 && forks < 2 && x < 570.0 - forks.to_f32() * 290.0 && x > 135.0 && flat > 0.38 {
+            fork_age = 1
+            forks += 1
+            side = if y < 32.0 || (y < 480.0 && gy < 0.0) { 1.0 } else { -1.0 }
+        }
+        if fork_age > 0 {
+            let spread = (fork_age.to_f32() * std.f32.PI / 110.0).sin()
+            let arm_y = (y + side * spread * spread * 16.0).clamp(0.0, WORLD_H.to_f32() - 1.0)
+            let arm_slot = arm_y.round().to_u64() * WORLD_W + x.round().to_u64()
+            if channel[arm_slot * 4 + 1] == 7 { fork_age = 0 } else {
+                c.mark(x, arm_y, radius * 0.6, channel)
+                fork_age = (fork_age + 1) % 110
+            }
+        }
+        let edge = (1.0 - std.f32.smoothstep(0.0, 24.0, y)) - std.f32.smoothstep(487.0, 511.0, y)
+        vx = 0.72 * vx + 0.28 * gx / slope
+        vy = 0.72 * vy + 0.28 * (gy / slope + bend + edge)
+        let speed = (vx * vx + vy * vy).sqrt()
+        vx /= speed
+        vy /= speed
+        x += vx
+        y = (y + vy).clamp(0.0, WORLD_H.to_f32() - 1.0)
+    }
+    c
+}
+
+fn is_open_water(x: u64, y: u64) -> bool {
+    flora_hash(x, y, MODEL_SEED) % 100 < 78
+}

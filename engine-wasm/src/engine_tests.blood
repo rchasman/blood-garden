@@ -1,0 +1,52 @@
+namespace blood_engine
+
+test "worker buffer sizes and training defaults" {
+    let out = [0u32; 7]
+    eng_constants(mut out)
+    assert out[0] == 129 && out[1] == 112 && out[2] == 7456 && out[3] == 1120
+    assert out[4] == 524288 && out[5] == 44000 && out[6] == 32000
+}
+
+test "packed training rows contain legal traits in every selection mode" {
+    let masks = [0u16; 1120]
+    eng_init_masks(mut masks)
+    assert masks[0] == 2 && masks[302] == 2048 && masks[454] == 32
+    let docs = [255u8; 1500]
+    for mode in 0..5u32 {
+        assert eng_gen_corpus(123456, 100, mode, mut docs) == 100
+        for i in 0..100u64 {
+            let at = i * 15
+            for j in 0..4u64 { assert docs[at + j] < 8 }
+            let genus = docs[at + 4].to_u64()
+            assert genus >= 16 && genus < 128
+            for k in 0..10u64 {
+                let trait_id = docs[at + 5 + k].to_u16()
+                assert trait_id < 16 && (masks[(genus - 16) * 10 + k] & (1u16 << trait_id)) != 0
+            }
+        }
+    }
+}
+
+test "worker boundaries preserve slot seeds and write local records" {
+    let masks = [0u16; 1120]
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let terrain = [255u8; 32]
+    let whole = [0u8; 128]
+    let part = [0u8; 64]
+    eng_init_masks(mut masks)
+    assert eng_decode_chunk(weights, masks, terrain, 0, 8, 0.0, 0, 3, 42, 1, 0, mut whole) == 8
+    assert eng_decode_chunk(weights, masks, terrain, 4, 4, 0.0, 0, 3, 42, 1, 0, mut part) == 4
+    for i in 0..64u64 { assert part[i] == whole[i + 64] }
+}
+
+test "fire sends heat and steam in separate BGFR cells" {
+    let fire = Vec.filled<u8>(524288 * 5, 0)
+    let garden = Vec.filled<u8>(524288 * 16, 0)
+    let packet = [0u8; 32]
+    garden[15] = 1
+    garden[17] = 7
+    assert eng_fire_ignite(0.0, 0.0, 2.0, mut fire, mut garden, mut packet) == 32
+    assert packet[0] == 66 && packet[1] == 71 && packet[2] == 70 && packet[3] == 82
+    assert packet[4] == 2 && packet[12] == 2
+    assert packet[20] >= 230 && packet[24] == 1 && packet[28] == 0 && packet[30] == 240
+}

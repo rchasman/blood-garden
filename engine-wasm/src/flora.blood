@@ -1,0 +1,633 @@
+namespace blood_engine
+
+pub const WORLD_W: u64 = 1024
+pub const WORLD_H: u64 = 512
+pub const PLANT_COUNT: u64 = 524288
+
+fn genus_name(index: u64) -> str {
+    let names: Vec<str> = [
+        "Leucanthemum", "Centaurea", "Achillea", "Dactylorhiza", "Ophrys", "Orchis", "Rosa",
+        "Geum", "Potentilla", "Ranunculus", "Aquilegia", "Aconitum", "Lilium", "Fritillaria",
+        "Gagea", "Trifolium", "Lotus", "Vicia", "Daucus", "Heracleum", "Eryngium",
+        "Cardamine", "Draba", "Cakile", "Salvia", "Thymus", "Prunella", "Papaver",
+        "Corydalis", "Glaucium", "Iris", "Crocus", "Gladiolus", "Festuca", "Briza",
+        "Nardus", "Silene", "Dianthus", "Stellaria", "Gentiana", "Centaurium", "Gentianella",
+        "Campanula", "Phyteuma", "Jasione", "Salicornia", "Beta", "Atriplex", "Pinus",
+        "Picea", "Larix", "Quercus", "Fagus", "Castanea", "Betula", "Alnus",
+        "Corylus", "Calluna", "Erica", "Rhododendron", "Dryopteris", "Polystichum", "Asplenium",
+        "Equisetum", "Sphagnum", "Polytrichum", "Hylocomium", "Drosera", "Pinguicula", "Sempervivum",
+        "Sedum", "Rhodiola", "Nymphaea", "Typha", "Eriophorum", "Digitalis", "Allium",
+        "Narcissus", "Primula", "Cyclamen", "Protea", "Banksia", "Strelitzia", "Heliconia",
+        "Passiflora", "Lamprocapnos", "Zantedeschia", "Anthurium", "Spathiphyllum", "Hydrangea", "Agapanthus",
+        "Dahlia", "Zinnia", "Helianthus", "Tagetes", "Paeonia", "Camellia", "Magnolia",
+        "Cypripedium", "Nepenthes", "Sarracenia", "Dionaea", "Fuchsia", "Hibiscus", "Nelumbo",
+        "Ipomoea", "Wisteria", "Lupinus", "Delphinium", "Kniphofia", "Antirrhinum", "Monstera",
+    ]
+    names[index].clone()
+}
+
+/// Inclusive habitat bands, followed by the canonical phenotype and two optional morphs.
+pub struct SpeciesSpec {
+    genus_id: u64, epithet: str,
+    elev: [u8; 2], moist: [u8; 2], soil: [u8; 2], light: [u8; 2],
+    traits: [u8; 10], alt_pigment: u8, alt_pattern: u8
+}
+
+// Reject erroneous accessions at the source, before their colours can enter
+// either the training set or the genus union. Betalains exclude anthocyanins.
+fn flora_pigment_legal(genus: u64, pigment: u8) -> bool {
+    if genus >= 45 && genus <= 47 { pigment <= 2 || pigment == 7 } else { pigment <= 6 }
+}
+
+fn taxon(genus_id: u64, move epithet: str,
+         elev: [u8; 2], moist: [u8; 2], soil: [u8; 2], light: [u8; 2],
+         traits: [u8; 10], alt_pigment: u8, alt_pattern: u8) -> SpeciesSpec
+    requires flora_pigment_legal(genus_id, traits[6]) && flora_pigment_legal(genus_id, alt_pigment) {
+    SpeciesSpec { genus_id, epithet, elev, moist, soil, light, traits, alt_pigment, alt_pattern }
+}
+
+// Ellenberg-style envelopes, not raw indicator scores. Traits use the nearest
+// available SPEC class (e.g. class 8 for the many stamens of a poppy).
+// Each row: genus, epithet, E/F/R/L, ten tokens, alternate colour, pattern.
+pub fn flora_species() -> Vec<SpeciesSpec> {
+    let s = Vec.with_capacity<SpeciesSpec>(260)
+    s.push(taxon(0, "vulgare", [0,5], [2,5], [3,6], [5,7], [1,4,8,0,4,13,1,9,8,7], 1,9))
+    s.push(taxon(0, "adustum", [3,7], [1,4], [4,7], [5,7], [1,4,8,0,4,2,1,9,10,6], 1,9))
+    s.push(taxon(1, "cyanus", [0,4], [1,4], [2,6], [6,7], [1,4,7,0,0,1,5,3,9,10], 4,2))
+    s.push(taxon(1, "jacea", [0,5], [2,5], [3,7], [4,7], [1,4,7,0,0,1,4,1,11,9], 1,2))
+    s.push(taxon(1, "scabiosa", [0,5], [1,3], [5,7], [5,7], [1,4,7,0,0,13,4,2,11,10], 4,1))
+    s.push(taxon(2, "millefolium", [0,6], [1,5], [2,7], [4,7], [8,4,8,0,0,5,1,9,10,9], 4,0))
+    s.push(taxon(2, "ptarmica", [0,5], [4,7], [1,5], [4,7], [8,4,8,0,0,2,1,9,11,10], 1,0))
+    s.push(taxon(2, "moschata", [5,7], [0,4], [0,4], [5,7], [8,4,8,0,0,5,1,9,12,4], 1,0))
+
+    s.push(taxon(3, "maculata", [0,6], [3,6], [0,4], [3,7], [5,5,5,1,0,1,4,6,9,8], 1,7))
+    s.push(taxon(3, "majalis", [0,6], [5,7], [3,7], [4,7], [5,5,5,1,0,1,4,7,7,8], 1,6))
+    s.push(taxon(3, "incarnata", [0,5], [5,7], [4,7], [5,7], [5,5,5,1,0,1,4,5,8,9], 1,6))
+    s.push(taxon(4, "apifera", [0,4], [1,4], [5,7], [5,7], [4,5,5,1,4,1,6,10,8,8], 4,7))
+    s.push(taxon(4, "insectifera", [0,5], [2,5], [5,7], [3,7], [4,5,5,1,4,1,6,10,7,7], 6,10))
+    s.push(taxon(4, "sphegodes", [0,3], [1,3], [6,7], [5,7], [4,5,5,1,4,1,6,10,5,6], 6,11))
+    s.push(taxon(5, "mascula", [0,6], [2,5], [3,7], [2,7], [5,5,5,1,4,1,4,7,6,8], 1,5))
+    s.push(taxon(5, "militaris", [0,4], [2,4], [5,7], [4,7], [5,5,5,1,4,1,4,7,7,8], 1,6))
+
+    s.push(taxon(6, "canina", [0,5], [2,5], [3,7], [3,7], [7,2,0,2,0,4,4,0,8,15], 1,4))
+    s.push(taxon(6, "spinosissima", [0,5], [1,3], [4,7], [5,7], [0,2,0,2,0,4,1,0,7,10], 4,12))
+    s.push(taxon(6, "pendulina", [3,7], [3,5], [2,7], [3,7], [0,2,0,2,0,4,4,2,9,11], 4,4))
+    s.push(taxon(7, "rivale", [0,6], [4,7], [2,7], [2,7], [7,2,6,2,4,13,6,6,7,8], 6,12))
+    s.push(taxon(7, "urbanum", [0,5], [2,5], [3,7], [0,5], [7,2,0,2,4,13,2,1,9,9], 2,0))
+    s.push(taxon(7, "montanum", [4,7], [2,5], [1,6], [5,7], [0,2,0,2,4,13,2,2,10,5], 2,1))
+    s.push(taxon(8, "erecta", [0,7], [2,6], [0,4], [2,7], [0,1,0,2,0,7,2,3,9,6], 2,1))
+    s.push(taxon(8, "reptans", [0,4], [2,5], [3,7], [4,7], [0,2,0,2,0,6,2,1,10,4], 2,3))
+    s.push(taxon(8, "aurea", [4,7], [1,5], [0,5], [5,7], [7,2,0,2,4,6,2,3,10,4], 2,1))
+
+    s.push(taxon(9, "acris", [0,6], [3,6], [2,7], [3,7], [7,2,0,2,0,6,2,1,7,9], 2,2))
+    s.push(taxon(9, "repens", [0,6], [3,7], [2,7], [1,7], [7,2,0,2,0,7,2,2,8,6], 2,1))
+    s.push(taxon(9, "glacialis", [6,7], [1,6], [0,5], [5,7], [0,2,0,2,4,6,1,12,12,3], 4,0))
+    s.push(taxon(10, "vulgaris", [0,5], [2,5], [4,7], [2,6], [6,2,9,3,4,7,5,1,8,10], 1,11))
+    s.push(taxon(10, "alpina", [4,7], [2,5], [3,7], [3,7], [7,2,9,3,4,7,5,2,10,8], 5,4))
+    s.push(taxon(11, "napellus", [2,7], [4,6], [2,7], [2,6], [4,7,10,3,0,6,5,2,11,12], 1,6))
+    s.push(taxon(11, "lycoctonum", [1,6], [3,6], [4,7], [1,5], [4,7,10,3,0,6,2,0,10,12], 2,6))
+
+    s.push(taxon(12, "martagon", [1,6], [2,5], [3,7], [1,6], [4,0,0,4,3,1,4,7,10,11], 1,6))
+    s.push(taxon(12, "bulbiferum", [1,6], [1,4], [3,7], [4,7], [0,0,0,4,0,1,6,7,9,10], 3,5))
+    s.push(taxon(13, "meleagris", [0,4], [4,6], [3,7], [3,7], [0,0,6,4,0,0,4,8,4,7], 1,8))
+    s.push(taxon(13, "pyrenaica", [2,6], [2,5], [4,7], [4,7], [0,0,6,4,0,1,6,8,7,7], 2,11))
+    s.push(taxon(14, "lutea", [0,5], [3,6], [3,7], [1,5], [2,0,1,4,4,0,2,1,3,5], 2,6))
+    s.push(taxon(14, "villosa", [0,5], [1,4], [4,7], [4,7], [2,0,1,4,4,0,2,0,2,4], 2,6))
+
+    s.push(taxon(15, "pratense", [0,6], [2,5], [3,7], [4,7], [9,7,3,5,0,7,4,1,9,7], 1,12))
+    s.push(taxon(15, "repens", [0,6], [2,6], [2,7], [4,7], [9,7,3,5,0,7,1,0,9,5], 4,12))
+    s.push(taxon(15, "alpinum", [5,7], [1,5], [0,4], [5,7], [9,7,3,5,4,7,4,6,10,4], 4,0))
+    s.push(taxon(16, "corniculatus", [0,6], [1,5], [2,7], [4,7], [2,7,3,5,0,7,2,12,9,5], 6,1))
+    s.push(taxon(16, "pedunculatus", [0,5], [4,7], [0,5], [3,7], [2,7,3,5,0,7,2,1,10,8], 2,12))
+    s.push(taxon(17, "cracca", [0,5], [2,6], [2,7], [3,7], [4,7,3,5,0,3,5,6,10,11], 1,4))
+    s.push(taxon(17, "sepium", [0,5], [2,5], [3,7], [2,6], [4,7,3,5,0,3,4,6,7,9], 5,1))
+    s.push(taxon(17, "sylvatica", [0,6], [2,5], [3,7], [1,5], [4,7,3,5,0,3,1,6,10,13], 1,5))
+
+    s.push(taxon(18, "carota", [0,5], [1,4], [3,7], [5,7], [3,2,0,0,0,5,1,3,11,10], 1,0))
+    s.push(taxon(18, "aureus", [0,3], [1,3], [4,7], [5,7], [3,2,0,0,0,5,2,1,8,9], 2,0))
+    s.push(taxon(19, "sphondylium", [0,6], [3,6], [2,7], [2,7], [3,2,0,0,0,6,1,0,10,14], 4,12))
+    s.push(taxon(19, "austriacum", [3,7], [3,6], [5,7], [3,7], [3,2,0,0,0,6,1,0,11,9], 1,14))
+    s.push(taxon(20, "maritimum", [0,0], [0,3], [4,7], [6,7], [9,2,0,0,0,12,5,15,11,8], 5,0))
+    s.push(taxon(20, "campestre", [0,4], [0,3], [5,7], [5,7], [9,2,0,0,0,12,1,15,11,9], 0,0))
+    s.push(taxon(20, "alpinum", [4,7], [2,5], [4,7], [4,7], [9,2,0,0,0,12,5,1,11,10], 5,15))
+
+    s.push(taxon(21, "pratensis", [0,6], [4,7], [1,7], [3,7], [4,1,2,6,4,3,4,0,5,7], 1,6))
+    s.push(taxon(21, "amara", [0,6], [5,7], [2,7], [1,6], [4,1,2,6,0,4,1,3,6,7], 1,0))
+    s.push(taxon(21, "hirsuta", [0,5], [2,6], [2,7], [2,7], [4,1,2,6,4,3,1,0,3,4], 1,14))
+    s.push(taxon(22, "aizoides", [2,7], [0,3], [5,7], [5,7], [4,1,2,6,4,0,2,1,5,3], 2,0))
+    s.push(taxon(22, "dubia", [5,7], [0,4], [0,5], [5,7], [4,1,2,6,4,1,1,0,11,2], 1,14))
+    s.push(taxon(23, "maritima", [0,0], [1,5], [5,7], [6,7], [4,1,2,6,0,13,4,0,10,6], 1,6))
+    s.push(taxon(23, "arctica", [0,0], [2,5], [4,7], [5,7], [4,1,2,6,0,1,1,0,11,5], 4,6))
+
+    s.push(taxon(24, "pratensis", [0,5], [1,4], [4,7], [5,7], [10,8,4,14,2,8,5,2,8,10], 1,5))
+    s.push(taxon(24, "glutinosa", [1,5], [3,5], [3,7], [1,5], [10,8,4,14,2,8,2,7,11,11], 2,5))
+    s.push(taxon(24, "verticillata", [0,5], [1,4], [4,7], [4,7], [10,8,4,14,2,8,5,1,10,9], 4,0))
+    s.push(taxon(25, "serpyllum", [0,5], [0,3], [0,5], [5,7], [10,8,4,7,2,1,4,1,11,3], 1,5))
+    s.push(taxon(25, "pulegioides", [0,6], [1,4], [2,7], [4,7], [10,8,4,7,2,1,4,5,10,4], 1,1))
+    s.push(taxon(25, "praecox", [0,7], [0,3], [3,7], [5,7], [10,8,4,7,2,1,4,2,9,2], 1,5))
+    s.push(taxon(26, "vulgaris", [0,6], [2,6], [1,7], [2,7], [10,8,4,7,2,1,5,5,10,5], 1,4))
+    s.push(taxon(26, "grandiflora", [0,6], [1,4], [4,7], [4,7], [10,8,4,7,2,1,5,4,10,6], 4,5))
+
+    s.push(taxon(27, "rhoeas", [0,4], [1,4], [3,7], [5,7], [0,1,0,8,0,13,3,3,8,9], 4,1))
+    s.push(taxon(27, "dubium", [0,4], [1,4], [2,7], [5,7], [0,1,0,8,0,13,3,1,8,8], 3,3))
+    s.push(taxon(27, "alpinum", [5,7], [0,4], [4,7], [5,7], [0,1,0,8,4,5,1,4,11,4], 2,0))
+    s.push(taxon(28, "cava", [0,5], [3,6], [4,7], [0,5], [4,6,9,6,0,7,4,12,4,6], 1,5))
+    s.push(taxon(28, "solida", [0,5], [2,5], [3,7], [0,5], [4,6,9,6,0,7,5,4,3,5], 4,12))
+    s.push(taxon(29, "flavum", [0,1], [0,3], [4,7], [6,7], [0,1,0,8,0,13,2,1,10,9], 2,3))
+    s.push(taxon(29, "corniculatum", [0,3], [0,3], [4,7], [6,7], [0,1,0,8,0,13,3,3,7,8], 6,1))
+
+    s.push(taxon(30, "pseudacorus", [0,4], [5,7], [2,7], [3,7], [7,0,11,9,1,10,2,5,8,12], 2,6))
+    s.push(taxon(30, "sibirica", [0,4], [4,7], [3,7], [4,7], [7,0,11,9,1,10,5,6,8,10], 1,5))
+    s.push(taxon(30, "pumila", [0,4], [0,3], [4,7], [5,7], [0,0,11,9,1,10,5,5,4,4], 2,6))
+    s.push(taxon(31, "vernus", [1,7], [2,5], [2,7], [3,7], [0,0,7,9,4,0,5,6,4,4], 1,0))
+    s.push(taxon(31, "tommasinianus", [0,4], [2,5], [3,7], [2,6], [0,0,7,9,4,0,5,0,1,3], 1,6))
+    s.push(taxon(31, "nudiflorus", [1,6], [2,5], [2,6], [3,7], [0,0,7,9,4,0,5,1,15,5], 5,6))
+    s.push(taxon(32, "palustris", [0,5], [4,6], [4,7], [4,7], [5,5,7,9,1,10,4,5,9,9], 4,4))
+    s.push(taxon(32, "imbricatus", [0,5], [3,6], [3,7], [3,7], [5,5,7,9,1,10,4,4,10,10], 1,5))
+
+    s.push(taxon(33, "rubra", [0,7], [1,6], [1,7], [3,7], [6,9,12,10,1,0,0,12,9,9], 4,1))
+    s.push(taxon(33, "ovina", [0,7], [0,4], [0,6], [4,7], [6,9,12,10,1,14,0,15,8,6], 4,1))
+    s.push(taxon(33, "altissima", [0,6], [2,5], [0,6], [0,4], [6,9,12,10,1,0,0,1,10,12], 0,0))
+    s.push(taxon(34, "media", [0,6], [2,5], [3,7], [4,7], [6,9,12,10,1,0,4,14,9,8], 0,12))
+    s.push(taxon(34, "maxima", [0,3], [1,4], [2,7], [4,7], [6,9,12,10,1,0,0,14,7,9], 4,12))
+    s.push(taxon(34, "minor", [0,3], [2,5], [1,6], [4,7], [6,9,12,10,1,0,0,0,7,7], 0,14))
+    // Monotypic (Kew POWO 18562-1). Keep distinct heath and high pasture
+    // populations rather than treating a synonym as a second species.
+    s.push(taxon(35, "stricta", [0,4], [3,6], [0,3], [3,7], [5,9,12,10,1,14,0,1,8,6], 4,12))
+    s.push(taxon(35, "stricta", [5,7], [2,6], [0,4], [4,7], [5,9,12,10,1,14,4,2,11,4], 0,12))
+
+    s.push(taxon(36, "vulgaris", [0,6], [1,5], [3,7], [4,7], [7,2,0,11,2,1,1,14,9,9], 1,0))
+    s.push(taxon(36, "dioica", [0,6], [3,6], [2,7], [1,6], [7,2,0,11,2,1,4,4,7,10], 1,1))
+    s.push(taxon(36, "acaulis", [4,7], [0,5], [1,7], [5,7], [0,2,0,11,2,0,4,4,11,0], 1,1))
+    s.push(taxon(37, "carthusianorum", [0,6], [0,3], [4,7], [5,7], [9,2,0,11,2,0,4,2,10,8], 4,3))
+    s.push(taxon(37, "deltoides", [0,6], [1,4], [1,5], [5,7], [7,2,0,11,2,0,4,3,10,6], 1,7))
+    s.push(taxon(37, "superbus", [0,6], [3,6], [3,7], [4,7], [7,2,0,11,2,0,4,0,11,9], 1,5))
+    s.push(taxon(38, "media", [0,6], [2,6], [2,7], [1,7], [7,2,1,11,2,1,1,0,4,4], 1,14))
+    s.push(taxon(38, "holostea", [0,5], [2,5], [1,6], [1,6], [7,2,1,11,2,1,1,0,5,8], 1,14))
+    s.push(taxon(38, "nemorum", [0,6], [3,6], [1,7], [0,5], [7,2,1,11,2,8,1,0,8,8], 1,14))
+
+    s.push(taxon(39, "acaulis", [3,7], [2,5], [0,4], [4,7], [0,2,7,12,4,1,5,7,8,2], 1,5))
+    s.push(taxon(39, "verna", [1,7], [2,5], [4,7], [5,7], [0,2,1,12,4,1,5,4,6,1], 1,1))
+    s.push(taxon(39, "lutea", [3,7], [2,5], [3,7], [4,7], [10,2,1,12,2,1,2,1,10,12], 2,6))
+    s.push(taxon(40, "erythraea", [0,5], [1,5], [3,7], [4,7], [7,2,1,12,2,1,4,4,11,6], 1,0))
+    s.push(taxon(40, "littorale", [0,1], [3,6], [4,7], [5,7], [7,2,1,12,2,0,4,0,11,4], 1,4))
+    s.push(taxon(41, "campestris", [0,7], [2,5], [2,7], [4,7], [7,1,7,12,2,1,5,0,12,5], 1,4))
+    s.push(taxon(41, "germanica", [0,6], [1,4], [5,7], [4,7], [7,2,7,12,2,1,5,6,14,6], 4,4))
+
+    s.push(taxon(42, "rotundifolia", [0,7], [1,5], [1,7], [3,7], [6,2,6,13,0,0,5,1,11,7], 1,6))
+    s.push(taxon(42, "trachelium", [0,5], [2,5], [4,7], [1,5], [4,2,6,13,0,2,5,6,11,10], 1,0))
+    s.push(taxon(42, "cochleariifolia", [2,7], [1,5], [4,7], [3,7], [4,2,6,13,4,8,5,0,11,4], 1,6))
+    s.push(taxon(43, "spicatum", [0,6], [2,5], [2,7], [1,5], [5,2,7,13,0,8,1,0,7,9], 5,1))
+    s.push(taxon(43, "orbiculare", [0,7], [1,5], [4,7], [4,7], [9,2,7,13,0,1,5,2,10,7], 5,1))
+    s.push(taxon(44, "montana", [0,5], [0,3], [0,4], [5,7], [9,2,7,13,0,1,5,0,10,6], 1,1))
+    s.push(taxon(44, "laevis", [2,7], [1,4], [0,4], [5,7], [9,2,7,13,0,1,5,1,11,7], 1,0))
+
+    s.push(taxon(45, "europaea", [0,0], [5,7], [6,7], [5,7], [11,9,13,15,5,15,7,12,13,5], 0,1))
+    s.push(taxon(45, "procumbens", [0,0], [6,7], [6,7], [6,7], [11,9,13,15,5,15,0,1,13,7], 7,12))
+    s.push(taxon(46, "vulgaris", [0,1], [2,6], [5,7], [4,7], [5,9,13,15,0,2,0,1,10,10], 7,6))
+    s.push(taxon(46, "macrocarpa", [0,1], [2,5], [5,7], [5,7], [5,9,13,15,0,2,7,6,7,8], 0,12))
+    s.push(taxon(47, "portulacoides", [0,0], [4,7], [6,7], [5,7], [6,9,13,15,2,1,0,15,12,9], 7,12))
+    s.push(taxon(47, "prostrata", [0,2], [3,7], [4,7], [4,7], [6,9,13,15,0,2,7,12,12,10], 0,15))
+    s.push(taxon(47, "patula", [0,4], [2,5], [3,7], [4,7], [6,9,13,15,0,1,0,1,12,9], 7,12))
+
+    // Trees use the top stature bin for canopy height. For spore plants the
+    // seasonal peak denotes spore release; the wind code stands in for floral organs.
+    s.push(taxon(48, "sylvestris", [0,6], [1,5], [0,4], [4,7], [12,10,14,10,0,14,0,15,6,15], 0,1))
+    s.push(taxon(48, "mugo", [4,7], [0,5], [1,4], [5,7], [12,10,14,10,0,14,0,1,7,12], 0,15))
+    s.push(taxon(49, "abies", [2,6], [3,6], [1,4], [2,5], [12,10,14,10,0,0,0,1,6,15], 0,2))
+    s.push(taxon(49, "omorika", [2,5], [3,5], [3,7], [3,6], [12,10,14,10,0,0,0,15,7,15], 0,1))
+    s.push(taxon(50, "decidua", [3,5], [3,5], [1,5], [4,7], [12,10,14,10,3,0,4,12,5,15], 0,1))
+    s.push(taxon(50, "decidua", [5,6], [2,5], [1,4], [5,7], [12,10,14,10,3,0,4,12,7,14], 0,15))
+
+    s.push(taxon(51, "robur", [0,4], [3,6], [2,6], [4,7], [12,9,14,10,0,9,0,1,6,15], 0,2))
+    s.push(taxon(51, "petraea", [1,5], [2,5], [1,4], [4,7], [12,9,14,10,0,9,0,1,7,15], 0,12))
+    s.push(taxon(52, "sylvatica", [0,4], [3,5], [2,7], [1,5], [12,9,14,10,0,2,0,1,5,15], 0,2))
+    s.push(taxon(52, "sylvatica", [5,6], [3,6], [3,7], [2,5], [12,9,14,10,0,2,0,1,7,15], 0,12))
+    s.push(taxon(53, "sativa", [2,4], [2,5], [1,3], [4,7], [12,9,14,10,0,2,1,0,9,15], 2,1))
+    s.push(taxon(53, "sativa", [0,1], [3,5], [1,4], [4,7], [12,9,14,10,0,2,1,0,8,15], 2,1))
+
+    s.push(taxon(54, "pendula", [0,5], [1,5], [1,4], [5,7], [12,9,14,10,0,2,2,1,5,15], 0,0))
+    s.push(taxon(54, "nana", [4,7], [4,6], [0,3], [5,7], [12,9,14,10,0,9,4,12,8,10], 0,1))
+    s.push(taxon(55, "glutinosa", [0,4], [5,7], [1,5], [3,7], [12,9,14,10,0,2,6,2,2,15], 4,1))
+    s.push(taxon(55, "viridis", [3,6], [4,6], [1,5], [4,7], [12,9,14,10,0,2,4,1,8,14], 0,1))
+    s.push(taxon(56, "avellana", [0,3], [3,5], [2,7], [2,5], [12,9,14,10,0,2,2,1,1,14], 2,0))
+    s.push(taxon(56, "avellana", [4,5], [3,6], [2,7], [3,6], [12,9,14,10,0,2,2,1,4,13], 2,0))
+
+    s.push(taxon(57, "vulgaris", [0,4], [1,5], [0,2], [4,7], [4,1,6,11,2,15,4,1,13,11], 1,12))
+    s.push(taxon(57, "vulgaris", [5,7], [2,5], [0,3], [5,7], [4,1,6,11,2,15,4,2,14,6], 1,0))
+    s.push(taxon(58, "tetralix", [0,5], [5,7], [0,2], [4,7], [9,1,6,11,3,14,4,0,10,7], 1,12))
+    s.push(taxon(58, "carnea", [2,5], [2,5], [4,7], [4,7], [4,1,6,11,3,14,4,1,3,6], 1,0))
+    s.push(taxon(59, "ferrugineum", [4,7], [3,5], [0,3], [3,7], [8,2,7,11,0,1,4,2,9,10], 1,7))
+    s.push(taxon(59, "hirsutum", [3,7], [2,5], [5,7], [4,7], [8,2,7,11,0,1,4,1,10,10], 1,7))
+
+    s.push(taxon(60, "filix-mas", [0,6], [3,6], [2,7], [0,4], [13,11,14,10,4,5,0,1,10,11], 0,2))
+    s.push(taxon(60, "dilatata", [0,6], [4,6], [0,4], [0,4], [13,11,14,10,4,5,0,2,11,11], 0,1))
+    s.push(taxon(61, "lonchitis", [3,7], [3,5], [5,7], [2,5], [13,11,14,10,4,4,0,2,8,8], 0,1))
+    s.push(taxon(61, "aculeatum", [0,5], [3,6], [3,7], [0,4], [13,11,14,10,4,4,0,2,10,10], 0,1))
+    s.push(taxon(62, "trichomanes", [0,6], [2,5], [2,6], [1,5], [13,11,14,10,4,3,0,1,9,5], 0,2))
+    s.push(taxon(62, "ruta-muraria", [0,6], [1,4], [5,7], [2,6], [13,11,14,10,4,5,0,15,10,4], 0,1))
+
+    s.push(taxon(63, "arvense", [0,6], [3,6], [1,7], [2,7], [13,11,14,10,3,15,6,1,3,8], 0,0))
+    s.push(taxon(63, "palustre", [0,6], [5,7], [3,7], [3,7], [13,11,14,10,3,15,0,1,8,9], 0,2))
+    s.push(taxon(63, "fluviatile", [0,5], [6,7], [1,6], [3,7], [13,11,14,10,3,15,0,1,9,11], 0,0))
+
+    s.push(taxon(64, "palustre", [0,5], [6,7], [0,3], [2,6], [14,12,14,10,0,1,0,0,9,4], 0,1))
+    s.push(taxon(64, "capillifolium", [0,7], [5,7], [0,2], [4,7], [14,12,14,10,0,1,4,12,10,3], 0,1))
+    s.push(taxon(65, "commune", [0,6], [5,7], [0,3], [3,7], [14,12,14,10,0,0,0,2,8,6], 0,1))
+    s.push(taxon(65, "juniperinum", [0,7], [1,4], [0,3], [4,7], [14,12,14,10,0,14,0,12,7,3], 0,2))
+    s.push(taxon(66, "splendens", [0,4], [3,6], [0,3], [0,4], [14,12,14,10,0,5,0,1,8,4], 0,2))
+    s.push(taxon(66, "splendens", [5,7], [3,6], [0,4], [1,5], [14,12,14,10,0,5,0,2,10,3], 0,1))
+
+    s.push(taxon(67, "rotundifolia", [0,6], [6,7], [0,2], [5,7], [15,15,0,12,4,9,1,0,10,5], 1,12))
+    s.push(taxon(67, "anglica", [0,5], [6,7], [0,5], [5,7], [15,15,0,12,4,1,1,0,10,6], 1,12))
+    s.push(taxon(68, "vulgaris", [0,7], [5,7], [1,7], [3,7], [15,15,9,14,4,1,5,5,7,5], 1,4))
+    s.push(taxon(68, "alpina", [3,7], [5,7], [4,7], [4,7], [15,15,9,14,4,1,1,5,8,4], 1,0))
+
+    s.push(taxon(69, "tectorum", [1,6], [0,4], [3,7], [5,7], [15,14,1,11,4,1,4,12,9,8], 4,1))
+    s.push(taxon(69, "arachnoideum", [3,7], [0,4], [1,4], [5,7], [15,14,1,11,4,1,4,1,10,4], 4,14))
+    s.push(taxon(70, "acre", [0,6], [0,4], [2,7], [5,7], [15,14,1,11,0,11,2,1,9,3], 2,0))
+    s.push(taxon(70, "album", [0,6], [0,4], [3,7], [5,7], [15,14,1,11,0,11,1,0,10,4], 1,12))
+    s.push(taxon(71, "rosea", [3,6], [3,6], [1,7], [4,7], [15,14,1,11,0,1,2,1,8,8], 6,12))
+    s.push(taxon(71, "rosea", [5,7], [2,5], [2,7], [5,7], [15,14,1,11,0,1,2,12,9,5], 6,1))
+
+    s.push(taxon(72, "alba", [0,3], [7,7], [3,7], [5,7], [15,13,15,2,4,9,1,0,10,0], 1,4))
+    s.push(taxon(72, "candida", [0,4], [7,7], [2,5], [4,7], [15,13,15,2,4,9,1,0,11,0], 1,4))
+    s.push(taxon(73, "latifolia", [0,4], [6,7], [3,7], [5,7], [5,9,13,10,4,10,6,2,9,15], 6,1))
+    s.push(taxon(73, "angustifolia", [0,3], [7,7], [4,7], [5,7], [5,9,13,10,4,10,6,2,10,15], 6,1))
+    s.push(taxon(74, "vaginatum", [0,7], [5,7], [0,2], [5,7], [9,9,12,10,1,0,1,0,7,8], 1,14))
+    s.push(taxon(74, "angustifolium", [0,6], [6,7], [0,5], [5,7], [9,9,12,10,1,0,1,0,8,9], 1,14))
+
+    s.push(taxon(75, "purpurea", [0,5], [3,5], [1,4], [2,6], [4,7,6,7,0,2,4,7,9,13], 1,7))
+    s.push(taxon(75, "grandiflora", [1,6], [3,5], [4,7], [2,5], [4,7,6,7,0,1,2,7,9,11], 2,7))
+    s.push(taxon(76, "schoenoprasum", [0,7], [4,7], [2,7], [4,7], [2,0,0,4,4,0,4,1,7,7], 1,6))
+    s.push(taxon(76, "ursinum", [0,5], [3,6], [3,7], [0,4], [2,0,0,4,4,1,1,0,5,7], 1,0))
+    s.push(taxon(77, "poeticus", [1,5], [3,6], [2,7], [4,7], [0,0,15,9,4,0,1,3,5,8], 1,4))
+    s.push(taxon(77, "pseudonarcissus", [0,5], [3,5], [1,4], [2,5], [0,0,15,9,4,0,2,1,3,7], 2,4))
+
+    s.push(taxon(78, "veris", [0,5], [2,5], [4,7], [3,7], [2,2,7,15,4,2,2,1,5,5], 2,3))
+    s.push(taxon(78, "farinosa", [0,6], [5,7], [4,7], [4,7], [2,2,7,15,4,1,4,4,7,5], 1,3))
+    s.push(taxon(78, "minima", [5,7], [3,5], [0,3], [5,7], [0,2,7,15,4,1,4,4,10,0], 1,0))
+    s.push(taxon(79, "purpurascens", [1,5], [3,5], [4,7], [1,4], [0,2,1,15,4,8,4,3,11,5], 1,4))
+    s.push(taxon(79, "hederifolium", [0,3], [1,4], [3,7], [1,5], [0,2,1,15,4,9,4,3,14,5], 1,4))
+
+    s.push(taxon(80, "cynaroides", [0,4], [1,4], [0,2], [5,7], [1,1,7,15,0,1,4,12,9,13], 1,1))
+    s.push(taxon(80, "neriifolia", [1,5], [1,3], [0,3], [5,7], [1,1,7,15,0,1,4,2,8,14], 1,12))
+    s.push(taxon(80, "repens", [0,4], [1,3], [0,3], [5,7], [1,1,7,15,0,1,4,1,10,15], 1,12))
+
+    s.push(taxon(81, "integrifolia", [0,3], [1,4], [2,5], [5,7], [5,1,7,15,0,1,2,1,10,15], 1,0))
+    s.push(taxon(81, "coccinea", [0,2], [1,3], [0,2], [6,7], [5,1,7,15,0,1,3,9,11,15], 6,1))
+    s.push(taxon(81, "serrata", [0,4], [1,4], [0,3], [5,7], [5,1,7,15,0,1,2,2,12,15], 6,1))
+
+    s.push(taxon(82, "reginae", [0,3], [4,5], [2,6], [5,7], [7,5,13,9,1,10,6,9,7,14], 3,9))
+    s.push(taxon(82, "nicolai", [0,2], [4,6], [2,6], [4,6], [7,5,13,9,1,10,1,0,9,15], 1,4))
+
+    s.push(taxon(83, "rostrata", [0,1], [5,7], [2,4], [3,5], [4,5,5,9,1,10,3,9,11,15], 6,12))
+    s.push(taxon(83, "bihai", [0,2], [5,7], [2,4], [4,6], [4,5,5,9,1,10,6,12,10,15], 3,1))
+
+    s.push(taxon(84, "caerulea", [0,4], [3,6], [2,5], [4,7], [0,2,15,13,0,6,4,6,9,15], 1,5))
+    s.push(taxon(84, "incarnata", [1,4], [3,5], [2,5], [5,7], [0,2,15,13,0,6,5,6,11,15], 4,4))
+    s.push(taxon(84, "edulis", [0,3], [4,6], [2,4], [5,7], [0,2,15,13,0,6,1,3,10,15], 4,4))
+
+    s.push(taxon(85, "spectabilis", [2,5], [4,6], [2,4], [2,4], [4,6,1,11,0,3,4,12,6,9], 1,0))
+    s.push(taxon(85, "spectabilis", [4,6], [4,6], [2,4], [3,5], [4,6,1,11,0,3,4,12,8,7], 1,0))
+
+    s.push(taxon(86, "aethiopica", [0,3], [5,7], [3,5], [4,7], [5,1,13,12,4,8,1,0,7,12], 1,4))
+    s.push(taxon(86, "elliottiana", [1,4], [3,5], [2,5], [5,7], [5,1,13,12,4,8,2,1,9,10], 2,4))
+
+    s.push(taxon(87, "andraeanum", [0,2], [5,6], [2,4], [2,4], [5,1,13,12,0,8,3,1,10,12], 4,1))
+    s.push(taxon(87, "scherzerianum", [1,4], [4,6], [2,4], [2,4], [5,1,13,12,0,1,3,12,9,9], 6,1))
+
+    s.push(taxon(88, "wallisii", [0,2], [5,7], [2,4], [1,3], [5,0,13,4,4,1,1,0,7,8], 0,0))
+    s.push(taxon(88, "cochlearispathum", [0,2], [5,7], [2,4], [2,4], [5,0,13,4,4,1,1,0,9,13], 0,4))
+
+    s.push(taxon(89, "macrophylla", [0,4], [4,6], [1,4], [3,5], [8,1,0,11,2,2,5,4,9,13], 4,1))
+    s.push(taxon(89, "paniculata", [1,5], [4,6], [1,5], [4,6], [6,1,0,11,2,2,1,0,11,15], 4,12))
+
+    s.push(taxon(90, "praecox", [1,4], [3,5], [2,5], [5,7], [2,0,7,4,4,0,5,1,9,12], 1,4))
+    s.push(taxon(90, "africanus", [0,3], [1,4], [0,3], [5,7], [2,0,7,4,4,0,5,2,10,9], 1,4))
+
+    s.push(taxon(91, "pinnata", [2,5], [3,5], [2,5], [5,7], [1,4,8,0,2,4,4,11,12,11], 3,1))
+    s.push(taxon(91, "imperialis", [2,6], [3,6], [2,5], [4,7], [1,4,8,0,2,4,4,1,15,15], 1,11))
+    s.push(taxon(91, "coccinea", [2,5], [3,5], [2,5], [5,7], [1,4,8,0,2,4,3,9,11,13], 6,1))
+
+    s.push(taxon(92, "elegans", [0,3], [2,4], [3,5], [6,7], [1,4,8,0,2,1,4,1,11,10], 3,1))
+    s.push(taxon(92, "haageana", [1,4], [1,3], [3,5], [6,7], [1,4,8,0,2,1,6,9,12,8], 2,3))
+
+    s.push(taxon(93, "annuus", [0,4], [2,5], [3,6], [6,7], [1,4,8,0,0,2,2,9,11,15], 6,9))
+    s.push(taxon(93, "tuberosus", [0,5], [4,6], [3,6], [5,7], [1,4,8,0,0,2,2,9,14,15], 2,1))
+    s.push(taxon(93, "debilis", [0,3], [1,4], [3,7], [6,7], [1,4,8,0,0,2,2,9,12,10], 6,1))
+
+    s.push(taxon(94, "erecta", [0,4], [2,4], [3,6], [5,7], [1,4,8,0,2,4,6,1,11,11], 2,1))
+    s.push(taxon(94, "patula", [0,4], [2,4], [3,6], [5,7], [1,4,8,0,2,4,6,9,12,7], 2,3))
+
+    s.push(taxon(95, "officinalis", [1,5], [2,5], [4,7], [4,6], [0,2,2,3,0,3,4,2,7,10], 1,11))
+    s.push(taxon(95, "lactiflora", [2,5], [3,5], [3,6], [5,7], [0,2,2,3,0,3,4,1,8,11], 1,0))
+
+    s.push(taxon(96, "japonica", [0,4], [4,6], [1,3], [2,4], [0,2,2,3,0,2,4,1,3,15], 1,11))
+    s.push(taxon(96, "sinensis", [0,6], [4,6], [1,3], [3,5], [0,2,2,3,0,2,1,0,15,15], 1,4))
+    s.push(taxon(96, "sasanqua", [0,3], [4,6], [1,3], [3,5], [0,2,2,3,0,2,4,11,14,15], 1,0))
+
+    s.push(taxon(97, "grandiflora", [0,3], [4,6], [2,5], [4,6], [0,4,0,2,0,1,1,0,9,15], 1,4))
+    s.push(taxon(97, "stellata", [1,4], [4,6], [2,5], [4,6], [0,4,0,2,0,1,1,0,4,15], 4,12))
+
+    s.push(taxon(98, "calceolus", [2,6], [4,6], [5,7], [2,4], [0,5,5,1,0,1,2,9,7,8], 6,4))
+    s.push(taxon(98, "reginae", [1,5], [5,7], [4,7], [3,5], [0,5,5,1,0,1,4,12,9,10], 1,0))
+    s.push(taxon(98, "acaule", [1,5], [4,6], [0,2], [2,4], [0,5,5,1,0,1,4,1,6,8], 1,6))
+
+    s.push(taxon(99, "alata", [0,4], [5,7], [1,3], [3,5], [4,15,13,15,0,1,6,7,10,15], 4,1))
+    s.push(taxon(99, "truncata", [1,5], [5,6], [1,3], [3,5], [4,15,13,15,0,8,4,7,11,15], 0,1))
+    s.push(taxon(99, "rafflesiana", [0,2], [5,7], [0,2], [4,6], [4,15,13,15,0,1,4,6,7,15], 6,1))
+
+    s.push(taxon(100, "purpurea", [0,5], [6,7], [0,2], [5,7], [15,15,0,8,4,1,4,6,6,8], 0,1))
+    s.push(taxon(100, "flava", [0,2], [6,7], [0,2], [6,7], [15,15,0,8,4,1,2,1,5,12], 0,6))
+
+    s.push(taxon(101, "muscipula", [0,1], [6,7], [0,2], [6,7], [15,15,0,12,4,1,1,0,7,6], 1,0))
+    s.push(taxon(101, "muscipula", [0,2], [7,7], [0,1], [5,7], [15,15,0,12,4,1,1,0,8,5], 1,4))
+
+    s.push(taxon(102, "magellanica", [0,5], [4,6], [2,5], [3,6], [0,1,7,9,0,2,4,9,11,15], 3,1))
+    s.push(taxon(102, "triphylla", [1,4], [4,6], [1,4], [3,5], [4,1,7,9,3,2,3,1,10,13], 6,12))
+
+    s.push(taxon(103, "rosa-sinensis", [0,2], [4,6], [2,5], [5,7], [0,2,0,3,0,2,3,1,9,15], 4,1))
+    s.push(taxon(103, "syriacus", [0,4], [3,5], [2,6], [5,7], [0,2,0,3,0,6,4,3,12,15], 1,3))
+    s.push(taxon(103, "moscheutos", [0,3], [6,7], [3,6], [6,7], [0,2,0,3,0,2,1,3,11,15], 4,3))
+
+    s.push(taxon(104, "nucifera", [0,3], [7,7], [3,6], [6,7], [15,13,15,2,4,9,4,12,10,12], 1,0))
+    s.push(taxon(104, "lutea", [0,4], [7,7], [3,6], [6,7], [15,13,15,2,4,9,2,1,11,12], 1,0))
+
+    s.push(taxon(105, "purpurea", [0,4], [3,5], [3,6], [5,7], [0,2,7,12,0,8,5,4,11,15], 4,1))
+    s.push(taxon(105, "alba", [0,2], [4,6], [2,5], [5,7], [0,2,7,12,0,8,1,0,12,15], 1,4))
+
+    s.push(taxon(106, "sinensis", [0,4], [3,6], [2,6], [5,7], [4,7,3,5,0,3,5,1,6,15], 1,0))
+    s.push(taxon(106, "floribunda", [1,4], [3,6], [2,5], [5,7], [4,7,3,5,0,3,5,1,7,15], 4,1))
+
+    s.push(taxon(107, "polyphyllus", [1,6], [4,6], [1,4], [5,7], [4,7,3,5,0,6,5,5,9,13], 4,1))
+    s.push(taxon(107, "luteus", [0,3], [1,4], [0,3], [6,7], [4,7,3,5,0,6,2,5,7,9], 2,1))
+
+    s.push(taxon(108, "elatum", [3,7], [4,5], [3,6], [4,6], [4,7,9,3,0,6,5,2,10,15], 1,4))
+    s.push(taxon(108, "grandiflorum", [2,5], [3,5], [3,6], [5,7], [4,7,9,3,0,6,5,1,9,9], 1,4))
+
+    s.push(taxon(109, "uvaria", [1,4], [4,6], [2,5], [6,7], [4,0,7,4,4,0,6,12,11,14], 2,1))
+    s.push(taxon(109, "caulescens", [5,7], [6,7], [3,5], [6,7], [4,0,7,4,4,0,6,12,9,12], 2,1))
+
+    s.push(taxon(110, "majus", [0,3], [1,3], [4,7], [6,7], [4,8,4,7,0,1,3,5,10,12], 4,1))
+    s.push(taxon(110, "orontium", [0,4], [2,4], [3,6], [6,7], [4,8,4,7,0,1,4,5,8,8], 1,5))
+
+    s.push(taxon(111, "deliciosa", [0,3], [5,6], [2,4], [1,3], [5,1,13,12,0,6,1,0,10,15], 0,4))
+    s.push(taxon(111, "adansonii", [0,2], [5,7], [2,4], [1,3], [5,1,13,12,0,6,1,0,9,13], 0,4))
+    s
+}
+
+// Both mask generation and sampling go through this three-way choice. Only
+// pigmentation, markings, bloom and size can vary within an accession.
+fn flora_trait(sp: SpeciesSpec, k: u64, choice: u64) -> u8 {
+    let v = sp.traits[k]
+    if choice == 0 { return v }
+    if k == 6 { return sp.alt_pigment }
+    if k == 7 { return sp.alt_pattern }
+    if k >= 8 {
+        if choice == 1 && v > 0 { return v - 1 }
+        if choice == 2 && v < 15 { return v + 1 }
+    }
+    v
+}
+
+pub fn build_genus_masks() -> Vec<u16> {
+    let masks = Vec.filled<u16>(NUM_GENERA * NUM_TRAITS, 0)
+    let species = flora_species()
+    for sp in species {
+        for k in 0..NUM_TRAITS {
+            let i = sp.genus_id * NUM_TRAITS + k
+            for choice in 0..3 {
+                masks[i] |= 1u16 << flora_trait(sp, k, choice).to_u16()
+            }
+        }
+    }
+    masks
+}
+
+@derive(Copy, Eq)
+pub enum SelectionMode { Balanced, PollinatorLoss, AlpineRadiation, WetlandSurge, MeadowFire }
+
+fn flora_rng_next(mut state: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state
+}
+
+fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
+    let g = sp.genus_id
+    match mode {
+        .Balanced => 1,
+        .PollinatorLoss => {
+            if (g >= 33 && g <= 35) || (g >= 45 && g <= 47) { return 16 }
+            // Wind pollination or dispersal by spores bypasses animal pollinators.
+            if (g >= 48 && g <= 56) || (g >= 60 && g <= 66) || g == 73 || g == 74 { return 10 }
+            if (g == 38 && sp.epithet == "media") || (g == 21 && sp.epithet == "hirsuta") { return 10 }
+            if (g >= 3 && g <= 5) || (g >= 24 && g <= 26) || g == 75 { return 0 }
+            2
+        },
+        .AlpineRadiation => {
+            if sp.elev[1] < 6 { return 1 }
+            if (g >= 39 && g <= 41) || g == 22 || g == 42 || g == 59 || g == 69 || g == 71 { return 16 }
+            if sp.elev[0] >= 4 { 10 } else { 3 }
+        },
+        .WetlandSurge => {
+            if sp.moist[1] < 6 { return 1 }
+            if g == 30 || g == 3 || g == 21 || g == 45 || g == 63 || g == 64 || g == 67 || (g >= 72 && g <= 74) || g == 104 { 16 } else { 5 }
+        },
+        .MeadowFire => {
+            if g == 27 || g == 1 || g == 15 || g == 57 || g == 75 || (g == 33 && sp.light[1] == 7) { return 16 }
+            if sp.light[0] >= 5 && sp.moist[0] <= 2 { 4 } else { 1 }
+        },
+    }
+}
+
+// A cross grows in the contact zone. For a pure accession both bounds agree.
+fn flora_sample(mut rng: u64, a: [u8; 2], b: [u8; 2]) -> u8 {
+    let lo = std.num.max(a[0], b[0])
+    let hi = std.num.min(a[1], b[1])
+    lo + (flora_rng_next(mut rng) % (hi - lo + 1).to_u64()).to_u8()
+}
+
+fn flora_overlaps(a: [u8; 2], b: [u8; 2]) -> bool { a[0] <= b[1] && b[0] <= a[1] }
+
+fn flora_contact(a: SpeciesSpec, b: SpeciesSpec) -> bool {
+    if a.epithet == b.epithet { return false }
+    let distinct: u64 = 0
+    for k in 0..NUM_TRAITS {
+        if a.traits[k] != b.traits[k] { distinct += 1 }
+    }
+    distinct >= 2 && flora_overlaps(a.elev, b.elev) && flora_overlaps(a.moist, b.moist)
+        && flora_overlaps(a.soil, b.soil) && flora_overlaps(a.light, b.light)
+}
+
+// Deliberately use sympatric, crossing pairs, not arbitrary congeners. In
+// particular Nardus has no second species, and two similar habitat envelopes
+// alone do not imply reproductive compatibility.
+fn flora_crosses(species: [SpeciesSpec], mode: SelectionMode) -> Vec<(u64, u64)> {
+    let pairs = Vec.new<(u64, u64)>()
+    for i in 0..species.len() {
+        let g = species[i].genus_id
+        if g != 7 && g != 3 && g != 26 { continue }
+        if flora_survival(species[i], mode) == 0 { continue }
+        for j in i + 1..species.len() {
+            if species[j].genus_id != g || !flora_contact(species[i], species[j]) { continue }
+            // Geum × intermedium and G. × sudeticum both have G. rivale as a parent.
+            if g == 7 && species[i].epithet != "rivale" && species[j].epithet != "rivale" { continue }
+            pairs.push((i, j))
+            pairs.push((j, i))
+        }
+    }
+    pairs
+}
+
+pub fn generate_botanical_corpus(seed: u64, num_docs: u64, mode: SelectionMode, mut out: [u8]) {
+    if num_docs == 0 { return }
+    let species = flora_species()
+    let crosses = flora_crosses(species, mode)
+    let tickets = Vec.new<u64>()
+    for i in 0..species.len() {
+        for n in 0..flora_survival(species[i], mode) { tickets.push(i) }
+    }
+    let rng = if seed == 0 { 0x9e3779b97f4a7c15u64 } else { seed }
+    // Sample the quota without replacement, so short runs cannot lose the
+    // reference component by chance, and rows have no fixed periodic order.
+    let reference = (num_docs * 3 + 9) / 10
+    let hybrids = if crosses.is_empty() { 0u64 } else { num_docs / 25 }
+    for doc in 0..num_docs {
+        let draw = flora_rng_next(mut rng) % (num_docs - doc)
+        let parents = if draw < hybrids {
+            hybrids -= 1
+            crosses[flora_rng_next(mut rng) % crosses.len()]
+        } else if draw < hybrids + reference {
+            reference -= 1
+            let i = flora_rng_next(mut rng) % species.len()
+            (i, i)
+        } else {
+            let i = tickets[flora_rng_next(mut rng) % tickets.len()]
+            (i, i)
+        }
+        let mother: view SpeciesSpec = species[parents.0]
+        let father: view SpeciesSpec = species[parents.1]
+        let at = doc * 15
+        out[at + 0] = flora_sample(mut rng, mother.elev, father.elev)
+        out[at + 1] = flora_sample(mut rng, mother.moist, father.moist)
+        out[at + 2] = flora_sample(mut rng, mother.soil, father.soil)
+        out[at + 3] = flora_sample(mut rng, mother.light, father.light)
+        out[at + 4] = (mother.genus_id + GENUS_OFFSET).to_u8()
+        // Reciprocal crosses alternate the differing characters so each
+        // hybrid inherits at least one diagnostic trait from each parent.
+        let paternal = false
+        for k in 0..NUM_TRAITS {
+            let value = if mother.traits[k] != father.traits[k] {
+                paternal = !paternal
+                if paternal { father.traits[k] } else { mother.traits[k] }
+            } else {
+                let roll = flora_rng_next(mut rng) % 16
+                let choice: u64 = if (k == 6 && roll == 0) || (k == 7 && roll < 4) { 1 }
+                    else if k >= 8 && roll < 8 { 1 + roll % 2 } else { 0 }
+                flora_trait(mother, k, choice)
+            }
+            out[at + 5 + k] = value
+        }
+    }
+}
+
+// Stateless mixing makes the map and the genus quantiles independent of
+// traversal order (including parallel decode chunk boundaries).
+@overflow(wrap)
+fn flora_hash(x: u64, y: u64, seed: u64) -> u64 {
+    let h = seed + x * 0x9e3779b97f4a7c15u64 + y * 0xd1b54a32d192ed03u64
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9u64
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebu64
+    h ^ (h >> 31)
+}
+
+fn flora_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+// Coherent value noise with a 16-cell lattice, centred at zero.
+fn flora_relief(x: u64, y: u64) -> f32 {
+    let i = x / 16
+    let j = y / 16
+    let u = flora_smooth((x % 16).to_f32() / 16.0)
+    let v = flora_smooth((y % 16).to_f32() / 16.0)
+    let a = (flora_hash(i, j, 173) >> 48).to_f32()
+    let b = (flora_hash(i + 1, j, 173) >> 48).to_f32()
+    let c = (flora_hash(i, j + 1, 173) >> 48).to_f32()
+    let d = (flora_hash(i + 1, j + 1, 173) >> 48).to_f32()
+    ((a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v) / 32768.0 - 1.0
+}
+
+fn flora_band(value: f32) -> u8 { value.clamp(0.0, 7.0).to_u8() }
+
+pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64) -> [u8; 4] {
+    let a = x.to_f32()
+    let b = y.to_f32()
+    let t = a / 1023.0
+    let relief = flora_relief(x, y)
+    let fold = (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
+    // Relief vanishes at the two fixed termini. Apply the lapse rate before
+    // quantising, so fractions of a degree still move the ecotones.
+    let metres = 2400.0 * t + t * (1.0 - t) * (245.0 * fold + 100.0 * relief)
+    let elev = flora_band((metres - 154.0 * climate_shift_c) / 300.0)
+
+    let coast = 1.0 - std.f32.smoothstep(95.0, 170.0, a)
+    let fen = std.f32.smoothstep(100.0, 155.0, a) * (1.0 - std.f32.smoothstep(200.0, 265.0, a))
+    let ridge = std.f32.smoothstep(735.0, 980.0, a)
+    let dune = std.f32.smoothstep(28.0, 88.0, a + 10.0 * fold) * coast
+    let meander = 0.059 * b + 1.7 * (0.019 * a).sin() + 0.45 * (0.068 * a).sin()
+    let channel = std.f32.smoothstep(0.35, 1.0, meander.sin())
+    let water = 3.25 + 2.0 * channel - 0.57 * fold - 0.65 * relief
+    let moist = flora_band(water.clamp(2.0, 5.99) + 3.6 * coast - 5.4 * dune + 2.6 * fen - 2.0 * ridge)
+
+    let strata = (0.023 * b + 0.012 * a + 0.65 * fold).sin()
+    let chalk = 4.1 + 2.75 * strata + relief + 0.85 * (0.014 * a + 1.7).sin() - 0.8 * ridge
+    let soil = flora_band(chalk * (1.0 - coast) + (7.1 + 0.8 * relief) * coast + fen)
+
+    let succession = std.f32.smoothstep(260.0, 310.0, a) * (1.0 - std.f32.smoothstep(675.0, 720.0, a))
+    let woods = std.f32.smoothstep(365.0, 510.0, a) * (1.0 - std.f32.smoothstep(620.0, 755.0, a))
+    let gap = (0.055 * a - 0.041 * b + fold).sin() + 0.8 * relief
+    let open = (6.85 + 0.65 * gap + 0.45 * ridge).clamp(5.0, 7.95)
+    let shade = std.num.min(canopy_shade, 4u64).to_f32()
+    let light = flora_band(open - woods * (3.2 - 1.45 * gap) - succession * shade)
+    [elev, moist, soil, light]
+}
+
+// Box-Muller from two disjoint 23-bit fractions, at bin centres to exclude 0.
+fn flora_normal(x: u64, y: u64, seed: u64) -> f32 {
+    let bits = flora_hash(x, y, seed)
+    let u = ((bits >> 41).to_f32() + 0.5) / 8388608.0
+    let v = ((bits & 0x7fffff).to_f32() + 0.5) / 8388608.0
+    (-2.0 * u.ln()).sqrt() * (std.f32.TAU * v).cos()
+}
+
+fn flora_field(x: u64, y: u64, seed: u64) -> f32 {
+    let i = x / 24
+    let j = y / 24
+    let u = flora_smooth((x % 24).to_f32() / 24.0)
+    let v = flora_smooth((y % 24).to_f32() / 24.0)
+    let a = (1.0 - u) * flora_normal(i, j, seed) + u * flora_normal(i + 1, j, seed)
+    let b = (1.0 - u) * flora_normal(i, j + 1, seed) + u * flora_normal(i + 1, j + 1, seed)
+    // Divide by the L2 norm of the four interpolation weights. Otherwise
+    // variance would drop to 1/4 at patch centres, biasing the genus CDF.
+    let variance = (1.0 - 2.0 * u * (1.0 - u)) * (1.0 - 2.0 * v * (1.0 - v))
+    ((1.0 - v) * a + v * b) / variance.sqrt()
+}
+
+fn flora_cdf(z: f32) -> f32 {
+    // Abramowitz & Stegun 26.2.17, absolute approximation error < 7.5e-8.
+    let x = z.abs()
+    let t = 1.0 / (1.0 + 0.2316419 * x)
+    let p = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    let tail = 0.39894228 * (-0.5 * x * x).exp() * p
+    if z < 0.0 { tail } else { 1.0 - tail }
+}
+
+pub fn spatial_genus_u(x: u64, y: u64, seed: u64, rho: f32) -> f32 {
+    let r = rho.clamp(0.0, 1.0)
+    let field = flora_field(x, y, seed ^ 0xa0761d6478bd642fu64)
+    let iid = flora_normal(x, y, seed ^ 0xe7037ed1a0b428dbu64)
+    let z = r.sqrt() * field + (1.0 - r).sqrt() * iid
+    flora_cdf(z).clamp(0.0001001, 0.9998999)
+}
