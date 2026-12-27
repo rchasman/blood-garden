@@ -818,10 +818,6 @@ fn format_specimen(g: [u8], epoch: u32, lineage: str) -> str {
     html.push("<tr><th scope=\"row\">Stature</th><td>$cm cm</td></tr></tbody></table>")
     html.push("<div class=\"scale\" aria-label=\"Stature scale\" style=\"--height:${height / 10}.${height % 10}%\"><span>0</span><i></i><span>$extent cm</span></div>")
     html.push(lineage)
-    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g, true)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span>")
-    if !lineage.is_empty() {
-        html.push("<button class=\"share-plant\" type=\"button\">Copy garden link</button>")
-    }
-    html.push("</div>")
+    html.push("<div class=\"line record\"><code title=\"Blood genome\">${genome_text(g, true)}</code><span class=\"accession\">Epoch $epoch / Gen. ${g[15]}</span></div>")
     html
 }

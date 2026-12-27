@@ -79,86 +79,11 @@ test "Inspect shows lineage and living ground before the shareable record" {
         let heading = html.find("<h3>Lineage</h3>")?
         let record = html.find("<div class=\"line record\">")?
         assert heading < record && html[..heading] == original[..heading]
-        assert html.ends_with("Epoch 42 / Gen. 255</span><button class=\"share-plant\" type=\"button\">Copy garden link</button></div>")
+        assert html.ends_with("Epoch 42 / Gen. 255</span></div>")
     }
     let short = [0u8; 8]
     assert bg_format_specimen_lineage(g, 0, 0, 42, mut short) == 0
     assert bg_format_specimen_lineage(g[..15], 0, 0, 42, mut out) == 0
-}
-
-test "replay v2 matches base64url vectors and decodes the same event as v1" {
-    let event: [u8; 8] = [255,255,1,14,255,3,255,1]
-    let text = [0u8; 22]
-    let seed = [0u32; 1]
-    let decoded = [0u8; 8]
-    let n = bg_replay_encode(0xdeadbeef, event[..0], 0, mut text)
-    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AgAAAO--rd4"
-    assert bg_replay_decode(text[..n.to_u64()], mut seed, mut decoded) == 0
-    assert seed[0] == 0xdeadbeef
-    n = bg_replay_encode(0xdeadbeef, event, 1, mut text)
-    assert std.text.from_utf8_slice(text[..n.to_u64()])? == "AgABAO--rd7__wEO_wP_AQ"
-    let legacy = std.bytes.of_str("AQABAO--rd7__wEO_wP_AQ")
-    for link in [text[..], legacy[..]] {
-        let restored_seed = [0u32; 1]
-        let restored = [0u8; 8]
-        assert bg_replay_decode(link, mut restored_seed, mut restored) == 1
-        assert restored_seed[0] == 0xdeadbeef
-        for i in 0..8 { assert restored[i] == event[i] }
-    }
-}
-
-test "replay preserves all five event kinds and fits 50 events in 544 URL characters" {
-    let events = [0u8; 512]
-    for i in 0..64 {
-        let pos = i * 8
-        events[pos] = (255 - i).to_u8()
-        events[pos + 1] = i.to_u8()
-        events[pos + 2] = (1 + i % 5).to_u8()
-        events[pos + 3] = if i % 5 == 3 { 50u8 } else { (i % 5).to_u8() }
-        events[pos + 4] = (3 * i).to_u8()
-        events[pos + 5] = 3
-        events[pos + 6] = (4 * i).to_u8()
-        events[pos + 7] = 1
-    }
-    let text = [0u8; 694]
-    let seed = [0u32; 1]
-    let decoded = [0u8; 512]
-    for count in [50u32, 64u32] {
-        let n = bg_replay_encode(0xffffffff, events, count, mut text)
-        assert n == if count == 50 { 544u32 } else { 694u32 }
-        for c in text[..n.to_u64()] {
-            assert (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
-        }
-        assert bg_replay_decode(text[..n.to_u64()], mut seed, mut decoded) == count
-        assert seed[0] == 0xffffffff
-        for i in 0..count.to_u64() * 8 { assert events[i] == decoded[i] }
-    }
-    assert bg_replay_encode(0, events, 65, mut text) == 0
-    assert bg_replay_encode(0, events[..7], 1, mut text) == 0
-    let short = [0u8; 693]
-    assert bg_replay_encode(0, events, 64, mut short) == 0
-}
-
-test "replay rejects invalid symbols, padding bits, truncation, headers and events before writing" {
-    let seed = [42u32; 1]
-    let out = [255u8; 8]
-    let malformed: Vec<str> = [
-        "", "AQAAAO--rd", "AQAAAO--rd4=", "AQAAAO++rd4", "AQAAAO--rd5",
-        "AAAAAO--rd4", "AwAAAO--rd4", "_wAAAO--rd4",
-        "AQEAAO--rd4", "AQABAO--rd4", "AQABAO--rd7__wEO_wP_",
-        "AQABAO--rd7__wYO_wP_AQ", "AQABAO--rd7__wUF_wP_AQ",
-    ]
-    for bad in malformed {
-        let bytes = std.bytes.of_str(bad)
-        assert bg_replay_decode(bytes, mut seed, mut out) == 0xffffffff
-        assert seed[0] == 42 && out[2] == 255
-    }
-    let valid = std.bytes.of_str("AQABAO--rd7__wEO_wP_AQ")
-    let short = [0u8; 7]
-    assert bg_replay_decode(valid, mut seed, mut short) == 0xffffffff
-    let event: [u8; 8] = [0,0,4,51,0,0,0,0]
-    let text = [0u8; 22]
-    assert bg_replay_encode(0, event, 1, mut text) == 0
 }
 
 test "frame and placement follow the shader byte layout" {

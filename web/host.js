@@ -1,5 +1,4 @@
 import { createSoundscape } from './sound.js';
-import { replayCodec } from './replay.js';
 
 const WIDTH = 1280, HEIGHT = 720, COUNT = 524288;
 const $ = id => document.getElementById(id);
@@ -10,7 +9,7 @@ const message = text => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=3');
+  const response = await fetch('/blood_client.wasm?v=4');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -77,7 +76,6 @@ async function boot() {
     if (!ptr) throw new Error(`Cannot allocate ${size} bytes for Blood`);
     return ptr;
   }
-  const replay = replayCodec(wasm, alloc);
   const bytes = (ptr, size) => new Uint8Array(wasm.memory.buffer, ptr, size);
   const floats = (ptr, size) => new Float32Array(wasm.memory.buffer, ptr, size);
   const words = (ptr, size) => new Uint32Array(wasm.memory.buffer, ptr, size);
@@ -281,8 +279,6 @@ async function boot() {
     document.body.classList.remove('expanded');
     plate.innerHTML = new TextDecoder().decode(bytes(htmlOut, length));
     plate.querySelector('.close').onclick = () => { closePlate(); canvas.focus(); };
-    const sharePlant = plate.querySelector('.share-plant');
-    if (sharePlant) sharePlant.onclick = share;
     wasm.bg_select_slot(...state, slot, 1);
     selected = slot;
     plate.hidden = false;
@@ -344,29 +340,10 @@ async function boot() {
   let living = false, available = true, ready = false, burning = false;
   let ecoTick = 0, halfTick = false, simDue = 0, simBusy = false;
   const wind = () => Number($('wind').ariaPressed === 'true');
-  let seed = 42, events = [], lastEvent = 0, playback = [], queued = [], flights = [], notice;
-  function record(kind, param = 0, x = 0, y = 0) {
-    const tick = ecoTick + Number(halfTick);
-    const event = { tickDelta: Math.min(65535, tick - lastEvent), kind, param: Math.round(param),
-      x: Math.max(0, Math.min(1023, Math.floor(x))), y: Math.max(0, Math.min(511, Math.floor(y))) };
-    if (events.length < 64) {
-      events = [...events, event];
-      lastEvent = tick;
-    } else message('Garden links include the first 64 events.');
-    return event;
-  }
-  async function share() {
-    if (!ready) return;
-    try {
-      const code = replay.encode(seed, [...events, ...playback]);
-      history.replaceState(null, '', '#g=' + code);
-      await navigator.clipboard.writeText(location.href);
-      message('Garden link copied');
-      clearTimeout(notice);
-      notice = setTimeout(() => {
-        if ($('message').textContent === 'Garden link copied') message('');
-      }, 1800);
-    } catch (error) { message(`Could not copy the garden link: ${error.message}`); }
+  let seed = 42, queued = [], flights = [];
+  function interact(kind, param = 0, x = 0, y = 0) {
+    queued = [...queued, { kind, param: Math.round(param),
+      x: Math.max(0, Math.min(1023, Math.floor(x))), y: Math.max(0, Math.min(511, Math.floor(y))) }];
   }
   // Keep sparse writes in server order, including across a staged checkpoint swap.
   function enqueue(work, signal = session.signal) {
@@ -445,16 +422,14 @@ async function boot() {
     write(fire, fireState, COUNT * 4);
     wasm.bg_set_burning(...state, 0);
   }
-  function grow(link) {
+  function grow() {
     stopSession();
     session = new AbortController();
     living = halfTick = false;
-    ecoTick = lastEvent = simDue = 0;
-    events = queued = flights = [];
-    seed = link?.seed ?? ((seed + 1009) >>> 0);
-    playback = link?.events ?? [];
-    if (!link && location.hash.startsWith('#g=')) history.replaceState(null, '', location.pathname + location.search);
-    $('share').disabled = $('turbo').disabled = true;
+    ecoTick = simDue = 0;
+    queued = flights = [];
+    seed = (seed + 1009) >>> 0;
+    $('turbo').disabled = true;
     climate.value = 0;
     temperature();
     modes[0].checked = true;
@@ -482,7 +457,7 @@ async function boot() {
       }
       signal.throwIfAborted();
       ready = true;
-      $('share').disabled = $('turbo').disabled = false;
+      $('turbo').disabled = false;
       $('training').hidden = true;
       pace();
     });
@@ -571,11 +546,6 @@ async function boot() {
       await queueGenomes(garden, signal);
     }, signal));
   }
-  function interact(kind, param, x, y) {
-    const event = record(kind, param, x, y);
-    playback = [];
-    queued = [...queued, event];
-  }
   async function ecosystem(signal) {
     const f = floats(frameOut, frameLen / 4), pitch = f[2];
     const cx = f[18] + f[0] / pitch, cy = f[19] + f[1] / pitch;
@@ -607,16 +577,10 @@ async function boot() {
     }
   }
   async function dispatchEvents(signal) {
-    while (queued.length || (playback.length && lastEvent + playback[0].tickDelta <= ecoTick)) {
-      if (queued.length) {
-        const [event, ...rest] = queued;
-        queued = rest;
-        await applyEvent(event);
-      } else {
-        const [event, ...rest] = playback;
-        playback = rest;
-        await applyEvent(record(event.kind, event.param, event.x, event.y));
-      }
+    while (queued.length) {
+      const [event, ...rest] = queued;
+      queued = rest;
+      await applyEvent(event);
       signal.throwIfAborted();
     }
     while (flights.length && flights[0].tick <= ecoTick) {
@@ -666,7 +630,35 @@ async function boot() {
     wasm.bg_wheel(...state, event.deltaY, event.deltaMode, event.offsetX, event.offsetY);
     if (before !== revision()) closePlate();
   }, { passive: false });
+  const touches = new Map();
+  let pinching = false, pinchDist = 0;
+  const pinchMeasure = () => {
+    const [a, b] = [...touches.values()];
+    return { dist: Math.hypot(b.x - a.x, b.y - a.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+  canvas.addEventListener('gesturestart', event => event.preventDefault());
+  canvas.addEventListener('gesturechange', event => event.preventDefault());
   canvas.onpointerdown = event => {
+    if (event.pointerType === 'touch') {
+      sound.unlock();
+      pick++;
+      field(false);
+      explain(false);
+      try { canvas.setPointerCapture(event.pointerId); } catch {}
+      touches.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
+      if (touches.size === 1 && !pinching) {
+        wasm.bg_pointer_down(...state, event.offsetX, event.offsetY);
+      } else if (touches.size >= 2) {
+        if (!pinching) {
+          pinching = true;
+          canvas.classList.remove('dragging');
+          wasm.bg_pointer_up(...state, -1, -1, hitOut, 3);
+          closePlate();
+        }
+        pinchDist = pinchMeasure().dist;
+      }
+      return;
+    }
     if (!event.isPrimary || event.button !== 0) return;
     sound.unlock();
     pick++;
@@ -676,6 +668,24 @@ async function boot() {
     wasm.bg_pointer_down(...state, event.offsetX, event.offsetY);
   };
   canvas.onpointermove = event => {
+    if (event.pointerType === 'touch') {
+      if (!touches.has(event.pointerId)) return;
+      touches.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
+      if (touches.size >= 2) {
+        const { dist, mx, my } = pinchMeasure();
+        if (dist > 4 && pinchDist > 4) {
+          pick++;
+          const before = revision();
+          wasm.bg_wheel(...state, -260 * Math.log2(dist / pinchDist), 0, mx, my);
+          if (before !== revision()) closePlate();
+        }
+        pinchDist = dist;
+      } else if (!pinching) {
+        const pan = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
+        canvas.classList.toggle('dragging', pan === 1);
+      }
+      return;
+    }
     if (!event.isPrimary) return;
     const pan = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
     canvas.classList.toggle('dragging', pan === 1);
@@ -692,9 +702,29 @@ async function boot() {
     }
   }
   canvas.onpointerup = event => {
+    if (event.pointerType === 'touch') {
+      const had = touches.delete(event.pointerId);
+      if (touches.size >= 2) pinchDist = pinchMeasure().dist;
+      else if (touches.size === 0) {
+        const wasPinch = pinching;
+        pinching = false;
+        pinchDist = 0;
+        if (had && !wasPinch) release(event.offsetX, event.offsetY);
+      }
+      return;
+    }
     if (canvas.hasPointerCapture(event.pointerId)) release(event.offsetX, event.offsetY);
   };
   canvas.onpointercancel = event => {
+    if (event.pointerType === 'touch') {
+      touches.delete(event.pointerId);
+      if (touches.size === 0) {
+        pinching = false;
+        pinchDist = 0;
+        wasm.bg_pointer_up(...state, -1, -1, hitOut, 3);
+      }
+      return;
+    }
     if (event.isPrimary) release(-1, -1);
   };
   const tools = [...$('tools').children];
@@ -747,7 +777,6 @@ async function boot() {
     const param = (climate.valueAsNumber + 1) * 10;
     debounce = setTimeout(() => interact(4, param), 220);
   };
-  $('share').onclick = share;
   $('mute').onclick = () => {
     sound.setMuted(!sound.isMuted());
     sound.unlock();
@@ -762,7 +791,6 @@ async function boot() {
     const key = event.key.toLowerCase();
     if (/^[1-4]$/.test(key)) return selectTool(Number(key) - 1);
     if (key === 'r') $('grow').click();
-    else if (key === 's') $('share').click();
     else if (key === 'm') $('mute').click();
     else if (key === 'h') { pick++; document.body.classList.toggle('expanded'); }
     else if (key === 'escape') {
@@ -837,7 +865,7 @@ async function boot() {
     device.destroy();
   });
   resumeLoop();
-  grow(location.hash.startsWith('#g=') ? replay.decode(location.hash.slice(3)) : null);
+  grow();
 }
 
 boot().catch(error => message(`Transect unavailable: ${error.message}. Reload to retry.`));

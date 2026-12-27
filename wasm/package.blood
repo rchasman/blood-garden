@@ -23,8 +23,6 @@ Package {
         "bg_parse_patch",
         "bg_format_specimen",
         "bg_format_specimen_lineage",
-        "bg_format_tape_line",
-        "bg_replay_encode",
-        "bg_replay_decode"
+        "bg_format_tape_line"
     ] }
 }

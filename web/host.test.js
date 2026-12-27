@@ -11,7 +11,7 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   for (const name of ['state_size', 'frame_size', 'init', 'set_viewport', 'tick', 'wheel', 'pointer_down',
     'pointer_move', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
     'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'parse_patch',
-    'format_tape_line', 'format_specimen', 'format_specimen_lineage', 'replay_encode', 'replay_decode']) {
+    'format_tape_line', 'format_specimen', 'format_specimen_lineage']) {
     expect(typeof wasm[`bg_${name}`]).toBe('function');
   }
   wasm.__wasm_call_ctors?.();
@@ -55,18 +55,10 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(plate).toContain('class="close"');
   const lineage = wasm.bg_format_specimen_lineage(pioneer, 16, 0x02061010, 0x80808007, 42, html, 4096);
   const record = new TextDecoder().decode(bytes(html, lineage));
-  expect(record).toContain('share-plant');
+  expect(record).not.toContain('share-plant');
   expect(record).toContain('6 m');
   const carried = wasm.bg_format_specimen_lineage(pioneer, 16, 0x05061010, 0x80808007, 42, html, 4096);
   expect(new TextDecoder().decode(bytes(html, carried))).toContain('Carried by bird');
-  const { replayCodec } = await import('./replay.js');
-  const codec = replayCodec(wasm, alloc);
-  const events = Array.from({ length: 64 }, (_, i) => ({ tickDelta: 500 + i, kind: i % 5 + 1, param: 2, x: 1000, y: 511 }));
-  const code = codec.encode(0xfedcba98, events);
-  expect(code.length).toBe(694);
-  expect(codec.decode(code)).toEqual({ seed: 0xfedcba98, events });
-  expect(codec.decode('!')).toBeNull();
-  expect(codec.decode(codec.encode(42, []))).toEqual({ seed: 42, events: [] });
 
   const hit = alloc(12);
   const dock = (await asset('index.html').text()).split('id="tools"')[1];

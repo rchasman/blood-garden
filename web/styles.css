@@ -81,7 +81,6 @@ h1 { font: italic 26px/1 var(--serif); letter-spacing: -.035em; }
 .actions { right: var(--edge); border-radius: 40px; padding: 4px; }
 #grow { padding-inline: 16px; font-weight: 600; }
 #mute[aria-pressed=false] .silent, #mute[aria-pressed=true] .waves { display: none; }
-.share-plant { border: 1px solid var(--rule); }
 #message, #tools { left: 50%; transform: translateX(-50%); max-width: calc(100vw - 2 * var(--edge)); width: max-content; }
 #message { top: 25%; padding: 9px 16px; pointer-events: none; text-align: center; }
 #tools { bottom: var(--edge); padding: 5px; border-radius: 30px; gap: 1px; }
