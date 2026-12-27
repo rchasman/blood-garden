@@ -146,11 +146,6 @@ export async function createWasmEngine() {
       if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) throw new Error('Invalid slot');
       return reply(await sim('lineage', { slot }));
     }
-    if (pathname === '/api/sound/metrics') {
-      const { metrics } = await sim('sound_metrics', { cx: number('cx'), cy: number('cy'), vw: number('vw'),
-        vh: number('vh'), wind: number('wind') });
-      return reply(metrics);
-    }
     if (pathname === '/api/breed') {
       const brush = { ...point(), radius: number('radius') };
       seed += 1009;

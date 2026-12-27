@@ -107,30 +107,6 @@ test "canopy responds to a living tree and preserves the river" {
     assert ground[4] == 7
 }
 
-test "sound samples visible heat and current independently" {
-    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
-    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
-    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 128)
-    let birds = [0.0f32; 2736]
-    let fauna = Vec.filled<f32>(32768, 0.0)
-    let out = [0.0f32; 11]
-    birds[5] = 4.0
-    birds[17] = 1.0
-    birds[24] = 105.0
-    birds[29] = 1.0
-    fauna[31236] = 3.0
-    fauna[31237] = 1.0
-    eng_sound_metrics(garden, ground, fire, fauna, birds, 50.0, 50.0, 100.0, 100.0, 0.0, mut out)
-    assert out[8] == 0.15 && out[9] == 0.15 && out[10] == 0.5
-    eng_sound_metrics(garden, ground, fire, fauna, birds, 8.0, 6.0, 16.0, 12.0, 2.0, mut out)
-    assert out[2] == 0.0 && out[3] == 0.0
-    fire[0] = 255
-    ground[2] = 64
-    eng_sound_metrics(garden, ground, fire, fauna, birds, 8.0, 6.0, 16.0, 12.0, 12.0, mut out)
-    assert out[2] > 0.0 && out[3] > 0.0 && out[1] == 1.0
-    for value in out { assert value >= 0.0 && value <= 1.0 }
-}
-
 test "bee pollen reaches an upwind mother, flies feed traps and ash grows a legal child" {
     let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
     let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)

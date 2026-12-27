@@ -109,50 +109,6 @@ pub fn eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32
     init_birds(mut birds_buf, seed)
 }
 
-@export("eng_sound_metrics")
-pub fn eng_sound_metrics(garden: [u8], ground_field: [u8], fire_buf: [u8], fauna_buf: [f32], birds_buf: [f32],
-                         cam_x: f32, cam_y: f32, view_w: f32, view_h: f32, wind: f32, mut out11: [f32]) {
-    let left = cam_x - view_w * 0.5
-    let top = cam_y - view_h * 0.5
-    for v in mut out11 { v = 0.0 }
-    for row in 0..12u64 {
-        for col in 0..16u64 {
-            let slot = cell_at(left + (col.to_f32() + 0.5) * view_w / 16.0, top + (row.to_f32() + 0.5) * view_h / 12.0)
-            let at = slot * 16
-            if garden[at + 15] != 0 { out11[0] += garden[at + 14].to_f32() / (15.0 * 192.0) }
-            out11[2] += fire_buf[slot * 5].to_f32() / (255.0 * 192.0)
-            let vx = ground_field[slot * 4 + 2].to_f32() - 128.0
-            let vy = ground_field[slot * 4 + 3].to_f32() - 128.0
-            out11[3] += (vx * vx + vy * vy).sqrt() / (64.0 * 192.0)
-            if flower(garden[at..at + 16]) { out11[6] += 1.0 / 192.0 }
-            out11[7] += garden[at].to_f32() / (7.0 * 192.0)
-        }
-    }
-    out11[1] = wind.abs() / 8.0
-    let area = (view_w * view_h).max(1.0)
-    for i in 0..AGENTS {
-        let at = i * 8
-        let x = fauna_buf[at] - left
-        let y = fauna_buf[at + 1] - top
-        if x < 0.0 || y < 0.0 || x >= view_w || y >= view_h || fauna_buf[at + 5] == 0.0 { continue }
-        if fauna_buf[at + 4] == 0.0 { out11[4] += 100.0 / area }
-        if fauna_buf[at + 4] == 1.0 { out11[5] += 200.0 / area }
-        if fauna_buf[at + 4] == 3.0 { out11[9] += 1.0 }
-    }
-    for i in 0..160u64 {
-        let at = i * 12
-        let x = birds_buf[at] - left
-        let y = birds_buf[at + 1] - top
-        if x < 0.0 || y < 0.0 || x >= view_w || y >= view_h || birds_buf[at + 5] == 0.0 { continue }
-        out11[8] += 1.0
-        if birds_buf[at + 5] == 4.0 { out11[10] += 1.0 }
-    }
-    out11[10] /= out11[8].max(1.0)
-    out11[8] = out11[8] * 750.0 / area
-    out11[9] = out11[9] * 1500.0 / area
-    for v in mut out11 { v = v.clamp(0.0, 1.0) }
-}
-
 priv fn enrich(mut ground: [u8], slot: u64, dose: u8) {
     let at = slot * 4 + 1
     ground[at] += std.num.min(255 - ground[at], dose)

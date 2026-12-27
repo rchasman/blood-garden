@@ -90,12 +90,11 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   const { module, instance } = await WebAssembly.instantiate(await asset('blood_engine.wasm').arrayBuffer());
   expect(WebAssembly.Module.imports(module)).toEqual([]);
   for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'train_steps',
-    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'sound_metrics', 'fire_ignite', 'fire_step']) {
+    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'fire_ignite', 'fire_step']) {
     expect(typeof instance.exports[`eng_${name}`]).toBe('function');
   }
   expect(instance.exports.eng_init_world.length).toBe(15);
   expect(instance.exports.eng_eco_step.length).toBe(33);
-  expect(instance.exports.eng_sound_metrics.length).toBe(17);
   const { createWasmEngine } = await import('./engine_bridge.js');
   const { post, destroy } = await createWasmEngine();
   const startUrl = '/api/grow/start?mode=wetland_surge&seed=1051';
@@ -151,10 +150,6 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
     }
   }
   expect(landed).toBe(true);
-  const { data: metrics } = await post('/api/sound/metrics?cx=512&cy=256&vw=128&vh=72&wind=1');
-  expect(metrics).toBeInstanceOf(Float32Array);
-  expect(metrics.length).toBe(11);
-  expect(metrics.every(n => n >= 0 && n <= 1)).toBe(true);
   const burst = await post('/api/burst');
   expect(Number(burst.headers.get('X-Alive-Plants'))).toBeLessThan(524288);
   for (const url of ['/api/fire/ignite?x=64&y=256', '/api/fire/step?dt=0.05']) {

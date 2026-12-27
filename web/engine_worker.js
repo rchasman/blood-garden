@@ -2,7 +2,7 @@ const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
   const url = new URL('./blood_engine.wasm', import.meta.url);
-  if (url.protocol !== 'file:') url.search = '?v=3';
+  if (url.protocol !== 'file:') url.search = '?v=4';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
   try {
@@ -50,7 +50,6 @@ function allocate(wasm, role, maxCount) {
   const groundField = alloc(SLOTS * 4), pollenBuf = alloc(SLOTS * 2, Uint32Array);
   const parentageBuf = alloc(SLOTS, Uint32Array), faunaBuf = alloc(4096 * 8, Float32Array);
   const seedsBuf = alloc(4096 * 8, Float32Array), birds = alloc(228 * 12, Float32Array);
-  const soundOut = alloc(11, Float32Array);
   const ecoStats = alloc(6, Uint32Array), ecoPatch = alloc(2576);
   const floats = slice => new Float32Array(wasm.memory.buffer, ...slice).slice();
   const words = slice => new Uint32Array(wasm.memory.buffer, ...slice);
@@ -104,10 +103,6 @@ function allocate(wasm, role, maxCount) {
     lineage({ slot }) {
       const ground = new DataView(wasm.memory.buffer, groundField[0]).getUint32(slot * 4, true);
       return { parentage: words(parentageBuf)[slot], ground };
-    },
-    sound_metrics({ cx, cy, vw, vh, wind }) {
-      wasm.eng_sound_metrics(...garden, ...groundField, ...fireBuf, ...faunaBuf, ...birds, cx, cy, vw, vh, wind, ...soundOut);
-      return { metrics: floats(soundOut) };
     },
     spring({ cx, cy, generation }) {
       const start = performance.now();

@@ -1,5 +1,3 @@
-import { createSoundscape } from './sound.js';
-
 const WIDTH = 1280, HEIGHT = 720, COUNT = 524288;
 const $ = id => document.getElementById(id);
 const canvas = $('garden-canvas'), plate = $('plate'), ecology = $('ecology'), about = $('about');
@@ -49,7 +47,7 @@ async function nativePost(url, signal) {
   }
   const data = await response.arrayBuffer();
   signal.throwIfAborted();
-  return { data: url.startsWith('/api/sound/metrics') ? new Float32Array(data) : data, headers: response.headers };
+  return { data, headers: response.headers };
 }
 
 async function connectEngine() {
@@ -66,7 +64,6 @@ async function boot() {
   if (!navigator.gpu) return message(gpuHelp);
   const [wasm, adapter, engine] = await Promise.all([loadClient(), navigator.gpu.requestAdapter(), connectEngine()]);
   const { post } = engine;
-  const sound = createSoundscape();
   const context = adapter && canvas.getContext('webgpu');
   if (!context) return message(gpuHelp);
   const device = await adapter.requestDevice();
@@ -571,10 +568,6 @@ async function boot() {
     device.queue.writeBuffer(birdsGpu, 0, birds);
     lastEcoTime = performance.now();
     living = true;
-    if (ecoTick % 2 === 0 && !sound.isMuted()) {
-      const metrics = await post(`/api/sound/metrics?cx=${cx}&cy=${cy}&vw=${vw}&vh=${vh}&wind=${4.5 * w}`, signal);
-      sound.update(metrics.data);
-    }
   }
   async function dispatchEvents(signal) {
     while (queued.length) {
@@ -621,7 +614,6 @@ async function boot() {
     canvas.height = Math.max(1, Math.round(height * ratio));
     wasm.bg_set_viewport(...state, width, height, canvas.width, canvas.height, ratio);
   });
-  window.addEventListener('pointerdown', () => sound.unlock(), { passive: true });
   resize.observe(canvas);
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
@@ -640,7 +632,6 @@ async function boot() {
   canvas.addEventListener('gesturechange', event => event.preventDefault());
   canvas.onpointerdown = event => {
     if (event.pointerType === 'touch') {
-      sound.unlock();
       pick++;
       field(false);
       explain(false);
@@ -660,7 +651,6 @@ async function boot() {
       return;
     }
     if (!event.isPrimary || event.button !== 0) return;
-    sound.unlock();
     pick++;
     field(false);
     explain(false);
@@ -777,21 +767,13 @@ async function boot() {
     const param = (climate.valueAsNumber + 1) * 10;
     debounce = setTimeout(() => interact(4, param), 220);
   };
-  $('mute').onclick = () => {
-    sound.setMuted(!sound.isMuted());
-    sound.unlock();
-    $('mute').setAttribute('aria-pressed', String(sound.isMuted()));
-    $('mute').title = sound.isMuted() ? 'Unmute sound (M)' : 'Mute sound (M)';
-  };
   $('warm').onclick = () => { climate.value = 2; climate.oninput(); };
   $('grow').disabled = $('ecology-toggle').disabled = false;
   window.addEventListener('keydown', event => {
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-    sound.unlock();
     const key = event.key.toLowerCase();
     if (/^[1-4]$/.test(key)) return selectTool(Number(key) - 1);
     if (key === 'r') $('grow').click();
-    else if (key === 'm') $('mute').click();
     else if (key === 'h') { pick++; document.body.classList.toggle('expanded'); }
     else if (key === 'escape') {
       if (!plate.hidden) closePlate();
@@ -814,7 +796,6 @@ async function boot() {
   let previous, request = 0, focused = document.hasFocus(), dead = false;
   const shouldRun = () => !dead && !document.hidden && focused;
   function pauseLoop() {
-    sound.pause();
     if (!request) return;
     cancelAnimationFrame(request);
     request = 0;
@@ -822,7 +803,6 @@ async function boot() {
   }
   function resumeLoop() {
     if (!shouldRun() || request) return;
-    sound.resume();
     simDue = performance.now();
     previous = undefined;
     request = requestAnimationFrame(tick);
@@ -850,7 +830,6 @@ async function boot() {
     dead = true;
     pauseLoop();
     stopSession();
-    sound.destroy();
     engine.destroy();
     message(`WebGPU device lost: ${info.message}. Reload to retry.`);
   });
@@ -859,7 +838,6 @@ async function boot() {
     dead = true;
     pauseLoop();
     stopSession();
-    sound.destroy();
     engine.destroy();
     resize.disconnect();
     device.destroy();
