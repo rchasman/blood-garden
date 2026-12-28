@@ -29,6 +29,8 @@ outside the caller's buffers.
 | pollen_buf | 1048576 u32 | 4194304 | two packed words per slot |
 | parentage_buf | 524288 u32 | 2097152 | one packed word per slot |
 | fauna_buf, seeds_buf | 32768 f32 each | 131072 each | 4096 records of eight floats each |
+| patch_out (breed) | 327696 u8 | 327696 | 16 + 16384 × 20 maximum |
+| stats_out (breed) | 3 u32 | 12 | patch count, decoded tokens, total living plants |
 | patch_out (ecosystem) | 2576 u8 | 2576 | 16 + 128 × 20 maximum |
 | stats_out (ecosystem) | 5 u32 | 20 | patch count, active seeds, active bees, flies trapped this tick, decoded tokens |
 | stats_out (spring) | 2 u32 | 8 | patch count, decoded tokens |
@@ -56,8 +58,9 @@ eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32,
 
 eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32)
 
-eng_settle_breed(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32,
-                 previous: [u8], fire: [u8], cx: f32, cy: f32, radius: f32)
+eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32, weights: [f32], masks: [u16],
+                overrides: [u8], mut ground_field: [u8], fire_buf: [u8], mut pollen_buf: [u32],
+                mut parentage_buf: [u32], mut seeds_buf: [f32], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32
 
 eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> f32
 
@@ -108,11 +111,14 @@ borders and open meadows. Only grove interiors admit trees. Shuffled candidates
 must be more than two cells from all accepted trees. The decoder fills rejected
 sites and the shaded understory after the woody layer settles.
 
-For Breed, call `eng_settle_breed` (17 scalar arguments) instead. It runs the
-same settlement with a separate full-size `previous` garden and its `fire` buffer.
-Keep both intact until the call returns. Unburned living trunks outside the
-brush take precedence over new seedlings. Use the original brush radius, not
-the expanded harvest search radius. Clear fire before initializing the new world.
+For Breed, generate 16,000 rows with `eng_breed_corpus` and train separate
+weights and moments for 8,000 steps. Keep the valley model and corpus intact.
+Call `eng_breed_patch` (27 scalar arguments) with the local weights and live
+simulation buffers. Use a radius of 36 by default, clamped to 8 through 64.
+The return value is the byte length of a `BGPT` patch. The feathered ellipse
+extends farther east than west. Living trees, burning cells and water stay
+intact. Apply only the returned records. Keep the updated ground, pollen,
+lineage and seeds for the next ecosystem tick. Leave fire and fauna in place.
 
 ## Simulation
 

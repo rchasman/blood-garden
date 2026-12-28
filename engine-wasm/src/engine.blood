@@ -44,7 +44,7 @@ pub fn eng_gen_corpus(seed: u32, num_docs: u32, mode: u32, mut corpus_out: [u8])
 @export("eng_breed_corpus")
 pub fn eng_breed_corpus(garden: [u8], cx: f32, cy: f32, radius: f32, seed: u32, num_docs: u32,
                         mut corpus_out: [u8], mut focus_out: [u8]) -> u32 {
-    let living = harvest(garden, cx, cy, radius.clamp(4.0, 80.0))
+    let living = harvest(garden, cx, cy, radius.clamp(8.0, 64.0))
     brush_corpus(garden, living, seed.to_u64(), num_docs.to_u64(), mut corpus_out)
     let name = breed_focus(garden, living)
     for i in 0..name.len() { focus_out[i] = name.byte(i) }
@@ -103,14 +103,54 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
 
 @export("eng_settle_canopy")
 pub fn eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32) {
-    let empty = Vec.new<u8>()
-    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64(), empty, empty, 0.0, 0.0, 0.0)
+    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64())
 }
 
-@export("eng_settle_breed")
-pub fn eng_settle_breed(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32,
-                        previous: [u8], fire: [u8], cx: f32, cy: f32, radius: f32) {
-    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64(), previous, fire, cx, cy, radius.max(0.0))
+@export("eng_breed_patch")
+pub fn eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32, weights: [f32], masks: [u16],
+                       overrides: [u8], mut ground_field: [u8], fire_buf: [u8], mut pollen_buf: [u32],
+                       mut parentage_buf: [u32], mut seeds_buf: [f32], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
+    let slots = breed_sites(cx, cy, radius.clamp(8.0, 64.0), seed.to_u64(), garden, overrides, fire_buf)
+    let count = std.num.min(slots.len(), 16384u64)
+    let rng = Rng.new(seed.to_u64())
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let species = flora_species()
+    let woody = Vec.new<u64>()
+    // Sample without replacement so the record limit never clips one side of the patch.
+    for i in 0..count {
+        let j = i + rng.next() % (slots.len() - i)
+        let slot = slots[j]
+        slots[j] = slots[i]
+        slots[i] = slot
+        let at = slot * 16
+        let before = life_form(garden[at..at + 16])
+        let h = habitat_at(slot, garden, overrides, light_for(garden, slot, 0))
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let form = if canopy_site(garden, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
+        let pool = site_genera(species, h, [0, form])
+        let u = rng.uniform().to_f32()
+        let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation.to_u8(),
+            mut garden[at..at + 16], .Some(pool[..]))
+        assert legal
+        if before >= 2 || life_form(garden[at..at + 16]) >= 2 { woody.push(slot) }
+        ground_field[slot * 4] = h[3]
+        pollen_buf[slot * 2] = 0
+        pollen_buf[slot * 2 + 1] = 0
+        let dx = x.to_f32() - cx
+        let dy = y.to_f32() - cy
+        let d = (dx * dx + dy * dy).sqrt().round().to_u32()
+        parentage_buf[slot] = (1u32 << 24) | (d << 16) | garden[at + 4].to_u32()
+        patch_record(mut patch_out, i, slot, garden)
+    }
+    for slot in woody { refresh_canopy(garden, slot, mut ground_field) }
+    breed_flight(cx, cy, slots[..count], mut seeds_buf)
+    let alive = 0u32
+    for slot in 0..PLANT_COUNT { if garden[slot * 16 + 15] != 0 { alive += 1 } }
+    stats_out[0] = count.to_u32()
+    stats_out[1] = (count * 15).to_u32()
+    stats_out[2] = alive
+    patch_header(mut patch_out, count)
 }
 
 @export("eng_unmasked_legality")

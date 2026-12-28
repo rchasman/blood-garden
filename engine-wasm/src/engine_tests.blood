@@ -476,26 +476,84 @@ test "settlement and immigration keep crowns in groves more than two cells apart
     }
 }
 
-test "breeding reserves healthy trunks outside the brush ahead of competing seedlings" {
+priv fn packet_word(packet: [u8], at: u64) -> u32 {
+    let word = 0u32
+    for i in 0..4u64 { word |= packet[at + i].to_u32() << (8 * i).to_u32() }
+    word
+}
+
+test "breed emits only local downwind descendants and protects trunks, water and fire" {
     let w = HabitatTest {}
-    let previous = Vec.filled<u8>(PLANT_COUNT * 16, 0)
-    let tree = 0u64
-    for x in 100..700u64 {
-        if grove_mask(x, 50) == 2 && grove_mask(x + 1, 50) == 2 && grove_mask(x + 8, 50) == 2 && grove_mask(x + 16, 50) == 2 {
-            tree = 50 * WORLD_W + x
-            break
-        }
+    let packet = Vec.filled<u8>(327696, 0)
+    let centre = 112 * WORLD_W + 300
+    let plant = [2u8, 4, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for slot in 0..PLANT_COUNT {
+        for k in 0..16u64 { w.garden[slot * 16 + k] = plant[k] }
+        w.pollen[slot * 2] = 9
+        w.pollen[slot * 2 + 1] = 10
     }
-    assert tree > 0
-    for slot in [tree, tree + 8, tree + 16] { oak(mut previous, slot, 14) }
-    previous[tree * 16 + 15] = 2
-    oak(mut w.garden, tree + 1, 15)
-    w.fire[(tree + 16) * 5 + 4] = 1
-    eng_settle_breed(mut w.garden, w.terrain, w.weights, w.masks, 2, 41, previous, w.fire,
-        (tree % WORLD_W + 8).to_f32(), 50.0, 4.0)
-    for k in 0..16u64 { assert w.garden[tree * 16 + k] == previous[tree * 16 + k] }
-    assert !living_tree(w.garden, tree + 1) && w.garden[(tree + 1) * 16 + 15] == 2
-    assert !living_tree(w.garden, tree + 8) && !living_tree(w.garden, tree + 16)
+    oak(mut w.garden, centre, 15)
+    w.terrain[(centre + 1) * 4 + 1] = 7
+    w.garden[(centre + 2) * 16 + 1] = 7
+    w.fire[(centre + 3) * 5 + 4] = 1
+    w.garden[(centre + 4) * 16 + 15] = 0
+    w.seeds[7] = 3.0
+    let before = w.garden.clone()
+    let size = eng_breed_patch(300.0, 112.0, 36.0, 2, 41, w.weights, w.masks, w.terrain, mut w.ground,
+        w.fire, mut w.pollen, mut w.lineage, mut w.seeds, mut w.garden, mut packet, mut w.stats)
+    let count = packet_word(packet, 4)
+    assert packet_word(packet, 0) == 0x54504742 && count > 3000 && count < 10000 && size == 16 + count * 20
+    assert packet_word(packet, 8) == count * 15 && packet_word(packet, 12) == 1
+    assert w.stats[0] == count && w.stats[1] == count * 15 && w.stats[2] == PLANT_COUNT.to_u32()
+    assert w.garden[(centre + 4) * 16 + 15] == 2 && w.seeds[7] == 3.0 && w.seeds[160 * 8 + 7] > 0.0
+    let changed = Vec.filled<u8>(PLANT_COUNT, 0)
+    let trees = 0u64
+    let downwind = 0u32
+    for i in 0..count.to_u64() {
+        let offset = 16 + 20 * i
+        let slot = packet_word(packet, offset).to_u64()
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        assert changed[slot] == 0 && squared_distance(centre, x, y) <= 90 * 90
+        assert slot < centre || slot > centre + 3
+        changed[slot] = 1
+        if x > 300 { downwind += 1 }
+        let at = slot * 16
+        for k in 0..16u64 { assert packet[offset + 4 + k] == w.garden[at + k] }
+        assert w.garden[at + 15] == 2 && w.pollen[slot * 2] == 0 && w.pollen[slot * 2 + 1] == 0
+        assert w.lineage[slot] >> 24 == 1 && (w.lineage[slot] & 255) >= 16
+        let genus = w.garden[at + 4].to_u64() - 16
+        for k in 0..10u64 { assert (w.masks[genus * 10 + k] & (1u16 << w.garden[at + 5 + k].to_u16())) != 0 }
+        if living_tree(w.garden, slot) {
+            assert grove_mask(x, y) == 2 && crowns_near(w.garden, slot, 4) == 0
+            trees += 1
+        }
+        assert w.ground[slot * 4] == compute_canopy_light(w.garden, slot)
+    }
+    assert trees > 5 && downwind * 100 > count * 58
+    for slot in 0..PLANT_COUNT {
+        if changed[slot] != 0 { continue }
+        for k in 0..16u64 { assert w.garden[slot * 16 + k] == before[slot * 16 + k] }
+        assert w.pollen[slot * 2] == 9 && w.pollen[slot * 2 + 1] == 10 && w.lineage[slot] == 0
+    }
+}
+
+test "breed caps a large patch without clipping its downwind edge or replacing active seeds" {
+    let w = HabitatTest {}
+    let packet = Vec.filled<u8>(327696, 0)
+    for i in 0..AGENTS { w.seeds[i * 8 + 7] = 3.0 }
+    let size = eng_breed_patch(300.0, 112.0, 64.0, 2, 41, w.weights, w.masks, w.terrain, mut w.ground,
+        w.fire, mut w.pollen, mut w.lineage, mut w.seeds, mut w.garden, mut packet, mut w.stats)
+    assert size == 327696 && packet_word(packet, 4) == 16384 && w.stats[2] == 16384
+    let east = false
+    let south = false
+    for i in 0..16384u64 {
+        let slot = packet_word(packet, 16 + 20 * i).to_u64()
+        if slot % WORLD_W > 390 { east = true }
+        if slot / WORLD_W > 170 { south = true }
+    }
+    assert east && south
+    for i in 0..AGENTS { assert w.seeds[i * 8 + 7] == 3.0 }
 }
 
 test "closed broadleaf forest burns at most ten percent of meadow area in still air" {

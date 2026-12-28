@@ -425,8 +425,47 @@ priv fn settle_plant(mut decoder: Decoder, masks: [u16], species: [SpeciesSpec],
     assert legal
 }
 
-fn settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u8, seed: u64,
-                 previous: [u8], fire: [u8], cx: f32, cy: f32, radius: f32) {
+fn breed_sites(cx: f32, cy: f32, r: f32, seed: u64, garden: [u8], overrides: [u8], fire: [u8]) -> Vec<u64> {
+    let sites = Vec.new<u64>()
+    let box = neighbours(cell_at(cx, cy), (2.2 * r).to_u64() + 1)
+    let rng = Rng.new(seed ^ DRIFT_SEED)
+    for y in box.2..box.3 {
+        let dy = (y.to_f32() - cy) / (1.15 * r)
+        for x in box.0..box.1 {
+            let dx = (x.to_f32() - cx - 0.35 * r) / (1.45 * r)
+            let d = (dx * dx + dy * dy).sqrt()
+            if d > 1.22 { continue }
+            let edge = 1.0 + 0.22 * flora_noise(x, y, (0.4 * r).to_u64(), seed)
+            let density = flora_smooth(((edge - d) / 0.24).clamp(0.0, 1.0))
+            if rng.uniform().to_f32() >= density { continue }
+            let slot = y * WORLD_W + x
+            if overrides[slot * 4 + 1] == 7 || garden[slot * 16 + 1] >= 7 || fire[slot * 5 + 4] == 1 || living_tree(garden, slot) { continue }
+            sites.push(slot)
+        }
+    }
+    sites
+}
+
+fn breed_flight(cx: f32, cy: f32, sites: [u64], mut seeds: [f32]) {
+    let used = 0u64
+    for i in 0..AGENTS {
+        if used == 160 || used == sites.len() { break }
+        let at = i * 8
+        if seeds[at + 7] != 0.0 { continue }
+        let slot = sites[used]
+        seeds[at] = cx
+        seeds[at + 1] = cy
+        seeds[at + 2] = cx
+        seeds[at + 3] = cy
+        seeds[at + 4] = (slot % WORLD_W).to_f32()
+        seeds[at + 5] = (slot / WORLD_W).to_f32()
+        seeds[at + 6] = 0.0
+        seeds[at + 7] = if used % 2 == 0 { 1.0 } else { 2.0 }
+        used += 1
+    }
+}
+
+fn settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u8, seed: u64) {
     let candidates = Vec.new<u64>()
     let replace = Vec.filled<u8>(PLANT_COUNT, 0)
     for slot in 0..PLANT_COUNT {
@@ -434,25 +473,11 @@ fn settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16]
         garden[slot * 16 + 15] = 0
         candidates.push(slot)
     }
-    // Reserve surviving trunks before the lottery, including recruits of the new generation.
-    if !previous.is_empty() {
-        for slot in 0..PLANT_COUNT {
-            if !living_tree(previous, slot) { continue }
-            let stage = fire[slot * 5 + 4]
-            if stage == 1 || stage == 2 || overrides[slot * 4 + 1] == 7 { continue }
-            let dx = (slot % WORLD_W).to_f32() - cx
-            let dy = (slot / WORLD_W).to_f32() - cy
-            if dx * dx + dy * dy <= radius * radius || !canopy_site(garden, slot) { continue }
-            let at = slot * 16
-            for k in 0..16u64 { garden[at + k] = previous[at + k] }
-        }
-    }
     let rng = Rng.new(seed)
     for i in 0..candidates.len() {
         let j = i + rng.next() % (candidates.len() - i)
         let slot = candidates[j]
         candidates[j] = candidates[i]
-        if living_tree(garden, slot) { continue }
         if canopy_site(garden, slot) { garden[slot * 16 + 15] = generation } else { replace[slot] = 1 }
     }
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)

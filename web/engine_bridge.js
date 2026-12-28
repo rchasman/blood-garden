@@ -49,7 +49,7 @@ export async function createWasmEngine() {
     tokPerSec = tokens / (elapsed / 1000);
   }
   async function decodeAll({ weights, overridesChanged, enforceMasks = 1, bareIfIllegal = 0,
-    driftSeed = DRIFT, focus, brush }) {
+    driftSeed = DRIFT }) {
     generation = epoch % 255 + 1;
     const start = performance.now();
     const chunks = await Promise.all(decoders.map(({ call, startSlot, count }) => call('decode', {
@@ -60,14 +60,14 @@ export async function createWasmEngine() {
     const garden = new Uint8Array(SLOTS * 16);
     for (const chunk of chunks) garden.set(new Uint8Array(chunk.buffer), chunk.startSlot * 16);
     const settled = await sim('set_garden', {
-      buffer: garden.buffer, seed, generation, driftSeed, enforceMasks, brush,
+      buffer: garden.buffer, seed, generation, driftSeed, enforceMasks,
     }, [garden.buffer]);
     alive = settled.alive;
     record(SLOTS * 15, decodeElapsed);
     epoch++;
     masked = enforceMasks * 100;
     unmasked = settled.legality;
-    return reply(settled.buffer, focus === undefined ? {} : { 'X-Breed-Focus': focus });
+    return reply(settled.buffer);
   }
   async function train(steps) {
     const numSteps = Math.min(steps, STEPS - step);
@@ -138,12 +138,13 @@ export async function createWasmEngine() {
       return reply(await sim('lineage', { slot }));
     }
     if (pathname === '/api/breed') {
-      const brush = { ...point(), radius: number('radius') };
-      seed += 1009;
-      const result = await sim('breed_start', { ...brush, seed, numSteps: STEPS });
-      ({ weights, loss, trainMs } = result);
-      step = STEPS;
-      return decodeAll({ weights, focus: result.focus, brush });
+      const result = await sim('breed_patch', { ...point(), radius: number('radius', 36),
+        seed: (seed + 1009 * epoch) >>> 0, generation: epoch % 255 + 1 });
+      totalTokens += result.tokens;
+      alive = result.alive;
+      generation = epoch % 255 + 1;
+      epoch++;
+      return { ...reply(result.packet, { 'X-Breed-Focus': result.focus }), ground: result.ground };
     }
     if (pathname === '/api/spring') {
       const result = await sim('spring', { ...point(), generation });
