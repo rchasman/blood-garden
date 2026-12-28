@@ -59,13 +59,14 @@ test "fire advances one fixed tick and regrows without changing soil" {
     let masks = build_genus_masks()
     let weights = Vec.filled<f32>(7456, 0.0)
     let terrain = [255u8; 4]
+    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 7)
     garden[2] = 3
     fire[3] = 8
     fire[4] = 1
-    assert eng_fire_step(0.008, 0.0, 0.0, 1, weights, masks, terrain, mut fire, mut garden, mut packet, mut tokens) == 24
+    assert eng_fire_step(0.008, 0.0, 0.0, 1, weights, masks, terrain, ground, mut fire, mut garden, mut packet, mut tokens) == 24
     assert fire[4] == 2 && fire[1] == 245
     fire[1] = 96
-    assert eng_fire_step(0.016, 0.0, 0.0, 1, weights, masks, terrain, mut fire, mut garden, mut packet, mut tokens) == 44
+    assert eng_fire_step(0.016, 0.0, 0.0, 1, weights, masks, terrain, ground, mut fire, mut garden, mut packet, mut tokens) == 44
     assert garden[2] == 3 && garden[3] == 7 && garden[15] == 2 && tokens[0] == 15
 }
 
@@ -82,8 +83,8 @@ test "spring vectors run downstream faster than the banks" {
     assert stats[0] > 100 && size == 16 + stats[0] * 20
     let source = (50u64 * WORLD_W + 42) * 4
     assert terrain[source + 1] == 7 && ground[source + 2] == 64 && ground[source + 3] == 128
-    assert garden[source * 4 + 1] == 7 && garden[source * 4 + 81] >= 5
-    assert ground[source + 22] > 100 && ground[source + 22] < 128
+    assert garden[source * 4 + 1] == 7 && garden[source * 4 + 81] >= 4
+    assert ground[source + 14] > 100 && ground[source + 14] < 128 && ground[source + 22] == 128
 }
 
 test "canopy responds to a living tree and preserves the river" {
@@ -106,9 +107,9 @@ test "canopy responds to a living tree and preserves the river" {
     ground[2] = 64
     ground[3] = 128
     eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 1)
-    assert ground[0] == 7 && ground[4] <= 2 && ground[8] <= 2 && ground[12] == 7 && ground[5] == 128 && ground[6] == 128
+    assert ground[0] == 7 && ground[4] == 3 && ground[8] == 4 && ground[12] == 7 && ground[5] == 128 && ground[6] == 128
     assert ground[(WORLD_W + 2) * 4] == 6 && ground[(WORLD_W - 1) * 4] == 7
-    assert ground[44] == 5 && ground[(WORLD_W + 11) * 4] == 6 && ground[48] == 7
+    assert ground[44] == 5 && ground[(WORLD_W + 11) * 4] == 5 && ground[48] == 7
     assert ground[84] == 7
     assert ground[2] == 64 && pollen[0] == 0 && lineage[0] == 0 && seeds[7] == 0.0
     assert fauna[4] == 0.0 && fauna[18404] == 1.0 && fauna[27204] == 2.0 && fauna[31236] == 3.0
@@ -288,7 +289,7 @@ test "oak shade recruits woodland plants at initialization and during rolling su
     }
     for slot in [1u64, 2] {
         let at = slot * 16
-        assert w.garden[at + 15] == 2 && w.garden[at + 3] == w.ground[slot * 4] && w.garden[at + 3] <= 2
+        assert w.garden[at + 15] == 2 && w.garden[at + 3] == w.ground[slot * 4] && w.garden[at + 3] <= 4
         let token = w.garden[at + 4]
         assert (token >= 76 && token <= 78) || (token >= 80 && token <= 82) || token == 44 || token == 91 || token == 94 || token == 95 || token == 127
         assert w.lineage[slot] == 0x04000000
@@ -307,12 +308,12 @@ test "a burned pine releases its shaded fern before the next rolling pass" {
     w.garden[tree * 16 + 15] = 1
     for k in 0..16u64 { w.garden[at + k] = fern[k] }
     eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 42)
-    assert w.ground[(tree + 2) * 4] <= 2
+    assert w.ground[(tree + 2) * 4] == 5
     w.fire[tree * 5 + 3] = 8
     w.fire[tree * 5 + 4] = 1
     let tokens = [0u32; 1]
     let packet = Vec.filled<u8>(129296, 0)
-    assert eng_fire_step(0.05, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.fire, mut w.garden, mut packet, mut tokens) >= 24
+    assert eng_fire_step(0.05, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, w.ground, mut w.fire, mut w.garden, mut packet, mut tokens) >= 24
     for tick in 10..20u32 {
         let size = eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
             mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
@@ -322,4 +323,273 @@ test "a burned pine releases its shaded fern before the next rolling pass" {
     assert w.garden[at + 3] == 7 && w.garden[at + 15] == 2
     let token = w.garden[at + 4]
     assert (token >= 16 && token <= 18) || token == 31 || token == 43 || token == 49 || token == 50 || token == 52
+}
+
+fn HabitatTest.land(mut w: HabitatTest, index: u64, mother: u64, slot: u64) {
+    let at = index * 8
+    w.seeds[at + 2] = (mother % WORLD_W).to_f32()
+    w.seeds[at + 3] = (mother / WORLD_W).to_f32()
+    w.seeds[at + 4] = (slot % WORLD_W).to_f32()
+    w.seeds[at + 5] = (slot / WORLD_W).to_f32()
+    w.seeds[at + 6] = 0.99
+    w.seeds[at + 7] = 2.0
+}
+
+fn oak(mut garden: [u8], slot: u64, height: u8) {
+    let tree = [2u8, 4, 4, 7, 67, 12, 9, 14, 10, 0, 9, 0, 1, 6, height, 1]
+    for k in 0..16u64 { garden[slot * 16 + k] = tree[k] }
+}
+
+test "a standing isolated tree rejects incoming seeds even in drought" {
+    let w = HabitatTest {}
+    oak(mut w.garden, 9, 15)
+    w.garden[9 * 16 + 1] = 0
+    w.land(0, 5, 9)
+    let bytes = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert bytes == 16 && w.stats[0] == 0
+    assert w.garden[9 * 16 + 4] == 67 && w.garden[9 * 16 + 15] == 1 && w.lineage[9] == 0
+}
+
+test "vacating a dominated crown uses the light below its neighbours" {
+    let w = HabitatTest {}
+    let slot = 10 * WORLD_W + 10
+    oak(mut w.garden, slot, 14)
+    for other in [slot - WORLD_W - 2, slot + WORLD_W + 2, slot - WORLD_W + 2] { oak(mut w.garden, other, 15) }
+    w.ground[slot * 4] = 7
+    w.land(0, slot - 5, slot)
+    let bytes = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert bytes == 36 && w.stats[0] == 1
+    assert w.garden[slot * 16 + 15] == 2 && w.garden[slot * 16 + 3] == 4
+}
+
+test "turnover follows life span and only thins crowded subordinate trees" {
+    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let slot = WORLD_W * 3 + 3
+    let rng = Rng.new(90391)
+    oak(mut garden, slot, 13)
+    oak(mut garden, slot - WORLD_W - 2, 15)
+    oak(mut garden, slot + WORLD_W + 2, 15)
+    for _ in 0..2000 { assert !turnover_hit(garden, slot, 0, mut rng) }
+    oak(mut garden, slot - WORLD_W + 2, 15)
+    let tokens = [16u8, 49, 96, 67, 67]
+    let counts = [0u64; 5]
+    for i in 0..5u64 {
+        garden[slot * 16 + 4] = tokens[i]
+        for _ in 0..40000 {
+            if turnover_hit(garden, slot, if i == 4 { 1 } else { 4 }, mut rng) { counts[i] += 1 }
+        }
+    }
+    assert counts[0] == 40000 && counts[1] > 11400 && counts[1] < 12600
+    assert counts[2] > 3700 && counts[2] < 4300 && counts[3] > 140 && counts[3] < 260
+    assert counts[4] > 1800 && counts[4] < 2200
+    garden[slot * 16 + 14] = 15
+    for other in [slot - WORLD_W - 2, slot + WORLD_W + 2, slot - WORLD_W + 2] { garden[other * 16 + 14] = 14 }
+    for _ in 0..2000 { assert !turnover_hit(garden, slot, 0, mut rng) }
+}
+
+test "settlement and immigration keep crowns in groves more than two cells apart" {
+    let w = HabitatTest {}
+    let zones = [0u64; 3]
+    for y in 0..WORLD_H {
+        for x in 0..768u64 { zones[grove_mask(x, y).to_u64()] += 1 }
+    }
+    let total = WORLD_H * 768
+    assert zones[0] * 100 >= total * 45 && zones[0] * 100 <= total * 55
+    assert zones[1] * 100 >= total * 15 && zones[1] * 100 <= total * 20
+    assert zones[2] * 100 >= total * 25 && zones[2] * 100 <= total * 35
+    for y in 100..126u64 {
+        for x in 250..350u64 { oak(mut w.garden, y * WORLD_W + x, 15) }
+    }
+    eng_settle_canopy(mut w.garden, w.terrain, w.weights, w.masks, 1, 57)
+    eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 57)
+    let trees = 0u64
+    let shade = 0u64
+    let attempts = 0u64
+    let parent = 0u64
+    for y in 100..126u64 {
+        for x in 250..350u64 {
+            let slot = y * WORLD_W + x
+            let at = slot * 16
+            assert w.garden[at + 15] == 1
+            if living_tree(w.garden, slot) {
+                assert grove_mask(x, y) == 2 && crowns_near(w.garden, slot, 4) == 0
+                trees += 1
+                parent = slot
+            } else if w.ground[slot * 4] <= 4 && life_form(w.garden[at..at + 16]) < 2 {
+                assert w.garden[at + 3] == w.ground[slot * 4]
+                if w.garden[at + 4] >= 76 && w.garden[at + 4] <= 82 { shade += 1 }
+            }
+        }
+    }
+    assert trees > 20 && shade > 20
+    for y in 100..126u64 {
+        for x in 250..350u64 {
+            let slot = y * WORLD_W + x
+            if living_tree(w.garden, slot) || attempts >= 128 { continue }
+            if grove_mask(x, y) != 2 || crowns_near(w.garden, slot, 4) > 0 {
+                w.land(attempts, parent, slot)
+                attempts += 1
+            }
+        }
+    }
+    for tick in 0..12u32 {
+        let bytes = eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+            mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+        if tick == 0 { assert bytes == 2576 }
+        for y in 100..126u64 {
+            for x in 250..350u64 {
+                let slot = y * WORLD_W + x
+                if living_tree(w.garden, slot) { assert grove_mask(x, y) == 2 && crowns_near(w.garden, slot, 4) == 0 }
+            }
+        }
+    }
+}
+
+test "breeding reserves healthy trunks outside the brush ahead of competing seedlings" {
+    let w = HabitatTest {}
+    let previous = Vec.filled<u8>(PLANT_COUNT * 16, 0)
+    let tree = 0u64
+    for x in 100..700u64 {
+        if grove_mask(x, 50) == 2 && grove_mask(x + 1, 50) == 2 && grove_mask(x + 8, 50) == 2 && grove_mask(x + 16, 50) == 2 {
+            tree = 50 * WORLD_W + x
+            break
+        }
+    }
+    assert tree > 0
+    for slot in [tree, tree + 8, tree + 16] { oak(mut previous, slot, 14) }
+    previous[tree * 16 + 15] = 2
+    oak(mut w.garden, tree + 1, 15)
+    w.fire[(tree + 16) * 5 + 4] = 1
+    eng_settle_breed(mut w.garden, w.terrain, w.weights, w.masks, 2, 41, previous, w.fire,
+        (tree % WORLD_W + 8).to_f32(), 50.0, 4.0)
+    for k in 0..16u64 { assert w.garden[tree * 16 + k] == previous[tree * 16 + k] }
+    assert !living_tree(w.garden, tree + 1) && w.garden[(tree + 1) * 16 + 15] == 2
+    assert !living_tree(w.garden, tree + 8) && !living_tree(w.garden, tree + 16)
+}
+
+test "closed broadleaf forest burns at most fifteen percent of meadow area in still air" {
+    let w = HabitatTest {}
+    let packet = Vec.filled<u8>(129296, 0)
+    let tokens = [0u32; 1]
+    let forest = Vec.new<u64>()
+    let meadow = Vec.new<u64>()
+    // Five matched pairs of isolated 37 x 37 plots. Every fifth forest slot is a trunk.
+    for i in 0..10u64 {
+        let cx = 60 + i * 90
+        for y in 82..119u64 {
+            for x in cx - 18..cx + 19 {
+                let slot = y * WORLD_W + x
+                let at = slot * 16
+                if i < 5 && (x + 2 * y) % 5 == 0 {
+                    oak(mut w.garden, slot, 15)
+                } else {
+                    w.garden[at + 1] = 4
+                    w.garden[at + 4] = if i < 5 { 76 } else { 49 }
+                    w.garden[at + 14] = 9
+                    w.garden[at + 15] = 1
+                }
+            }
+        }
+        assert eng_fire_ignite(cx.to_f32(), 100.0, 2.0, mut w.fire, mut w.garden, mut packet) == 120
+    }
+    eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 51)
+    for _ in 0..80 {
+        assert eng_fire_step(0.05, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, w.ground, mut w.fire, mut w.garden, mut packet, mut tokens) > 16
+    }
+    for i in 0..10u64 {
+        let cx = 60 + i * 90
+        let area = 0u64
+        for y in 82..119u64 {
+            for x in cx - 18..cx + 19 {
+                if w.garden[(y * WORLD_W + x) * 16 + 15] == 0 { area += 1 }
+            }
+        }
+        if i < 5 { forest.push(area) } else { meadow.push(area) }
+    }
+    forest.sort()
+    meadow.sort()
+    // In still air the median forest loses at most one more cell per direct hit.
+    assert forest[2] <= 2 * 13
+    assert meadow[2] > 100 && forest[2] * 100 <= meadow[2] * 15
+}
+
+test "a dry spring bank gains three moisture levels and a marsh never loses water" {
+    let w = HabitatTest {}
+    let packet = Vec.filled<u8>(560016, 0)
+    let source = 50 * WORLD_W + 42
+    for i in 0..8u64 { w.garden[(source + i) * 16 + 15] = 1 }
+    w.garden[(source + 5) * 16 + 1] = 6
+    w.fire[(source + 2) * 5] = 205
+    w.fire[(source + 2) * 5 + 4] = 1
+    assert eng_spring_flow(42.0, 50.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut w.fire,
+        mut w.garden, mut packet, mut w.stats) > 16
+    let expected = [7u8, 7, 6, 5, 4, 6]
+    for i in 0..expected.len() {
+        assert w.terrain[(source + i) * 4 + 1] == expected[i] && w.garden[(source + i) * 16 + 1] == expected[i]
+    }
+    assert w.fire[(source + 2) * 5 + 4] == 4 && w.fire[(source + 2) * 5 + 2] > 0
+}
+
+test "life form determines fuel before altitude and saturated banks steam" {
+    let g = [7u8, 1, 3, 7, 67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 1]
+    for token in [67u8, 68, 69, 70, 71, 113, 122] {
+        g[4] = token
+        assert fuel_of(g).0 == 200 && fuel_of(g).1 == 96 && !fuel_of(g).3
+    }
+    for token in [64u8, 65, 66] {
+        g[4] = token
+        g[1] = 1
+        assert fuel_of(g).0 == 230 && fuel_of(g).1 == 210 && fuel_of(g).3
+        g[1] = 5
+        assert fuel_of(g).1 == 170
+    }
+    g[1] = 4
+    for token in [49u8, 50, 51, 73, 74, 89, 90] {
+        g[4] = token
+        assert fuel_of(g).0 == 90 && fuel_of(g).1 == 170
+    }
+    for token in [22u8, 72, 75, 96, 97, 105, 112, 119] {
+        g[4] = token
+        assert fuel_of(g).0 == 140 && fuel_of(g).1 == 90
+    }
+    for token in [80u8, 81, 82, 85, 86, 87] {
+        g[4] = token
+        assert fuel_of(g).1 <= 45
+    }
+    for token in [88u8, 120] {
+        g[4] = token
+        assert fuel_of(g).2 && fuel_of(g).1 == 0
+    }
+    g[1] = 6
+    g[4] = 64
+    assert fuel_of(g).2 && fuel_of(g).1 == 0
+}
+
+test "a full meadow gets 54 turnover trials and isolated trees get none" {
+    let w = HabitatTest {}
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        w.garden[at + 3] = 7
+        w.garden[at + 4] = 16
+        w.garden[at + 14] = 7
+        w.garden[at + 15] = 1
+    }
+    eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 11)
+    for i in 0..AGENTS { w.fauna[i * 8 + 4] = 2.0 }
+    let bytes = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert bytes == 16 && w.stats[1] == 54
+    // Replay the same tick with a canopy tree on the first sampled slot.
+    let first = cell_at(w.seeds[4], w.seeds[5])
+    oak(mut w.garden, first, 15)
+    eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 11)
+    for i in 0..AGENTS { w.fauna[i * 8 + 4] = 2.0 }
+    assert eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats) == 16
+    for i in 0..AGENTS {
+        let at = i * 8
+        if w.seeds[at + 7] != 0.0 { assert cell_at(w.seeds[at + 4], w.seeds[at + 5]) != first }
+    }
 }

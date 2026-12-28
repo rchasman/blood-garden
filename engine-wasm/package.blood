@@ -9,6 +9,8 @@ Package {
         "eng_breed_corpus",
         "eng_train_steps",
         "eng_decode_chunk",
+        "eng_settle_canopy",
+        "eng_settle_breed",
         "eng_unmasked_legality",
         "eng_spring",
         "eng_spring_flow",

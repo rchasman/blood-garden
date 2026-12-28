@@ -54,6 +54,11 @@ eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32,
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32
 
+eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32)
+
+eng_settle_breed(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32,
+                 previous: [u8], fire: [u8], cx: f32, cy: f32, radius: f32)
+
 eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> f32
 
 eng_clear_sim(mut overrides: [u8], mut fire_buf: [u8])
@@ -76,7 +81,8 @@ eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, lantern_x
 eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8]) -> u32
 
 eng_fire_step(dt: f32, wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
-                     overrides: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8], mut tokens_out: [u32]) -> u32
+                     overrides: [u8], ground_field: [u8], mut fire_buf: [u8], mut garden: [u8],
+                     mut packet_out: [u8], mut tokens_out: [u32]) -> u32
 ```
 
 Call `eng_clear_sim` before the first decode. `eng_init_weights` resets both
@@ -95,15 +101,35 @@ Decode with `start_slot + count <= 524288`, generation 1 through 255, and
 The return value counts visible records. `eng_unmasked_legality` returns a
 percentage for the unmodified transect (zero for zero samples).
 
+After joining the chunks, call `eng_settle_canopy` (10 scalar arguments) on the
+full garden before `eng_init_world`. Use its updated records for display and
+simulation. The 40- and 13-cell noise layers define grove interiors, shrub
+borders and open meadows. Only grove interiors admit trees. Shuffled candidates
+must be more than two cells from all accepted trees. The decoder fills rejected
+sites and the shaded understory after the woody layer settles.
+
+For Breed, call `eng_settle_breed` (17 scalar arguments) instead. It runs the
+same settlement with a separate full-size `previous` garden and its `fire` buffer.
+Keep both intact until the call returns. Unburned living trunks outside the
+brush take precedence over new seedlings. Use the original brush radius, not
+the expanded harvest search radius. Clear fire before initializing the new world.
+
 ## Simulation
 
 Use grid coordinates and radii in slots. Moisture 7 in an override identifies a
 channel. The flat ABI has no separate depth map. Spring and chunk decode use the
 same slot hash for open water across that channel. Spring draws use generation
-as the seed in place of native cumulative token telemetry.
+as the seed in place of native cumulative token telemetry. Channels widen on
+flat terrain. Overlapping banks retain the highest moisture in the garden or
+overrides: 7 in the channel, then 6, 5 and 4 over the next 4.5 cells. Moisture
+6 and 7 quench fire into steam, as do water lilies and lotus.
 
 Fire stages: 0 inactive, 1 burning, 2 cooling, 3 regrown, 4 steam. Each call
 rebuilds active slots in grid order and seeds spread from their current state.
+Pass `ground_field` after `overrides` to `eng_fire_step` (20 scalar arguments).
+Spread into broadleaf crowns and shaded non-conifers (light 0 through 2) uses
+20% flammability and no wind boost. A conifer source or five burning neighbours
+restore full spread. Direct impacts bypass this damping.
 Call `eng_fire_step` at 20 Hz. Each call advances 0.05 s. The `dt` argument
 stays in the ABI and has no effect. Accumulate elapsed time in the caller,
 independent of display refresh. Wind components clamp to ±8. Cooling starts
@@ -112,8 +138,8 @@ bit once to credit 24 nutrients. Soil type stays unchanged across burns.
 
 ## Living world
 
-Zero `ground_field` for a new map. Call `eng_init_world` after full garden
-decode. It preserves existing flow, sets still cells to (128, 128), sets
+Zero `ground_field` for a new map. Call `eng_init_world` after canopy settlement.
+It preserves existing flow, sets still cells to (128, 128), sets
 nutrients to 128, computes canopy light (0 through 7), clears pollen, lineage
 and seeds, then initializes fauna and queues local succession seeds. Each flow byte
 is 128 plus the rounded component times 64, clamped to ±127 before addition.
@@ -129,12 +155,18 @@ saturate at 255. Fire pioneers use the same light and habitat rules.
 `eng_init_world` has 13 scalar arguments after slice expansion. It queues up to
 128 stressed plants. `eng_eco_step` has 31 arguments. It checks 2,048 slots per
 tick (one pass every 25.6 seconds), with changed crown areas checked first.
-Living trees receive full light at their trunks. A 5 × 5 kernel removes 4, 3
-or 1 light bands from the inner, middle and outer crown. The inner and middle
-crown also block two bands of diffuse light. Shrubs remove 2 bands at adjacent
-cells and 1 on diagonals. Light saturates at zero. A mismatch of more than two
-bands triggers shade replacement or gap release in bright light (6 or 7).
-The decoder uses current canopy light at landing, capped by channel light on water.
+Light is `round(7 * exp(-tau))`. Only taller forms contribute. At squared
+radii 1–2, 4 and 5–8, dense crowns add 0.90, 0.60 and 0.15 to `tau`. Birch,
+pine and larch add 0.45, 0.30 and 0.08. Shrubs add 0.25 within squared radius
+2 for herbs and perennials. Trees receive 7 at the trunk. Vacancies use
+understory light at launch and landing, capped by channel light on water.
+
+Each tick samples 54 sites. Herbs turn over on every hit, perennials on 30%
+and shrubs on 10%. Tree mortality requires three other crowns within squared
+radius 8 and a taller neighbour (stable hash breaks height ties). The rate is
+1/200, rising to 1/20 at moisture 0 or 1. Incoming seeds cannot displace other
+living trees. A light mismatch above two bands can trigger herb replacement.
+Shrubs ignore brightening and respond to shade once per 40 visits on average.
 
 - Pollen: low word bits 0..7 encode the father genus token, then six trait
   nibbles. The high word contains traits 6..9 in four low nibbles and the

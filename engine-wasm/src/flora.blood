@@ -415,21 +415,12 @@ fn flora_rng_next(mut state: u64) -> u64 {
     state
 }
 
-fn canopy_tree(token: u8) -> bool {
-    (token >= 64 && token <= 71) || token == 113 || token == 122
-}
-
-fn woody_shrub(token: u8) -> bool {
-    token == 22 || (token >= 72 && token <= 75) || token == 105 || token == 112 || token == 119
-}
-
 fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
     let g = sp.genus_id
     match mode {
         .Balanced => {
-            let token = (g + GENUS_OFFSET).to_u8()
             if g >= 33 && g <= 35 { return 4 }
-            if canopy_tree(token) || woody_shrub(token) || g == 73 || g == 74 { return 2 }
+            if LIFE_FORMS[g] >= 2 || g == 73 || g == 74 { return 2 }
             1
         },
         .PollinatorLoss => {
@@ -559,16 +550,16 @@ fn flora_hash(x: u64, y: u64, seed: u64) -> u64 {
 
 fn flora_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
-// Coherent value noise with a 16-cell lattice, centred at zero.
-fn flora_relief(x: u64, y: u64) -> f32 {
-    let i = x / 16
-    let j = y / 16
-    let u = flora_smooth((x % 16).to_f32() / 16.0)
-    let v = flora_smooth((y % 16).to_f32() / 16.0)
-    let a = (flora_hash(i, j, 173) >> 48).to_f32()
-    let b = (flora_hash(i + 1, j, 173) >> 48).to_f32()
-    let c = (flora_hash(i, j + 1, 173) >> 48).to_f32()
-    let d = (flora_hash(i + 1, j + 1, 173) >> 48).to_f32()
+// Coherent value noise centred at zero.
+fn flora_noise(x: u64, y: u64, period: u64, seed: u64) -> f32 {
+    let i = x / period
+    let j = y / period
+    let u = flora_smooth((x % period).to_f32() / period.to_f32())
+    let v = flora_smooth((y % period).to_f32() / period.to_f32())
+    let a = (flora_hash(i, j, seed) >> 48).to_f32()
+    let b = (flora_hash(i + 1, j, seed) >> 48).to_f32()
+    let c = (flora_hash(i, j + 1, seed) >> 48).to_f32()
+    let d = (flora_hash(i + 1, j + 1, seed) >> 48).to_f32()
     ((a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v) / 32768.0 - 1.0
 }
 
@@ -578,7 +569,7 @@ pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64)
     let a = x.to_f32()
     let b = y.to_f32()
     let t = a / 1023.0
-    let relief = flora_relief(x, y)
+    let relief = flora_noise(x, y, 16, 173)
     let fold = (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
     // Relief vanishes at the two fixed termini. Apply the lapse rate before
     // quantising, so fractions of a degree still move the ecotones.

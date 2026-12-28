@@ -101,6 +101,18 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
     alive
 }
 
+@export("eng_settle_canopy")
+pub fn eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32) {
+    let empty = Vec.new<u8>()
+    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64(), empty, empty, 0.0, 0.0, 0.0)
+}
+
+@export("eng_settle_breed")
+pub fn eng_settle_breed(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32,
+                        previous: [u8], fire: [u8], cx: f32, cy: f32, radius: f32) {
+    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64(), previous, fire, cx, cy, radius.max(0.0))
+}
+
 @export("eng_unmasked_legality")
 pub fn eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> f32 {
     if samples == 0 { return 0.0 }
@@ -167,33 +179,32 @@ priv fn carve(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
     stats[0] = count.to_u32()
     stats[1] = (count * 15).to_u32()
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let species = flora_species()
     for i in 0..count {
         let slot = c.slots[i].to_u64()
         let x = slot % WORLD_W
         let y = slot / WORLD_W
         let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
-        if !ground.is_empty() && garden[slot * 16 + 15] != 0 {
-            for k in 0..3u64 { habitat[k] = garden[slot * 16 + k] }
-            habitat[3] = std.num.min(ground[slot * 4], 7u8)
+        let at = slot * 16
+        if !ground.is_empty() && garden[at + 15] != 0 && overrides[slot * 4] == 255 {
+            for k in 0..3u64 { habitat[k] = garden[at + k] }
         }
-        let band = c.bands[slot]
-        if band >= 3 {
-            habitat[1] = 7
+        habitat[1] = std.num.max(c.bands[slot], std.num.max(habitat[1], garden[at + 1]))
+        if habitat[1] >= 6 { quench(mut fire_buf, slot) }
+        if habitat[1] == 7 {
             habitat[3] = 6
-            quench(mut fire_buf, slot)
             if !ground.is_empty() { ground[slot * 4 + 1] -= std.num.min(ground[slot * 4 + 1], 12u8) }
-        } else if band == 2 {
-            habitat[1] = 6
         } else {
-            habitat[1] = std.num.max(habitat[1], 5u8)
+            habitat[3] = light_for(garden, slot, 0)
         }
         for k in 0..4u64 { overrides[slot * 4 + k] = habitat[k] }
         let rng = Rng.new(flora_hash(x, y, generation.to_u64()))
         let u = rng.uniform().to_f32()
-        let at = slot * 16
+        let pool = if habitat[1] == 7 { succession_genera(species, habitat, true) } else {
+            site_genera(species, habitat, [0, if canopy_site(garden, slot) { 3 } else { 2 }])
+        }
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, true,
-            std.num.max(generation.to_u8(), 1u8), mut garden[at..at + 16],
-            if habitat[1] == 7 { .Some(AQUATIC[..]) } else { .None })
+            std.num.max(generation.to_u8(), 1u8), mut garden[at..at + 16], .Some(pool[..]))
         assert legal
         if habitat[1] == 7 && is_open_water(x, y) { garden[at + 15] = 0 }
         if fire_buf[slot * 5 + 4] == 2 {
@@ -224,7 +235,7 @@ pub fn eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut ga
             let d2 = dx * dx + dy * dy
             let slot = y * WORLD_W + x
             if d2 > r * r || fire_buf[slot * 5 + 4] != 0 || f.active.len() >= FIRE_LIMIT { continue }
-            let props = cell_fire_props(garden[slot * 16..slot * 16 + 16])
+            let props = fuel_of(garden[slot * 16..slot * 16 + 16])
             if !props.2 && props.1 == 0 { continue }
             f.activate(mut fire_buf, slot, props.0, if props.2 { 240 } else { 0 }, d2 > r * r * 0.64)
             write_cell(fire_buf, slot, 0, mut packet_out, f.active.len() - before - 1)

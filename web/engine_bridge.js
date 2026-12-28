@@ -29,7 +29,7 @@ export async function createWasmEngine() {
   const [{ masks }] = await Promise.all([sim('init', { role: 'sim' }),
     ...decoders.map(({ call, count }) => call('init', { role: 'decode', maxCount: count }))]);
   await Promise.all(decoders.map(({ call }) => call('set_static', { masks })));
-  let weights, unsynced, step = 0, seed = 42, mode = 0, climateC = 0;
+  let weights, step = 0, seed = 42, mode = 0, climateC = 0;
   let epoch = 0, generation = 0, alive = 0, totalTokens = 0;
   let loss = 4.64, trainMs = 0, decodeMs = 0, tokPerSec = 0, masked = 0, unmasked = 0;
 
@@ -48,15 +48,8 @@ export async function createWasmEngine() {
     decodeMs = elapsed;
     tokPerSec = tokens / (elapsed / 1000);
   }
-  async function syncGarden() {
-    if (!unsynced) return;
-    const buffer = unsynced.data.slice(0);
-    const result = await sim('set_garden', { buffer, seed, driftSeed: unsynced.driftSeed }, [buffer]);
-    if (masked) unmasked = result.legality;
-    unsynced = undefined;
-  }
   async function decodeAll({ weights, overridesChanged, enforceMasks = 1, bareIfIllegal = 0,
-    driftSeed = DRIFT, focus }) {
+    driftSeed = DRIFT, focus, brush }) {
     generation = epoch % 255 + 1;
     const start = performance.now();
     const chunks = await Promise.all(decoders.map(({ call, startSlot, count }) => call('decode', {
@@ -64,18 +57,16 @@ export async function createWasmEngine() {
       driftSeed, enforceMasks, bareIfIllegal,
     })));
     const garden = new Uint8Array(SLOTS * 16);
-    alive = chunks.reduce((sum, chunk) => {
-      garden.set(new Uint8Array(chunk.buffer), chunk.startSlot * 16);
-      return sum + chunk.alive;
-    }, 0);
+    for (const chunk of chunks) garden.set(new Uint8Array(chunk.buffer), chunk.startSlot * 16);
+    const settled = await sim('set_garden', {
+      buffer: garden.buffer, seed, generation, driftSeed, enforceMasks, brush,
+    }, [garden.buffer]);
+    alive = settled.alive;
     record(SLOTS * 15, performance.now() - start);
     epoch++;
     masked = enforceMasks * 100;
-    unmasked = alive * 100 / SLOTS;
-    // An interrupted growth wave only needs a simulation copy if a brush follows.
-    unsynced = { data: garden.buffer, driftSeed };
-    if (enforceMasks) await syncGarden();
-    return reply(garden.buffer, focus === undefined ? {} : { 'X-Breed-Focus': focus });
+    unmasked = settled.legality;
+    return reply(settled.buffer, focus === undefined ? {} : { 'X-Breed-Focus': focus });
   }
   async function train(steps) {
     const numSteps = Math.min(steps, STEPS - step);
@@ -129,7 +120,6 @@ export async function createWasmEngine() {
       return decodeAll({ weights, enforceMasks: final, bareIfIllegal: 1 - final });
     }
     if (pathname === '/api/burst') return decodeAll({ weights, driftSeed: DRIFT + epoch + 1 });
-    await syncGarden();
     if (pathname === '/api/eco/step') {
       const tick = number('tick'), lantern = number('la', 0);
       if (!Number.isInteger(tick) || tick < 0 || tick > 0xffffffff || ![0, 1].includes(lantern)) throw new Error('Invalid ecosystem tick');
@@ -152,7 +142,7 @@ export async function createWasmEngine() {
       const result = await sim('breed_start', { ...brush, seed, numSteps: STEPS });
       ({ weights, loss, trainMs } = result);
       step = STEPS;
-      return decodeAll({ weights, focus: result.focus });
+      return decodeAll({ weights, focus: result.focus, brush });
     }
     if (pathname === '/api/spring') {
       const result = await sim('spring', { ...point(), generation });
