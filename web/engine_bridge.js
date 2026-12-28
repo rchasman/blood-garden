@@ -56,13 +56,14 @@ export async function createWasmEngine() {
       weights, overrides: overridesChanged, startSlot, count, climateC, generation,
       driftSeed, enforceMasks, bareIfIllegal,
     })));
+    const decodeElapsed = performance.now() - start;
     const garden = new Uint8Array(SLOTS * 16);
     for (const chunk of chunks) garden.set(new Uint8Array(chunk.buffer), chunk.startSlot * 16);
     const settled = await sim('set_garden', {
       buffer: garden.buffer, seed, generation, driftSeed, enforceMasks, brush,
     }, [garden.buffer]);
     alive = settled.alive;
-    record(SLOTS * 15, performance.now() - start);
+    record(SLOTS * 15, decodeElapsed);
     epoch++;
     masked = enforceMasks * 100;
     unmasked = settled.legality;
