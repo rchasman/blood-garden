@@ -98,10 +98,9 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     if old==0u || (snap && changed) { springState[slot] = vec2f(0.); }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     let center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
-    let s = u32(drawBox());
-    let origin = center - vec2i(i32(s / 2u));
+    let origin = center - rootAnchor();
     let pad = vec2i(select(16,0,frame.rung==0u),0);
-    if (any(origin >= screen + pad) || any(origin + vec2i(i32(s)) <= -pad)) { return; }
+    if (any(origin >= screen + pad) || any(origin + vec2i(drawBox()) <= -pad)) { return; }
     let want = bakeRung();
     let wantTile = tileIndex(want,cell);
     let wantTag = TAG_BASE[want] + wantTile;

@@ -24,7 +24,7 @@ fn winner(p: vec2i) -> u32 {
     if any(p<vec2i(0)) || any(p>=screen) { return 0u; }
     return atomicLoad(&visibility[p.y*screen.x+p.x]);
 }
-fn rootY(slot: u32) -> f32 { return f32(views[slot].origin.y + drawBox()/2) + drawSide()*(61./128.); }
+fn rootY(slot: u32) -> f32 { return f32(views[slot].origin.y + rootAnchor().y); }
 fn castShadow(foot: vec2f, h0: f32, skip: u32, toLight: vec2f, jitter: f32) -> f32 {
     let step = drawSide()/9.;
     for (var i=0; i<9; i++) {
@@ -176,14 +176,17 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     let usedRung = v.tile >> 24u;
     let s = plateSide(v);
     var d = p - v.origin;
-    d.x -= sway(slot,v,sourceRow(v,d.y));
+    var hit = PlateHit(d,0u);
+    if usedRung!=0u {
+        let row = i32(floor(sourceAt(slot,v,d).y));
+        d.x -= sway(slot,v,row);
+        hit = samplePlate(sourceAt(slot,v,d),v);
+    }
     let seed = hash(slot + 1u);
-    let grain = stipple(d - drawBox()/2, seed);
+    let grain = stipple(d - rootAnchor(), seed);
     let neighbour = frame.plateSlot >= 0 && !focused(slot);
     let g = activeGenomes[slot];
     let bloom = unpack2x16unorm(v.pose.z).y;
-    var hit = PlateHit(d,0u);
-    if usedRung != 0u { hit = samplePlate(v,d); }
     let m = hit.ink;
     let local = hit.p;
     let organ = inkOrgan(m);

@@ -7,7 +7,7 @@ const message = text => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=4');
+  const response = await fetch('/blood_client.wasm?v=5');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -40,7 +40,7 @@ async function nativePost(url, signal) {
     const data = await response.json();
     if (url.startsWith('/api/eco/step')) {
       return { data: { ...data, patch: Uint8Array.from(data.patch), fauna: Float32Array.from(data.fauna),
-        seeds: Float32Array.from(data.seeds), birds: Float32Array.from(data.birds),
+        seeds: Float32Array.from(data.seeds),
         ground: data.ground && Uint8Array.from(data.ground) }, headers: response.headers };
     }
     return { data, headers: response.headers };
@@ -113,8 +113,7 @@ async function boot() {
   const noise = buffer('Stipple', 4096 * 4, uniform);
   const inks = buffer('Inks', 640, uniform);
   const resolved = buffer('Virtual canvas', WIDTH * HEIGHT * 4);
-  const birdsGpu = buffer('birds', 228 * 12 * 4);
-  const faunaGroup = [frame, faunaGpu, seedsGpu, ecoUniform, resolved, birdsGpu];
+  const faunaGroup = [frame, faunaGpu, seedsGpu, ecoUniform, resolved];
   const placement = buffer('Placement', 16, uniform);
   // Binding numbers mirror common.wgsl. Each auto layout sees just the
   // resources statically referenced by that particular entry point.
@@ -145,11 +144,9 @@ async function boot() {
     compute(modules.cull_recruit, 'prepareDispatch', [0,5,7,16]),
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
-    compute(modules.splat_vis, 'splatTiles', [0,4,5,9,10]),
+    compute(modules.splat_vis, 'splatTiles', [0,1,4,5,9,10]),
     compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,17]),
-    compute(modules.fauna_seeds, 'birdShadows', [0,3,4,5], faunaGroup),
     compute(modules.fauna_seeds, 'faunaSeeds', [0,1,2,3,4], faunaGroup),
-    compute(modules.fauna_seeds, 'birdBodies', [0,3,4,5], faunaGroup),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -200,9 +197,7 @@ async function boot() {
     if (words(frameOut + 32, 1)[0]) run('splatTiles', 'indirect', 12);
     else run('splatOverview', COUNT / 64);
     run('resolveDither', WIDTH / 8, HEIGHT / 8);
-    run('birdShadows', 4);
     run('faunaSeeds', 64);
-    run('birdBodies', 4);
     const pass = encoder.beginRenderPass({ colorAttachments: [{
       view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
     }] });
@@ -436,7 +431,6 @@ async function boot() {
     const empty = new Uint8Array(faunaGpu.size);
     device.queue.writeBuffer(faunaGpu, 0, empty);
     device.queue.writeBuffer(seedsGpu, 0, empty);
-    device.queue.writeBuffer(birdsGpu, 0, empty, 0, birdsGpu.size);
     return runStream(async signal => {
       clearFire();
       closePlate();
@@ -551,8 +545,7 @@ async function boot() {
     const la = words(frameOut + 48, 1)[0], w = wind();
     const result = await post(`/api/eco/step?tick=${ecoTick}&wx=${1.1*w}&wy=${0.18*w}&la=${la}&lx=${lx}&ly=${ly}`, signal);
     if (!result) { available = false; return; }
-    const { patch, fauna, seeds, birds, ground, stats } = result.data;
-    if (birds.byteLength !== birdsGpu.size) throw new Error('Incomplete bird records');
+    const { patch, fauna, seeds, ground, stats } = result.data;
     const count = parsePatch(patch);
     if (count !== stats[0]) throw new Error('Incomplete ecosystem patch');
     const fireWords = words(fireState, COUNT);
@@ -565,7 +558,6 @@ async function boot() {
     if (ground) device.queue.writeBuffer(groundField, 0, ground);
     device.queue.writeBuffer(faunaGpu, 0, fauna);
     device.queue.writeBuffer(seedsGpu, 0, seeds);
-    device.queue.writeBuffer(birdsGpu, 0, birds);
     lastEcoTime = performance.now();
     living = true;
   }

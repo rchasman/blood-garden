@@ -2,7 +2,6 @@
 @group(0) @binding(2) var<storage, read> seeds: array<vec4f>;
 @group(0) @binding(3) var<uniform> ecoUniform: vec4f;
 @group(0) @binding(4) var<storage, read_write> ink: array<u32>;
-@group(0) @binding(5) var<storage, read> birds: array<vec4f>;
 
 fn project(world: vec2f) -> vec2i {
     return screen/2 + vec2i(round((world-frame.anchor)*frame.pitch)-frame.cameraPx);
@@ -15,26 +14,6 @@ fn groundPixel(points: vec4f) -> vec2i {
     return project(mix(points.zw,points.xy,ecoUniform.x));
 }
 
-@compute @workgroup_size(64)
-fn birdShadows(@builtin(global_invocation_id) id: vec3u) {
-    let i = id.x;
-    if i>=228u || frame.plateSlot>=0 { return; }
-    let info = birds[3u*i+1u];
-    if info.y<0.5 { return; }
-    let p = groundPixel(birds[3u*i]);
-    let kite = info.x==2.;
-    var size = vec2i(select(3,5,kite),1);
-    if frame.pitch>=3. {
-        size = vec2i(select(5,9,kite || frame.pitch>=8.),select(2,3,kite || frame.pitch>=8.));
-    }
-    for (var y=0; y<size.y; y++) {
-        for (var x=0; x<size.x; x++) {
-            let w = p + vec2i(x-size.x/2,y);
-            if frame.pitch<3. || ((w.x+w.y)&1)==0 { dab(w,6u); }
-        }
-    }
-}
-
 fn seedFleck(start: vec2f, flight: vec4f) {
     let kind = u32(flight.w);
     let duration = clamp(distance(flight.xy, start)*0.5, 8., 18.);
@@ -42,8 +21,8 @@ fn seedFleck(start: vec2f, flight: vec4f) {
     let height = select(4.*t*(1.-t)*min(18.,frame.pitch), 0., kind==3u);
     let p = project(mix(start,flight.xy,t)) - vec2i(0,i32(round(height)));
     if !onPaper(p) { return; }
-    // Palette: 12 ivory fluff, 14 ochre wing, 20 pale rose petal, 5 umber seed, 16 coral berry.
-    let color = array<u32,6>(0u,12u,14u,20u,5u,16u)[kind];
+    // Palette: 12 ivory fluff, 14 ochre wing, 20 pale rose petal, 5 umber seed.
+    let color = array<u32,5>(0u,12u,14u,20u,5u)[kind];
     dab(p,color);
     if frame.pitch>=4. && kind!=4u {
         dab(p+vec2i(1,select(0,-1,kind==1u)),select(color,12u,kind==1u));
@@ -116,88 +95,5 @@ fn faunaSeeds(@builtin(global_invocation_id) id: vec3u) {
             dab(p+vec2i(-2,lift),12u);
             dab(p+vec2i(2,lift),12u);
         }
-    }
-}
-
-@compute @workgroup_size(64)
-fn birdBodies(@builtin(global_invocation_id) id: vec3u) {
-    let i = id.x;
-    if i>=228u || frame.plateSlot>=0 { return; }
-    let info = birds[3u*i+1u];
-    if info.y<0.5 { return; }
-    let points = birds[3u*i];
-    let height = round(info.z*clamp(frame.pitch*0.65,2.5,5.5));
-    let p = groundPixel(points)-vec2i(0,i32(height));
-    if any(p<vec2i(-10,-5)) || any(p>=screen+vec2i(10,5)) { return; }
-    let face = select(-1,1,points.x>=points.z);
-    let guild = u32(info.x);
-    let kite = guild==2u;
-    let body = array<u32,3>(12u,24u,14u)[guild];
-    let bright = array<u32,3>(13u,12u,12u)[guild];
-    let tip = array<u32,3>(5u,25u,15u)[guild];
-    let time = ecoUniform.y;
-    let offset = f32(i)*2.4;
-    let speed = array<f32,3>(18.,24.,5.5)[guild];
-    let flee = info.y==4.;
-    let beat = sin(time*speed*select(1.,1.65,flee)+offset);
-    let glide = smoothstep(select(-1.,-0.25,kite),0.7,sin(time*1.8+offset));
-    let flap = select(beat*select(glide,1.,flee),0.,info.y==5.);
-    if frame.pitch<3. {
-        // Crisp V-winged silhouette readable as a bird even at 1x overview!
-        let wy = select(-1,1,flap>0.25);
-        dab(p,bright);
-        dab(p+vec2i(-1,0),body);
-        dab(p+vec2i(1,0),body);
-        dab(p+vec2i(-2,wy),tip);
-        dab(p+vec2i(2,wy),tip);
-        if kite {
-            dab(p+vec2i(-3,wy),tip);
-            dab(p+vec2i(3,wy),tip);
-            dab(p+vec2i(0,1),body);
-        }
-        return;
-    }
-    if frame.pitch<8. {
-        let span = select(3,5,kite);
-        let wy = i32(round(flap*1.4));
-        dab(p,bright);
-        dab(p+vec2i(face,0),body);
-        dab(p+vec2i(2*face,0),bright);
-        dab(p+vec2i(-face,0),body);
-        dab(p+vec2i(-2*face,0),tip);
-        if guild==1u {
-            dab(p+vec2i(-3*face,-1),tip);
-            dab(p+vec2i(-3*face,1),tip);
-        }
-        for (var k=1; k<=span; k++) {
-            let rise = i32(round(f32(wy*k)/f32(span)));
-            let c = select(body,tip,k==span);
-            dab(p+vec2i(-k*face,rise-1),c);
-            dab(p+vec2i((k-1)*face,rise-1),select(bright,c,k>1));
-        }
-        return;
-    }
-    // High-zoom graceful swept-wing bird silhouette.
-    let span = select(5,7,kite);
-    let wy = i32(round(2.4*flap));
-    // Slender horizontal torso, head, beak, and forked/tapered tail.
-    for (var x=-3; x<=2; x++) { dab(p+vec2i(x*face,0),select(body,bright,x>=0)); }
-    dab(p+vec2i(3*face,-1),body);
-    dab(p+vec2i(4*face,-1),bright);
-    dab(p+vec2i(-4*face,0),tip);
-    if guild==1u {
-        dab(p+vec2i(-5*face,-1),tip);
-        dab(p+vec2i(-5*face,1),tip);
-    } else if kite {
-        dab(p+vec2i(-5*face,-1),tip);
-        dab(p+vec2i(-5*face,0),body);
-        dab(p+vec2i(-5*face,1),tip);
-    }
-    // Swept upper and trailing wing feathers.
-    for (var k=1; k<=span; k++) {
-        let rise = i32(round(f32(wy*k)/f32(span)));
-        let c = select(body,tip,k>=span-1);
-        dab(p+vec2i((-k+1)*face,rise-1),c);
-        if k<span { dab(p+vec2i((-k+2)*face,rise-1),select(bright,body,k>2)); }
     }
 }

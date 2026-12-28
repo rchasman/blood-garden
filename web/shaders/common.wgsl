@@ -57,8 +57,31 @@ fn openness(g: vec4u, slot: u32) -> f32 {
 const TAG_BASE = array<u32, 7>(0u, 0u, 524288u, 655360u, 688128u, 696320u, 698368u);
 fn bakeRung() -> u32 { return max(1u, frame.rung); }
 fn plateSide(v: View) -> u32 { return 2u << (v.tile >> 24u); }
-fn drawSide() -> f32 { return select(1.6 * frame.pitch, 2., frame.rung == 0u); }
+fn drawSide() -> f32 { return select(2.5 * frame.pitch, 2., frame.rung == 0u); }
 fn drawBox() -> i32 { return 2 * i32(ceil(0.5 * drawSide() - 0.001)); }
+fn rootAnchor() -> vec2i {
+    let box = drawBox();
+    let rootPad = select(i32(round(drawSide()*3./128.)),1,frame.rung==0u);
+    return vec2i(box/2,box-rootPad);
+}
+fn canopy(genus: u32) -> bool {
+    return (genus>=48u && genus<=55u) || genus==97u || genus==106u;
+}
+fn shrub(genus: u32) -> bool {
+    return genus==6u || (genus>=56u && genus<=59u) || genus==89u || genus==96u || genus==103u;
+}
+fn meadowGrass(genus: u32) -> bool { return genus>=33u && genus<=35u; }
+fn plantScale(g: vec4u) -> f32 {
+    let genus = token(g,4u)-16u;
+    let stature = f32(token(g,14u))/15.;
+    if canopy(genus) { return mix(1.95,2.35,stature); }
+    if shrub(genus) || genus==80u || genus==81u { return mix(1.30,1.55,stature); }
+    if meadowGrass(genus) || genus==63u || genus==73u || genus==74u { return mix(1.05,1.22,stature); }
+    if (genus>=64u && genus<=71u) || genus==101u || genus==31u || (stature<=0.27 && (genus<60u || genus>62u)) {
+        return mix(0.72,0.90,stature);
+    }
+    return mix(0.88,1.08,stature);
+}
 fn tileIndex(r: u32, cell: vec2u) -> u32 {
     let cols = 2048u >> r;
     let rows = 1024u >> r;
@@ -253,20 +276,21 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
 }
 
 struct PlateHit { p: vec2i, ink: u32 }
-fn sourceAt(v: View, d: vec2i) -> vec2f {
+// xy is the plate position, z the texel footprint of one screen pixel.
+fn sourceAt(slot: u32, v: View, d: vec2i) -> vec3f {
     let s = f32(plateSide(v));
-    return (vec2f(d - drawBox()/2) + 0.5) * (s / drawSide()) + 0.5*s;
+    let side = 1.6 * frame.pitch * (plantScale(activeGenomes[slot])/1.56);
+    let k = s/side;
+    let root = vec2f(0.5,125./128.)*s;
+    return vec3f(root+(vec2f(d-rootAnchor())+0.5)*k,k);
 }
-fn sourceRow(v: View, y: i32) -> i32 {
-    return i32(floor(sourceAt(v, vec2i(0,y)).y));
-}
-fn samplePlate(v: View, d: vec2i) -> PlateHit {
+fn samplePlate(source: vec3f, v: View) -> PlateHit {
     let s = plateSide(v);
-    let q = sourceAt(v,d);
+    let q = source.xy;
     let p = vec2i(floor(q));
     if any(p < vec2i(0)) || any(p >= vec2i(i32(s))) { return PlateHit(p,0u); }
     let ink = grownInk(v,p);
-    let k = f32(s) / drawSide();
+    let k = source.z;
     if ink != 0u || k <= 1.001 { return PlateHit(p,ink); }
     // Test the adjacent column within the pixel footprint for narrow stems.
     let offset = select(-1,1,fract(q.x) >= 0.5);

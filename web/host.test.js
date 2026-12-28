@@ -57,8 +57,6 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   const record = new TextDecoder().decode(bytes(html, lineage));
   expect(record).not.toContain('share-plant');
   expect(record).toContain('6 m');
-  const carried = wasm.bg_format_specimen_lineage(pioneer, 16, 0x05061010, 0x80808007, 42, html, 4096);
-  expect(new TextDecoder().decode(bytes(html, carried))).toContain('Carried by bird');
 
   const hit = alloc(12);
   const dock = (await asset('index.html').text()).split('id="tools"')[1];
@@ -93,8 +91,8 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
     'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'fire_ignite', 'fire_step']) {
     expect(typeof instance.exports[`eng_${name}`]).toBe('function');
   }
-  expect(instance.exports.eng_init_world.length).toBe(15);
-  expect(instance.exports.eng_eco_step.length).toBe(33);
+  expect(instance.exports.eng_init_world.length).toBe(13);
+  expect(instance.exports.eng_eco_step.length).toBe(31);
   const { createWasmEngine } = await import('./engine_bridge.js');
   const { post, destroy } = await createWasmEngine();
   const startUrl = '/api/grow/start?mode=wetland_surge&seed=1051';
@@ -111,8 +109,6 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   expect(new Uint8Array(garden.data).every((byte, i) => i % 16 !== 15 || byte === 2)).toBe(true);
   const initial = await post('/api/eco/step?tick=0');
   expect(initial.data.ground.every((b, i) => i % 4 < 2 || b === 128)).toBe(true);
-  const guilds = initial.data.birds.filter((_, i) => i % 12 === 4);
-  expect([0, 1, 2].map(guild => guilds.filter(value => value === guild).length)).toEqual([160, 64, 4]);
   expect(initial.data.fauna.filter((value, i) => i % 8 === 4 && value === 3).length).toBe(192);
   const spring = await post('/api/spring?x=512&y=256');
   expect(new TextDecoder().decode(spring.data.slice(0, 4))).toBe('BGPT');
@@ -125,12 +121,7 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
     expect(data.seeds).toBeInstanceOf(Float32Array);
     expect(data.fauna.length).toBe(32768);
     expect(data.seeds.length).toBe(32768);
-    expect(data.birds).toBeInstanceOf(Float32Array);
-    expect(data.birds.length).toBe(228 * 12);
-    expect(data.birds.every(Number.isFinite)).toBe(true);
-    expect(data.stats.length).toBe(6);
-    expect(data.stats[5]).toBeGreaterThan(0);
-    expect(data.stats[5]).toBe(data.birds.filter((n, i) => i % 12 === 5 && n > 0).length);
+    expect(data.stats.length).toBe(5);
     expect(data.stats[1]).toBeGreaterThan(0);
     expect(data.stats[2]).toBeGreaterThan(0);
     if (tick === 1 || tick % 10 === 0) {
@@ -162,7 +153,6 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   const reset = await post('/api/eco/step?tick=0');
   expect(Bun.hash(reset.data.ground)).toEqual(Bun.hash(initial.data.ground));
   expect(Bun.hash(reset.data.fauna)).toEqual(Bun.hash(initial.data.fauna));
-  expect(Bun.hash(reset.data.birds)).toEqual(Bun.hash(initial.data.birds));
   destroy();
 }, 30000);
 
@@ -189,7 +179,7 @@ test('WebGPU compiles the garden shaders', async () => {
         vertex: { module, entryPoint: 'vertexMain' },
         fragment: { module, entryPoint: 'fragmentMain', targets: [{ format: 'bgra8unorm' }] } });
       const entryPoints = label === 'fauna_seeds'
-        ? ['birdShadows', 'faunaSeeds', 'birdBodies']
+        ? ['faunaSeeds']
         : Array.from(source.matchAll(/@compute\\s+@workgroup_size\\([^)]+\\)\\s+fn\\s+(\\w+)/g), match => match[1]);
       for (const entryPoint of entryPoints) {
         device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } });
