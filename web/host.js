@@ -1,13 +1,16 @@
 const WIDTH = 1280, HEIGHT = 720, COUNT = 524288;
 const $ = id => document.getElementById(id);
 const canvas = $('garden-canvas'), plate = $('plate'), ecology = $('ecology'), about = $('about');
-const message = text => {
+let messageTimer;
+const message = (text, duration) => {
+  clearTimeout(messageTimer);
+  if (duration) messageTimer = setTimeout(() => message(''), duration);
   $('message').textContent = text;
   $('message').hidden = !text;
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=5');
+  const response = await fetch('/blood_client.wasm?v=6');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -107,7 +110,7 @@ async function boot() {
   const fire = buffer('fireState', COUNT * 4);
   const groundField = buffer('groundField', COUNT * 4);
   const faunaGpu = buffer('fauna', 4096 * 32), seedsGpu = buffer('seeds', 4096 * 32);
-  const ecoUniform = buffer('ecoUniform', 16, uniform), breedOrigin = buffer('breedOrigin', 16, uniform);
+  const ecoUniform = buffer('ecoUniform', 16, uniform);
   const ecoFrame = new Float32Array(4);
   const defaultGround = new Uint32Array(COUNT).fill(0x80808007);
   const noise = buffer('Stipple', 4096 * 4, uniform);
@@ -119,7 +122,7 @@ async function boot() {
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
     buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
-    noise, inks, resolved, fire, breedOrigin, buffer('springState', (COUNT + 1) * 8), groundField];
+    noise, inks, resolved, fire, buffer('springState', (COUNT + 1) * 8), groundField];
   const write = (target, ptr, size, offset = 0) =>
     device.queue.writeBuffer(target, offset, wasm.memory.buffer, ptr, size);
   write(inks, paletteRgba, 512);
@@ -140,12 +143,12 @@ async function boot() {
   }
   device.pushErrorScope('validation');
   await Promise.all([
-    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15,16]),
-    compute(modules.cull_recruit, 'prepareDispatch', [0,5,7,16]),
+    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15]),
+    compute(modules.cull_recruit, 'prepareDispatch', [0,5,7,15]),
     compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(modules.splat_vis, 'splatTiles', [0,1,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,17]),
+    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,16]),
     compute(modules.fauna_seeds, 'faunaSeeds', [0,1,2,3,4], faunaGroup),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
@@ -283,7 +286,9 @@ async function boot() {
   const millions = n => (Number(n) / 1e6).toFixed(1);
   let losses = [];
   let rates = [], fade;
-  function tokens(headers) {
+  function readings(headers) {
+    if (headers.has('X-Epoch')) epoch = Number(headers.get('X-Epoch'));
+    if (headers.has('X-Alive-Plants')) $('alive').textContent = `${formatCount(headers.get('X-Alive-Plants'))} alive`;
     if (headers.has('X-Total-Tokens')) $('tokens').textContent = `${millions(headers.get('X-Total-Tokens'))}M tok`;
     const rate = Number(headers.get('X-Tok-Per-Sec'));
     if (!Number.isFinite(rate) || rate <= 0) return;
@@ -313,10 +318,8 @@ async function boot() {
     }
   }
   function telemetry(headers, growing) {
-    epoch = Number(headers.get('X-Epoch'));
     const step = Number(headers.get('X-Step'));
-    tokens(headers);
-    $('alive').textContent = `${formatCount(headers.get('X-Alive-Plants'))} alive`;
+    readings(headers);
     $('training').hidden = !growing;
     if (!growing) return;
     const loss = Number(headers.get('X-Loss'));
@@ -334,8 +337,11 @@ async function boot() {
   const wind = () => Number($('wind').ariaPressed === 'true');
   let seed = 42, queued = [], flights = [];
   function interact(kind, param = 0, x = 0, y = 0) {
-    queued = [...queued, { kind, param: Math.round(param),
-      x: Math.max(0, Math.min(1023, Math.floor(x))), y: Math.max(0, Math.min(511, Math.floor(y))) }];
+    const coordinate = (value, limit) => {
+      if (kind === 3 && value >= 0 && value < limit) return value;
+      return Math.max(0, Math.min(limit - 1, Math.floor(value)));
+    };
+    queued = [...queued, { kind, param: Math.round(param), x: coordinate(x, 1024), y: coordinate(y, 512) }];
   }
   // Keep sparse writes in server order, including across a staged checkpoint swap.
   function enqueue(work, signal = session.signal) {
@@ -378,24 +384,23 @@ async function boot() {
       message(`${error.message}. Select Grow to retry.`);
     }
   }
-  function queueGenomes({ data, headers }, signal, id, training = false, origin) {
+  function queueGenomes({ data, headers }, signal, id) {
     signal.throwIfAborted();
     if (data.byteLength !== COUNT * 16) throw new Error('Incomplete garden record');
     wasm.bg_set_uploading(...state, 1);
     return new Promise((resolve, reject) => {
-      upload = { data, headers, id, training, origin, offset: 0, resolve, reject };
+      upload = { data, headers, id, offset: 0, resolve, reject };
     });
   }
   function stageChunk() {
-    const { data, headers, id, training, offset } = upload;
+    const { data, headers, id, offset } = upload;
     const chunk = 256 * 1024;
     device.queue.writeBuffer(checkpoints[1 - published], offset, data, offset, chunk);
     upload.offset += chunk;
     if (upload.offset !== data.byteLength) return;
     published ^= 1;
-    device.queue.writeBuffer(breedOrigin, 0, new Float32Array(upload.origin ?? [0, 0, 0, 0]));
     wasm.bg_set_uploading(...state, 0);
-    telemetry(headers, training);
+    telemetry(headers, id !== undefined);
     sampleTape(new Uint8Array(data));
     if (id === undefined) upload.resolve();
     else {
@@ -439,7 +444,7 @@ async function boot() {
       let current = await post(`/api/grow/start?${conditions}&seed=${seed}`, signal);
       for (const [i, id] of steps.entries()) {
         const next = steps[i + 1];
-        const display = queueGenomes(current, signal, id, true);
+        const display = queueGenomes(current, signal, id);
         if (next === undefined) await display;
         else {
           const url = `/api/grow/step?steps=${next - id}&final=${Number(next === total)}`;
@@ -465,7 +470,7 @@ async function boot() {
       write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
     }
     if (count) sampleTape(bytes(patchGenomes, count * 16));
-    tokens(headers);
+    readings(headers);
   }
   async function fireUpdate(url, signal) {
     const { data, headers } = await post(url, signal);
@@ -500,16 +505,25 @@ async function boot() {
     }
     publishPatch(count, headers);
   }
+  function landPatch(count, headers) {
+    const fireWords = words(fireState, COUNT);
+    for (const slot of words(patchSlots, count)) {
+      // Clear the death bit on cooling ash and mark local replacements for senescence.
+      fireWords[slot] = (fireWords[slot] & ~0x01000000) | 0x02000000;
+      write(fire, fireState + slot * 4, 4, slot * 4);
+      // Cull consumes the GPU copy. A later ash-range upload must not replay this landing.
+      fireWords[slot] &= ~0x02000000;
+    }
+    publishPatch(count, headers);
+  }
   function breed(x, y, radius) {
     closePlate();
-    return runStream(signal => enqueue(async () => {
-      const garden = await post(`/api/breed?x=${x}&y=${y}&radius=${radius}`, signal);
-      const focus = garden.headers.get('X-Breed-Focus') || 'brushed flora';
-      message(`Evolving 524,288 descendants from ${focus}…`);
-      clearFire();
-      await queueGenomes(garden, signal, total, false, [x, y, 1, wind()]);
-      pace();
-    }, signal));
+    return enqueue(async signal => {
+      const { data, headers } = await post(`/api/breed?x=${x}&y=${y}&radius=${radius}`, signal);
+      const focus = headers.get('X-Breed-Focus') || 'local flora';
+      landPatch(parsePatch(data), headers);
+      message(`Bred local patch from ${focus}`, 2200);
+    });
   }
 
   function temperature() {
@@ -522,7 +536,7 @@ async function boot() {
       return;
     }
     if (kind === 2) return enqueue(signal => spring(x, y, signal));
-    if (kind === 3) return breed(x, y, param || 26);
+    if (kind === 3) return breed(x, y, param);
     if (kind === 4) {
       climate.value = (param - 10) / 10;
       conditions.set('climate', climate.value);
@@ -548,15 +562,7 @@ async function boot() {
     const { patch, fauna, seeds, ground, stats } = result.data;
     const count = parsePatch(patch);
     if (count !== stats[0]) throw new Error('Incomplete ecosystem patch');
-    const fireWords = words(fireState, COUNT);
-    for (const slot of words(patchSlots, count)) {
-      // Clear the death bit on cooling ash and mark local replacements for senescence.
-      fireWords[slot] = (fireWords[slot] & ~0x01000000) | 0x02000000;
-      write(fire, fireState + slot * 4, 4, slot * 4);
-      // Cull consumes the GPU copy. A later ash-range upload must not replay this landing.
-      fireWords[slot] &= ~0x02000000;
-    }
-    publishPatch(count, result.headers);
+    landPatch(count, result.headers);
     if (ground) device.queue.writeBuffer(groundField, 0, ground);
     device.queue.writeBuffer(faunaGpu, 0, fauna);
     device.queue.writeBuffer(seedsGpu, 0, seeds);

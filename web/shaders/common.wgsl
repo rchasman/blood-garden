@@ -3,7 +3,7 @@ struct Frame {
     cameraPx: vec2f, pitch: f32, season: f32,
     time: f32, dt: f32, mortalityRate: f32, windPx: f32,
     rung: u32, uploading: u32, plateSlot: i32, fireballCount: u32,
-    @size(16) lanternOn: u32,
+    lanternOn: u32, breedRadius: f32, @size(8) pad0: u32,
     pointer: vec2f, anchor: vec2f,
     @size(176) fireballs: array<vec4f, 8>,
     growthDt: f32, waveAge: f32, waveSpan: f32, waveShare: f32,
@@ -33,8 +33,7 @@ struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
 @group(0) @binding(13) var<storage, read_write> resolved: array<u32>;
 
 @group(0) @binding(14) var<storage, read_write> fireState: array<u32>;
-
-@group(0) @binding(16) var<storage, read_write> springState: array<vec2f>;
+@group(0) @binding(15) var<storage, read_write> springState: array<vec2f>;
 const WOODY = 1u << 23u;
 const CURSOR = 524288u;
 const screen = vec2i(1280, 720);

@@ -58,6 +58,7 @@ const CY: u64 = 164
 const COHORT: u64 = 168
 const RUNG: u64 = 172
 
+const BREED_RADIUS: f32 = 36.0
 const TOOL: u64 = 184
 const POINTER_X: u64 = 188
 const POINTER_Y: u64 = 192
@@ -271,6 +272,12 @@ priv fn motion(mut s: [u8], dt: f32, now: f32) {
 }
 
 priv fn track(mut s: [u8], x: f32, y: f32) {
+    if word(s, TOOL) == 3 {
+        let uv = screen_to_virtual(s, x, y)
+        set(mut s, POINTER_X, uv.0.to_f32() / 1280.0)
+        set(mut s, POINTER_Y, uv.1.to_f32() / 720.0)
+        return
+    }
     let p = point(s, x, y)
     set(mut s, POINTER_X, unit(p.0 / 1280.0))
     set(mut s, POINTER_Y, unit(p.1 / 720.0))
@@ -325,7 +332,7 @@ fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
     hit[1] = world.1
     if tool == 2 { return 3 }
     if tool == 3 {
-        hit[2] = std.num.clamp(26.0f32 / (get(s, Z).exp2() * 0.35), 8.0f32, 42.0f32)
+        hit[2] = BREED_RADIUS
         return 4
     }
     let slot = available_orb(s)
@@ -461,7 +468,7 @@ fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placemen
     put(mut frame, 36, word(s, UPLOADING))
     put(mut frame, 40, word(s, SLOT))
     put(mut frame, 48, if word(s, TOOL) == 0 { 1u32 } else { 0u32 })
-    put(mut frame, 52, 0)
+    set(mut frame, 52, if word(s, TOOL) == 3 { BREED_RADIUS } else { 0.0f32 })
     put(mut frame, 56, 0)
     put(mut frame, 60, 0)
     set(mut frame, 64, get(s, POINTER_X))

@@ -68,8 +68,20 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
     wasm.bg_set_tool(...state, tool);
     wasm.bg_tick(...state, 1 / 60, 2, frame, 304, placement, 4, event, 25);
     expect(words(frame + 48, 1)[0]).toBe(Number(tool === 0));
-    wasm.bg_pointer_down(...state, 640, 360);
-    expect(wasm.bg_pointer_up(...state, 640, 360, hit, 3)).toBe(action);
+    const radius = new Float32Array(wasm.memory.buffer, frame + 52, 1)[0];
+    expect(radius).toBe(tool === 3 ? 36 : 0);
+    wasm.bg_pointer_down(...state, 641, 361);
+    expect(wasm.bg_pointer_up(...state, 641, 361, hit, 3)).toBe(action);
+    if (tool === 3) {
+      wasm.bg_tick(...state, 1 / 60, 2, frame, 304, placement, 4, event, 25);
+      const f = new Float32Array(wasm.memory.buffer, frame, 76);
+      const target = new Float32Array(wasm.memory.buffer, hit, 3);
+      expect(target[2]).toBe(radius);
+      for (const [axis, size] of [1280, 720].entries()) {
+        const pixel = Math.round(f[16 + axis] * size);
+        expect(f[18 + axis] + (f[axis] + pixel - size / 2 + 0.5) / f[2]).toBeCloseTo(target[axis], 3);
+      }
+    }
     wasm.bg_pointer_down(...state, 640, 360);
     expect(wasm.bg_pointer_move(...state, 680, 360)).toBe(1);
     expect(wasm.bg_pointer_up(...state, 680, 360, hit, 3)).toBe(0);
@@ -87,10 +99,11 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
 test('the import-free Blood engine serves full gardens and sparse packets through workers', async () => {
   const { module, instance } = await WebAssembly.instantiate(await asset('blood_engine.wasm').arrayBuffer());
   expect(WebAssembly.Module.imports(module)).toEqual([]);
-  for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'train_steps',
+  for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'breed_patch', 'train_steps',
     'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'fire_ignite', 'fire_step']) {
     expect(typeof instance.exports[`eng_${name}`]).toBe('function');
   }
+  expect(instance.exports.eng_breed_patch.length).toBe(27);
   expect(instance.exports.eng_init_world.length).toBe(13);
   expect(instance.exports.eng_eco_step.length).toBe(31);
   const { createWasmEngine } = await import('./engine_bridge.js');
@@ -141,6 +154,20 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
     }
   }
   expect(landed).toBe(true);
+  const distant = await post('/api/lineage?slot=1025');
+  const breed = await post('/api/breed?x=512&y=256&radius=36');
+  const patch = new DataView(breed.data);
+  expect(patch.getUint32(0, true)).toBe(0x54504742);
+  const count = patch.getUint32(4, true);
+  expect(count).toBeGreaterThan(0);
+  expect(count).toBeLessThanOrEqual(16384);
+  expect(patch.byteLength).toBe(16 + 20 * count);
+  expect(patch.getUint32(8, true)).toBe(count * 15);
+  expect(Number(breed.headers.get('X-Total-Tokens'))).toBe(totalTokens + count * 15);
+  const slots = Array.from({ length: count }, (_, i) => patch.getUint32(16 + 20 * i, true));
+  expect(new Set(slots).size).toBe(count);
+  expect(slots.every(slot => Math.hypot(slot % 1024 - 512, Math.floor(slot / 1024) - 256) < 80)).toBe(true);
+  expect((await post('/api/lineage?slot=1025')).data).toEqual(distant.data);
   const burst = await post('/api/burst');
   expect(Number(burst.headers.get('X-Alive-Plants'))).toBeLessThan(524288);
   for (const url of ['/api/fire/ignite?x=64&y=256', '/api/fire/step?dt=0.05']) {
@@ -164,7 +191,7 @@ async function shaderSources() {
 
 test('WebGPU compiles the garden shaders', async () => {
   const sources = await shaderSources();
-  expect(sources.resolve_dither).toMatch(/@binding\(17\)\s+var<storage, read> groundField: array<u32>/);
+  expect(sources.resolve_dither).toMatch(/@binding\(16\)\s+var<storage, read> groundField: array<u32>/);
   // Run Dawn with a null backend so shader validation works on machines without a GPU.
   const compiler = Bun.spawn([process.execPath, '-e', `
     import { create } from 'webgpu@0.6.2';
@@ -240,7 +267,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       usage: T.TEXTURE_BINDING | T.STORAGE_BINDING }).createView({ dimension: '2d-array' });
     const buffers = [buf(304,B.UNIFORM),buf(2048),buf(2048),buf(2048),buf(4096),buf(28+524288*8),
       buf(698880*8),null,atlas,atlas,buf(screenBytes),buf(16384,B.UNIFORM),buf(640,B.UNIFORM),
-      buf(sampleBytes),buf(512),buf(16,B.UNIFORM),buf(524289*8),buf(524288*4)];
+      buf(sampleBytes),buf(512),buf(524289*8),buf(524288*4)];
     const frame = new Uint32Array(76);
     const f = new Float32Array(frame.buffer);
     f[2] = 1;
@@ -272,7 +299,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       };
     }
     const landscapeBytes = plants.length*16*16*4;
-    const sceneBytes = (scenes.length*3+overviewSteps.length*2)*screenBytes;
+    const sceneBytes = (scenes.length*3+overviewSteps.length*2+2)*screenBytes;
     const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+112*4,
       usage: B.MAP_READ | B.COPY_DST });
     let offset = 0;
@@ -284,7 +311,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       offset += size;
       return () => new Uint32Array(readback,start,size/4);
     }
-    const cull = pass(sources.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15,16]);
+    const cull = pass(sources.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15]);
     const bake = pass(sources.bake_atlas, 'bakeAtlas', [0,1,4,5,8]);
     const sample = pass(`@compute @workgroup_size(8,8)
       fn sample(@builtin(global_invocation_id) id: vec3u) {
@@ -326,7 +353,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
         views[id.x].pose.z = pack2x16unorm(vec2f(1.));
       }`, 'arrange', [0,4]);
     const splat = pass(sources.splat_vis,'splatTiles',[0,1,4,5,9,10]);
-    const resolve = pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,17]);
+    const resolve = pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,16]);
     const screens = scenes.map(scene => {
       if (scene === 'fire') {
         write(14,new Uint32Array(woody.length).fill(230));
@@ -420,11 +447,27 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       resolve(160,90);
       return { visible: capture(10), ink: capture(13,screenBytes) };
     });
+    const targets = [2, 4].map(pitch => {
+      f[2] = pitch;
+      f[13] = 36;
+      f[16] = f[17] = 0.25;
+      write(0,frame);
+      resolve(160,90);
+      return capture(13,screenBytes);
+    });
     await stage.mapAsync(GPUMapMode.READ);
     const readback = stage.getMappedRange().slice(0);
     stage.destroy();
     const validation = await device.popErrorScope();
     assert.equal(validation,null,validation?.message);
+    for (const [i, read] of targets.entries()) {
+      const ink = read();
+      const center = 180 * 1280 + 320, radius = 72 * (i + 1);
+      assert.equal(ink[center], 8, 'Breed centre');
+      assert.equal(ink[center + radius + 1 + 1280], 0, 'outside the ring');
+      assert.equal(ink[center + radius + 1280], 8, 'Breed radius scales with pitch');
+      assert.equal(ink[center + radius - 1280], 0, 'gap between dashes');
+    }
     const organ = m => (m >>> 12) & 7;
     const ramp = m => (m >>> 8) & 7;
     const render = step => plants.map((_,i) => {

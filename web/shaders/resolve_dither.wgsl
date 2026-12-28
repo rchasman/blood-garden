@@ -1,4 +1,4 @@
-@group(0) @binding(17) var<storage, read> groundField: array<u32>;
+@group(0) @binding(16) var<storage, read> groundField: array<u32>;
 const bayer = array<u32, 16>(0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5);
 fn studio() -> bool { return frame.plateSlot>=0; }
 fn worldPx(p: vec2i) -> vec2i { return p + vec2i(i32(frame.packed & 63u), i32((frame.packed >> 8u) & 63u)); }
@@ -417,6 +417,17 @@ fn resolveDither(@builtin(global_invocation_id) id: vec3u) {
     if !studio() { ink = fireInk(p,winner(p),ink,grain); }
     if (studio() && reticle(p)) {
         ink = 12u;
+    }
+    if frame.breedRadius > 0.5 && !studio() {
+        let cursorW = worldAt(vec2i(round(frame.pointer * vec2f(screen))));
+        let delta = worldAt(p) - cursorW;
+        let dist = length(delta);
+        let pxW = 1. / max(frame.pitch, 0.5);
+        const TAU = 6.2831853;
+        if dist < 1.5 * pxW || (abs(dist - frame.breedRadius) < 0.75 * pxW &&
+            fract(atan2(delta.y, delta.x) * 16. / TAU) < 0.52) {
+            ink = 8u;
+        }
     }
     resolved[index] = ink;
 }

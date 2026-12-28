@@ -1,4 +1,3 @@
-@group(0) @binding(15) var<uniform> breedOrigin: vec4f;
 // Generation zero is reserved. Compare serial numbers on the 1..255 ring.
 fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
@@ -77,12 +76,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         let candidate = landed || wave || generation==0u || newer(generation,old);
         var due = frame.uploading==0u && candidate;
         if due && wave && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
-            var u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
-            if breedOrigin.z>0. {
-                let d = vec2f(cell)-breedOrigin.xy;
-                let front = length(d)-0.32*dot(d,vec2f(0.987,0.161))*breedOrigin.w;
-                u = min(0.99,front/1450.+0.06*u);
-            }
+            let u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
             due = frame.waveAge >= frame.waveSpan*u && (old==0u || frame.waveShare>=1. || dna01(slot,frame.waveId)<frame.waveShare);
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);

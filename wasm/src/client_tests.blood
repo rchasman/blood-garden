@@ -97,7 +97,7 @@ test "frame and placement follow the shader byte layout" {
     assert get(frame, 12) == 8.0 && get(frame, 16) == 0.1 && get(frame, 20) == 0.1
     assert get(frame, 24) == 1.0 && (get(frame, 28) + 0.1575).abs() < 0.00001
     assert word(frame, 32) == 0 && word(frame, 36) == 0 && word(frame, 40) == 0xffffffff
-    assert word(frame, 44) == 0 && word(frame, 48) == 1 && word(frame, 52) == 0
+    assert word(frame, 44) == 0 && word(frame, 48) == 1 && get(frame, 52) == 0.0
     assert word(frame, 56) == 0 && word(frame, 60) == 0
     assert get(frame, 64) == 0.5 && get(frame, 68) == 0.45
     assert get(frame, 72) == 512.0 && get(frame, 76) == 256.0
@@ -260,7 +260,7 @@ test "Spring and Breed emit world coordinates, only Breed has a radius" {
         bg_pointer_down(mut s, 640.0, 360.0)
         assert bg_pointer_up(mut s, 640.0, 360.0, mut hit) == tool + 1
         assert (hit[0] - 512.35556).abs() < 0.001 && (hit[1] - 256.35556).abs() < 0.001
-        if tool == 3 { assert hit[2] == 42.0 } else { assert hit[2] == 0.0 }
+        if tool == 3 { assert hit[2] == 36.0 } else { assert hit[2] == 0.0 }
     }
 }
 
@@ -278,6 +278,7 @@ test "only Inspect lights the cursor and all tools pan on drag" {
         assert bg_pointer_up(mut s, 646.0, 360.0, mut hit) == 0
         let _ = bg_tick(mut s, 0.01, 1.0, mut frame, mut p, mut event)
         assert word(frame, 48) == if tool == 0 { 1u32 } else { 0u32 }
+        assert get(frame, 52) == if tool == 3 { 36.0f32 } else { 0.0f32 }
     }
 }
 
