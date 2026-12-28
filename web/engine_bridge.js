@@ -135,7 +135,7 @@ export async function createWasmEngine() {
       if (!Number.isInteger(tick) || tick < 0 || tick > 0xffffffff || ![0, 1].includes(lantern)) throw new Error('Invalid ecosystem tick');
       const result = await sim('eco_step', { tick, generation, lantern, windX: number('wx', 0), windY: number('wy', 0),
         lx: number('lx', 0), ly: number('ly', 0) });
-      if (result.stats.length !== 6 || !(result.birds instanceof Float32Array)) {
+      if (result.stats.length !== 5 || !(result.fauna instanceof Float32Array) || !(result.seeds instanceof Float32Array)) {
         throw new Error('Invalid ecosystem worker reply');
       }
       totalTokens += result.stats[4];

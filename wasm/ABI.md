@@ -96,9 +96,7 @@ generation. No catalog request is needed. Bind the close and share buttons
 after replacing plate HTML. The original plate has only the close button.
 
 Read `parentage` from low byte to high: mother token, father token, distance
-in metres, origin (0 initial decode, 1 wind, 2 bee cross, 3 river, 4 immigrant,
-5 carried by bird). Bird-carried seeds show both parents for father tokens
-16..127 and only the mother otherwise.
+in metres, origin (0 initial decode, 1 wind, 2 bee cross, 3 river, 4 immigrant).
 The low two bytes of `ground_packed` give canopy light (0..7) and nutrients
 (0..255, displayed as the nearest whole percentage). Flow bytes are ignored.
 

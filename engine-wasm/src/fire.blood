@@ -107,18 +107,17 @@ fn FireSim.pioneers(mut f: FireSim, slots: [u32], generation: u32, weights: [f32
                      overrides: [u8], mut garden: [u8], mut packet: [u8]) {
     if slots.is_empty() { return }
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let species = flora_species()
     let next = if generation == 255 { 1u8 } else { generation.to_u8() + 1 }
     for i in 0..slots.len() {
         let id = slots[i]
         let slot = id.to_u64()
         let at = slot * 16
-        let habitat: [u8; 4] = if overrides[slot * 4] != 255 {
-            slot_habitat(overrides, slot)
-        } else {
-            [garden[at], garden[at + 1], garden[at + 2], garden[at + 3]]
-        }
+        let habitat = habitat_at(slot, garden, overrides, compute_canopy_light(garden, slot))
+        let pool = succession_genera(species, habitat, overrides[slot * 4 + 1] == 7)
         let u = f.rng.uniform().to_f32()
-        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut f.rng, true, next, mut garden[at..at + 16])
+        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut f.rng, true, next,
+            mut garden[at..at + 16], .Some(pool[..]))
         assert legal
         put_word(mut packet, i * 20, id)
         for k in 0..16u64 { packet[i * 20 + 4 + k] = garden[at + k] }

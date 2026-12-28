@@ -7,38 +7,70 @@ fn cell_at(x: f32, y: f32) -> u64 {
     y.clamp(0.0, 511.0).to_u64() * WORLD_W + x.clamp(0.0, 1023.0).to_u64()
 }
 
-priv fn neighbours(slot: u64) -> (u64, u64, u64, u64) {
+priv fn neighbours(slot: u64, radius: u64) -> (u64, u64, u64, u64) {
     let x = slot % WORLD_W
     let y = slot / WORLD_W
-    (std.num.max(x, 1u64) - 1, std.num.min(x + 2, WORLD_W), std.num.max(y, 1u64) - 1, std.num.min(y + 2, WORLD_H))
+    (std.num.max(x, radius) - radius, std.num.min(x + radius + 1, WORLD_W),
+        std.num.max(y, radius) - radius, std.num.min(y + radius + 1, WORLD_H))
 }
 
-priv fn light_at(garden: [u8], slot: u64) -> u8 {
-    let box = neighbours(slot)
+fn compute_canopy_light(garden: [u8], slot: u64) -> u8 {
+    if garden[slot * 16 + 15] != 0 && canopy_tree(garden[slot * 16 + 4]) { return 7 }
+    let box = neighbours(slot, 2)
+    let cx = slot % WORLD_W
+    let cy = slot / WORLD_W
     let shade = 0u8
+    let dapple = 0u8
+    let beneath_crown = false
     for y in box.2..box.3 {
         for x in box.0..box.1 {
             let other = y * WORLD_W + x
             let at = other * 16
-            if other != slot && garden[at + 15] != 0 && garden[at + 14] >= 11 {
-                shade = std.num.max(shade, 2 + (garden[at + 14] - 11) / 2)
+            if other == slot || garden[at + 15] == 0 { continue }
+            let token = garden[at + 4]
+            let dx = std.num.max(cx, x) - std.num.min(cx, x)
+            let dy = std.num.max(cy, y) - std.num.min(cy, y)
+            let d2 = dx * dx + dy * dy
+            if canopy_tree(token) {
+                if d2 <= 4 { beneath_crown = true }
+                shade += if d2 <= 2 { 4u8 } else if d2 == 4 { 3u8 } else { 1u8 }
+            } else if woody_shrub(token) && d2 <= 2 {
+                dapple = std.num.max(dapple, if d2 == 1 { 2u8 } else { 1u8 })
             }
         }
     }
-    7 - shade
+    // A closed crown also screens two bands of diffuse skylight once, even where crowns overlap.
+    let sky = if beneath_crown { 5u8 } else { 7u8 }
+    sky - std.num.min(sky, shade + dapple)
 }
 
 fn refresh_canopy(garden: [u8], slot: u64, mut ground: [u8]) {
-    let box = neighbours(slot)
+    let box = neighbours(slot, 2)
     for y in box.2..box.3 {
         for x in box.0..box.1 {
             let other = y * WORLD_W + x
-            ground[other * 4] = light_at(garden, other)
+            ground[other * 4] = compute_canopy_light(garden, other)
         }
     }
 }
 
-fn flower(g: [u8]) -> bool {
+priv fn stressed(garden: [u8], slot: u64, light: u8) -> bool {
+    let at = slot * 16
+    if garden[at + 15] == 0 || canopy_tree(garden[at + 4]) { return false }
+    let grown = garden[at + 3]
+    grown > light + 2 || (light >= 6 && grown + 2 < light)
+}
+
+priv fn seed_bank(slot: u64, mut seed: [f32]) {
+    for i in 0..3u64 {
+        seed[i * 2] = (slot % WORLD_W).to_f32()
+        seed[i * 2 + 1] = (slot / WORLD_W).to_f32()
+    }
+    seed[6] = 0.0
+    seed[7] = 4.0
+}
+
+priv fn flower(g: [u8]) -> bool {
     g[15] != 0 && g[4] >= 16 && g[4] < 128 && (g[6] < 9 || g[6] > 12)
 }
 
@@ -87,10 +119,10 @@ priv fn emerge(mut a: [f32], slot: u64, kind: f32, mut rng: Rng) {
 
 @export("eng_init_world")
 pub fn eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32], mut parentage_buf: [u32],
-                      mut fauna_buf: [f32], mut seeds_buf: [f32], mut birds_buf: [f32], seed: u32) {
+                      mut fauna_buf: [f32], mut seeds_buf: [f32], seed: u32) {
     for slot in 0..PLANT_COUNT {
         let at = slot * 4
-        ground_field[at] = light_at(garden, slot)
+        ground_field[at] = compute_canopy_light(garden, slot)
         ground_field[at + 1] = 128
         if ground_field[at + 2] == 0 && ground_field[at + 3] == 0 {
             ground_field[at + 2] = 128
@@ -100,13 +132,21 @@ pub fn eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32
     for word in mut pollen_buf { word = 0 }
     for word in mut parentage_buf { word = 0 }
     for component in mut seeds_buf { component = 0.0 }
+    // Spread the first cohort across the map without changing the fauna RNG stream.
+    let queued = 0u64
+    for i in 0..PLANT_COUNT {
+        let slot = (i * 324457 + seed.to_u64()) % PLANT_COUNT
+        if !stressed(garden, slot, ground_field[slot * 4]) { continue }
+        seed_bank(slot, mut seeds_buf[queued * 8..queued * 8 + 8])
+        queued += 1
+        if queued == RECRUITS { break }
+    }
     let rng = Rng.new(seed.to_u64())
     for i in 0..AGENTS {
         let kind = if i < 2300 { 0.0f32 } else if i < 3400 { 1.0f32 } else if i < 3904 { 2.0f32 } else { 3.0f32 }
         spawn(mut fauna_buf[i * 8..i * 8 + 8], garden, kind, mut rng)
         if i >= 4048 { fauna_buf[i * 8 + 5] = 0.0; fauna_buf[i * 8 + 7] = 0.0 }
     }
-    init_birds(mut birds_buf, seed)
 }
 
 priv fn enrich(mut ground: [u8], slot: u64, dose: u8) {
@@ -114,7 +154,7 @@ priv fn enrich(mut ground: [u8], slot: u64, dose: u8) {
     ground[at] += std.num.min(255 - ground[at], dose)
 }
 
-fn distance(a: u64, b: u64) -> f32 {
+priv fn distance(a: u64, b: u64) -> f32 {
     let dx = (a % WORLD_W).to_f32() - (b % WORLD_W).to_f32()
     let dy = (a / WORLD_W).to_f32() - (b / WORLD_W).to_f32()
     (dx * dx + dy * dy).sqrt()
@@ -224,16 +264,15 @@ priv fn flight(mut a: [f32], garden: [u8], fire: [u8], mut pollen: [u32], mut gr
     false
 }
 
-fn habitat_at(slot: u64, garden: [u8], overrides: [u8], ground: [u8]) -> [u8; 4] {
+fn habitat_at(slot: u64, garden: [u8], overrides: [u8], light: u8) -> [u8; 4] {
     let at = slot * 16
-    let h = if overrides[slot * 4] == 255 {
-        [garden[at], garden[at + 1], garden[at + 2], ground[slot * 4]]
-    } else { slot_habitat(overrides, slot) }
-    h[3] = ground[slot * 4]
+    if overrides[slot * 4] == 255 { return [garden[at], garden[at + 1], garden[at + 2], light] }
+    let h = slot_habitat(overrides, slot)
+    h[3] = if overrides[slot * 4 + 1] == 7 { std.num.min(h[3], light) } else { light }
     h
 }
 
-fn suitable(species: [SpeciesSpec], genus: u64, h: [u8; 4], channel: bool) -> bool {
+priv fn suitable(species: [SpeciesSpec], genus: u64, h: [u8; 4], channel: bool) -> bool {
     if channel {
         let aquatic = false
         for g in AQUATIC { if g == genus { aquatic = true } }
@@ -246,8 +285,34 @@ fn suitable(species: [SpeciesSpec], genus: u64, h: [u8; 4], channel: bool) -> bo
     false
 }
 
+// Genus indices, before the token offset. Prefer local habitat matches within each light guild.
+const UNDERSTORY: [u64; 11] = [60, 61, 62, 64, 65, 66, 28, 75, 78, 79, 111]
+const PIONEERS: [u64; 11] = [0, 1, 2, 15, 27, 33, 34, 35, 36, 57, 74]
+
+fn succession_genera(species: [SpeciesSpec], h: [u8; 4], water: bool) -> Vec<u64> {
+    let pool = Vec.new<u64>()
+    if water {
+        for genus in AQUATIC { pool.push(genus) }
+        return pool
+    }
+    let guild = if h[3] <= 4 { UNDERSTORY } else { PIONEERS }
+    for genus in guild {
+        if suitable(species, genus, h, false) { pool.push(genus) }
+    }
+    if pool.is_empty() {
+        for sp in species {
+            if h[3] < sp.light[0] || h[3] > sp.light[1] { continue }
+            if !pool.is_empty() && pool[pool.len() - 1] == sp.genus_id { continue }
+            for genus in guild {
+                if genus == sp.genus_id { pool.push(genus); break }
+            }
+        }
+    }
+    pool
+}
+
 priv fn crowded(slot: u64, token: u8, garden: [u8]) -> bool {
-    let box = neighbours(slot)
+    let box = neighbours(slot, 1)
     let count = 0u64
     for y in box.2..box.3 {
         for x in box.0..box.1 {
@@ -265,7 +330,7 @@ priv fn seed_class(token: u8, stature: u8) -> u8 {
     0
 }
 
-fn flowing(ground: [u8], slot: u64) -> bool {
+priv fn flowing(ground: [u8], slot: u64) -> bool {
     ground[slot * 4 + 2] != 128 || ground[slot * 4 + 3] != 128
 }
 
@@ -277,7 +342,7 @@ priv fn launch(slot: u64, wx: f32, wy: f32, garden: [u8], ground: [u8], fire: [u
     let angle = rng.uniform().to_f32() * std.f32.TAU
     let wind_x = if speed > 0.01 { wx / speed } else { angle.cos() }
     let wind_y = if speed > 0.01 { wy / speed } else { angle.sin() }
-    let habitat = habitat_at(slot, garden, overrides, ground)
+    let habitat = habitat_at(slot, garden, overrides, ground[slot * 4])
     let best = -1.0f32
     for i in 0..8u64 {
         let raft = i < 3 && flowing(ground, slot)
@@ -323,12 +388,12 @@ priv fn launch(slot: u64, wx: f32, wy: f32, garden: [u8], ground: [u8], fire: [u
 
 priv fn recruit(mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], mut rng: Rng, generation: u8,
                 mother: u64, slot: u64, kind: f32, overrides: [u8], ground: [u8], pollen: [u32], mut garden: [u8]) -> u32 {
-    let h = habitat_at(slot, garden, overrides, ground)
+    let h = habitat_at(slot, garden, overrides, ground[slot * 4])
     let water = overrides[slot * 4 + 1] == 7
     let token = garden[mother * 16 + 4]
     let at = slot * 16
     let u = rng.uniform().to_f32()
-    if token >= 16 && token < 128 && garden[mother * 16 + 15] != 0 && (kind == 5.0 || rng.next() % 20 != 0)
+    if mother != slot && token >= 16 && token < 128 && garden[mother * 16 + 15] != 0 && rng.next() % 20 != 0
         && !crowded(slot, token, garden) && suitable(species, token.to_u64() - GENUS_OFFSET, h, water) {
         let genus = [token.to_u64() - GENUS_OFFSET]
         let lo = pollen[mother * 2]
@@ -347,13 +412,14 @@ priv fn recruit(mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], mut 
             if inherited[index] == 0 { valid = false }
         }
         if valid && decoder.generate_plant(h, inherited, INV_TEMP, u, mut rng, true, generation, mut garden[at..at + 16], .Some(genus[..])) {
-            let origin = if kind == 5.0 { 5u32 } else if cross { 2u32 } else if kind == 3.0 { 3u32 } else { 1u32 }
+            let origin = if cross { 2u32 } else if kind == 3.0 { 3u32 } else { 1u32 }
             let father = if cross { token.to_u32() } else { 0u32 }
             return token.to_u32() | (father << 8) | (distance(mother, slot).round().min(255.0).to_u32() << 16) | (origin << 24)
         }
     }
+    let pool = if mother == slot || water || h[3] <= 2 { succession_genera(species, h, water) } else { Vec.new<u64>() }
     let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation, mut garden[at..at + 16],
-        if water { .Some(AQUATIC[..]) } else { .None })
+        if pool.is_empty() { .None } else { .Some(pool[..]) })
     assert legal
     4u32 << 24
 }
@@ -361,11 +427,10 @@ priv fn recruit(mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], mut 
 @export("eng_eco_step")
 pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, lantern_x: f32, lantern_y: f32,
                     generation: u32, weights: [f32], masks: [u16], overrides: [u8], mut ground_field: [u8], mut fire_buf: [u8],
-                    mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32], mut birds_buf: [f32],
+                    mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32],
                     mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
     let seed = flora_hash(tick.to_u64(), generation.to_u64(), DRIFT_SEED)
     let rng = Rng.new(seed)
-    let rng_birds = Rng.new(seed ^ BIRD_STREAM)
     let rng_moths = Rng.new(seed ^ 0x4d4f5448)
     let rng_river = Rng.new(seed ^ 0xf206)
     for n in mut stats_out { n = 0 }
@@ -378,12 +443,10 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
             stats_out[3] += 1
         }
     }
-    let insects = insect_grid(fauna_buf)
-    let waiting = frog_hunt(mut insects, mut fauna_buf, mut rng_river)
+    let waiting = frog_hunt(mut fauna_buf, mut rng_river)
     let river = PLANT_COUNT
     let streams = 0u64
-    let heat = Heat {}
-    let ash_slots = Vec.new<u64>()
+    let changed = Vec.new<u64>()
     let species = flora_species()
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
     let next = (generation % 255 + 1).to_u8()
@@ -400,9 +463,8 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
             free.push(at)
             continue
         }
-        let bird = seeds_buf[at + 7] == 5.0
-        let mother = if bird { seeds_buf[at].to_u64() } else { cell_at(seeds_buf[at + 2], seeds_buf[at + 3]) }
-        if bird && (garden[mother * 16 + 4].to_f32() != seeds_buf[at + 1] || garden[mother * 16 + 15] == 0) {
+        let mother = cell_at(seeds_buf[at + 2], seeds_buf[at + 3])
+        if mother == slot && (overrides[slot * 4 + 1] == 7 || !stressed(garden, slot, compute_canopy_light(garden, slot))) {
             seeds_buf[at + 7] = 0.0
             free.push(at)
             continue
@@ -412,19 +474,22 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
         let travel = ((dx * dx + dy * dy).sqrt() * 0.5).clamp(8.0, 18.0)
         let t = (seeds_buf[at + 6] + 1.0 / travel).min(1.0)
         seeds_buf[at + 6] = t
-        if !bird {
-            seeds_buf[at] = seeds_buf[at + 2] + t * dx
-            seeds_buf[at + 1] = seeds_buf[at + 3] + t * dy
-        }
+        seeds_buf[at] = seeds_buf[at + 2] + t * dx
+        seeds_buf[at + 1] = seeds_buf[at + 3] + t * dy
         pending[slot] = 1
         if t < 1.0 || count >= RECRUITS { continue }
+        let before = garden[slot * 16 + 4]
+        ground_field[slot * 4] = compute_canopy_light(garden, slot)
         parentage_buf[slot] = recruit(mut decoder, masks, species, mut rng, next, mother, slot, seeds_buf[at + 7],
             overrides, ground_field, pollen_buf, mut garden)
         pollen_buf[slot * 2] = 0
         pollen_buf[slot * 2 + 1] = 0
         if stage == 2 { fire_buf[slot * 5 + 4] = 3; fire_buf[slot * 5] = 0 }
         ground_field[slot * 4 + 1] -= std.num.min(ground_field[slot * 4 + 1], 12u8)
-        refresh_canopy(garden, slot, mut ground_field)
+        let after = garden[slot * 16 + 4]
+        if canopy_tree(before) || woody_shrub(before) || canopy_tree(after) || woody_shrub(after) {
+            changed.push(slot)
+        }
         patch_record(mut patch_out, count, slot, garden)
         count += 1
         seeds_buf[at + 7] = 0.0
@@ -444,7 +509,6 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
     }
     for slot in 0..PLANT_COUNT {
         let at = slot * 5
-        if fire_buf[at] > 15 { heat.add(slot) }
         if waiting < AGENTS && flowing(ground_field, slot) && fire_buf[at] <= 20 {
             streams += 1
             if rng_river.next() % streams == 0 { river = slot }
@@ -455,15 +519,14 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
             if fire_buf[at + 1] % 2 == 1 {
                 fire_buf[at + 1] -= 1
                 enrich(mut ground_field, slot, 24)
-                refresh_canopy(garden, slot, mut ground_field)
+                changed.push(slot)
                 pollen_buf[slot * 2] = 0
                 pollen_buf[slot * 2 + 1] = 0
                 parentage_buf[slot] = 0
             }
             if fire_buf[at] != 0 { continue }
-            ash_slots.push(slot)
         } else if fire_buf[at + 4] == 3 {
-            if fire_buf[at + 1] >= 90 && fire_buf[at + 1] < 95 { refresh_canopy(garden, slot, mut ground_field) }
+            if fire_buf[at + 1] >= 90 && fire_buf[at + 1] < 95 { changed.push(slot) }
             continue
         } else if fire_buf[at + 4] != 0 || garden[slot * 16 + 15] != 0 || !flowing(ground_field, slot) || overrides[slot * 4 + 1] == 7 {
             continue
@@ -475,13 +538,41 @@ pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, la
             used += 1
         }
     }
+    let candidates = Vec.with_capacity<u64>(2048)
+    for centre in changed {
+        let box = neighbours(centre, 2)
+        for y in box.2..box.3 {
+            for x in box.0..box.1 {
+                let slot = y * WORLD_W + x
+                let light = compute_canopy_light(garden, slot)
+                if light != ground_field[slot * 4] {
+                    ground_field[slot * 4] = light
+                    candidates.push(slot)
+                }
+            }
+        }
+    }
+    // Each tick visits eight cells in each of 256 strips. Every slot gets a turn in 25.6 seconds.
+    for i in 0..2048u64 {
+        let strip = (i / 8 * 157 + tick.to_u64() / 256 * 83) % 256
+        let phase = (tick.to_u64() + strip * 73) % 256
+        let slot = strip * 2048 + phase * 8 + i % 8
+        ground_field[slot * 4] = compute_canopy_light(garden, slot)
+        candidates.push(slot)
+    }
+    for slot in candidates {
+        if used >= RECRUITS || used == free.len() { break }
+        if pending[slot] != 0 || fire_buf[slot * 5 + 4] != 0 || overrides[slot * 4 + 1] == 7 { continue }
+        if !stressed(garden, slot, ground_field[slot * 4]) { continue }
+        let at = free[used]
+        seed_bank(slot, mut seeds_buf[at..at + 8])
+        pending[slot] = 1
+        used += 1
+    }
     if river < PLANT_COUNT { emerge(mut fauna_buf[waiting * 8..waiting * 8 + 8], river, 3.0, mut rng_river) }
-    used += birds_step(mut birds_buf, mut rng_birds, tick, heat, ash_slots, mut insects, mut fauna_buf,
-        garden, ground_field, fire_buf, overrides, species, mut pending, free[used..free.len()], mut seeds_buf)
     for i in 0..3400u64 {
         if fauna_buf[i * 8 + 4] == 0.0 && fauna_buf[i * 8 + 5] != 0.0 { stats_out[2] += 1 }
     }
-    for i in 0..228u64 { if birds_buf[i * 12 + 5] != 0.0 { stats_out[5] += 1 } }
     stats_out[0] = count.to_u32()
     stats_out[1] = (AGENTS - free.len() + used).to_u32()
     stats_out[4] = (count * 15).to_u32()

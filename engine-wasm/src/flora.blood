@@ -415,10 +415,23 @@ fn flora_rng_next(mut state: u64) -> u64 {
     state
 }
 
+fn canopy_tree(token: u8) -> bool {
+    (token >= 64 && token <= 71) || token == 113 || token == 122
+}
+
+fn woody_shrub(token: u8) -> bool {
+    token == 22 || (token >= 72 && token <= 75) || token == 105 || token == 112 || token == 119
+}
+
 fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
     let g = sp.genus_id
     match mode {
-        .Balanced => 1,
+        .Balanced => {
+            let token = (g + GENUS_OFFSET).to_u8()
+            if g >= 33 && g <= 35 { return 4 }
+            if canopy_tree(token) || woody_shrub(token) || g == 73 || g == 74 { return 2 }
+            1
+        },
         .PollinatorLoss => {
             if (g >= 33 && g <= 35) || (g >= 45 && g <= 47) { return 16 }
             // Wind pollination or dispersal by spores bypasses animal pollinators.
