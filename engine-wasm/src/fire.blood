@@ -20,23 +20,23 @@ fn FireSim.scan(buf: [u8]) -> FireSim {
 fn fuel_of(g: [u8]) -> (u8, u8, bool, bool) {
     let moist = g[1].to_i32()
     let token = g[4]
-    let stature = g[14]
+    let fine_fuel = 40u8 + 2 * g[14]
     if moist >= 6 || token == 88 || token == 120 { return (0, 0, true, false) }
     if g[15] == 0 { return (0, 0, false, false) }
-    if (token >= 49 && token <= 51) || token == 73 || token == 74 || token == 89 || token == 90 {
-        return (60 + 3 * stature, std.num.clamp(250 - 20 * moist, 110, 250).to_u8(), false, false)
+    if (token >= 49 && token <= 51) || token == 89 || token == 90 {
+        return (fine_fuel, std.num.clamp(250 - 20 * moist, 110, 250).to_u8(), false, false)
     }
     if token >= 64 && token <= 66 { return (230, if moist >= 5 { 170 } else { 210 }, false, true) }
     let form = life_form(g)
-    if form == 3 { return (200, std.num.clamp(110 - 14 * moist, 20, 110).to_u8(), false, false) }
+    if form == 3 { return (245, std.num.clamp(110 - 14 * moist, 20, 110).to_u8(), false, false) }
     if form == 2 { return (140, std.num.clamp(170 - 20 * moist, 30, 150).to_u8(), false, false) }
     if (token >= 85 && token <= 87) || (token >= 80 && token <= 82 && moist >= 4) {
-        return (55 + 2 * stature, 35, false, false)
+        return (fine_fuel, 35, false, false)
     }
-    if g[0] >= 6 { return (35 + 2 * stature, 45, false, false) }
-    if moist <= 3 { return (135 + stature * 6, 225, false, false) }
+    if g[0] >= 6 { return (fine_fuel, 45, false, false) }
+    if moist <= 3 { return (fine_fuel, 225, false, false) }
     let flammability = std.num.clamp(150 - moist * 22, 25, 135)
-    (110 + stature * 5, flammability.to_u8(), false, false)
+    (fine_fuel, flammability.to_u8(), false, false)
 }
 
 fn fire_header(mut packet: [u8], cells: u64, seeds: u64, active: u64) -> u32 {
@@ -105,10 +105,9 @@ priv fn FireSim.spark(mut f: FireSim, mut buf: [u8], x: i32, y: i32, chance: f32
     }
 }
 
-fn FireSim.spread(mut f: FireSim, mut buf: [u8], slot: u64, seconds: f32, wx: f32, wy: f32, garden: [u8], ground: [u8]) {
+fn FireSim.spread(mut f: FireSim, mut buf: [u8], slot: u64, conifer: bool, seconds: f32, wx: f32, wy: f32, garden: [u8], ground: [u8]) {
     let x = (slot % WORLD_W).to_i32()
     let y = (slot / WORLD_W).to_i32()
-    let conifer = fuel_of(garden[slot * 16..slot * 16 + 16]).3
     let chance = seconds * buf[slot * 5].to_f32() * (1.6 / 65025.0)
     for dy in -1i32..=1i32 {
         for dx in -1i32..=1i32 {
@@ -167,17 +166,33 @@ pub fn eng_fire_step(_dt: f32, wind_x: f32, wind_y: f32, generation: u32, weight
                 if fire_buf[slot * 5 + 2] == 0 { fire_buf[slot * 5 + 4] = 0 }
             },
             1 => {
-                if f.active.len() < FIRE_LIMIT { f.spread(mut fire_buf, slot, 0.05, wx, wy, garden, ground_field) }
-                fire_buf[slot * 5 + 3] -= std.num.min(fire_buf[slot * 5 + 3], ticks * 4)
-                if fire_buf[slot * 5 + 3] == 0 {
+                let at = slot * 5
+                let plant = garden[slot * 16..slot * 16 + 16]
+                let form = life_form(plant)
+                let conifer = fuel_of(plant).3
+                // After the initial flames, hardwood smolders without spreading fire.
+                let smolder = form == 3 && !conifer && fire_buf[at + 3] <= 220
+                if !smolder && f.active.len() < FIRE_LIMIT {
+                    f.spread(mut fire_buf, slot, conifer, 0.05, wx, wy, garden, ground_field)
+                }
+                // The low three heat bits carry an eight-tick phase across FireSim scans.
+                let phase = fire_buf[at] % 8
+                let drain = match form {
+                    2 => 1u8 + phase % 2,
+                    3 => if conifer || phase != 0 { 1u8 } else { 0u8 },
+                    _ => 2u8,
+                }
+                fire_buf[at + 3] -= std.num.min(fire_buf[at + 3], drain)
+                if fire_buf[at + 3] == 0 {
                     flags = 1
                     garden[slot * 16 + 15] = 0
-                    fire_buf[slot * 5 + 4] = 2
-                    fire_buf[slot * 5] = 55
-                    fire_buf[slot * 5 + 1] = 245
+                    fire_buf[at + 4] = 2
+                    fire_buf[at] = 55
+                    fire_buf[at + 1] = 245
                 } else {
-                    fire_buf[slot * 5 + 1] += std.num.min(240 - fire_buf[slot * 5 + 1], ticks * 5)
-                    fire_buf[slot * 5] = 196 + (f.rng.next() % 60).to_u8()
+                    fire_buf[at + 1] += std.num.min(240 - fire_buf[at + 1], ticks * 5)
+                    let heat = if smolder { 120u8 } else { 200u8 }
+                    fire_buf[at] = heat + (f.rng.next() % 7).to_u8() * 8 + (phase + 1) % 8
                 }
             },
             2 => {
