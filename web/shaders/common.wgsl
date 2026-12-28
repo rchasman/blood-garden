@@ -65,17 +65,35 @@ fn rootAnchor() -> vec2i {
     let rootPad = select(i32(round(drawSide()*3./128.)),1,frame.rung==0u);
     return vec2i(box/2,box-rootPad);
 }
+const TREE = 1u;
+const SHRUB = 2u;
+const EVERSHRUB = 3u;
+const CONIFER = 4u;
+const GRASS = 5u;
+const FERN = 6u;
+const MOSS = 7u;
+const FLOATER = 8u;
+const ROSETTE = 9u;
+const HERB = 10u;
+// Eight genera per word in flora.blood order, first genus in the low nibble.
+const GUILDS: array<u32, 14> = array<u32, 14>(
+    0xa2aaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaa555au, 0xaaaaaaaau,
+    0x11111144u, 0x56663332u, 0x99999777u, 0xaaaaa558u, 0xaaaaaa33u, 0xaaaaaa2au,
+    0x2a9aaa13u, 0xaaaaa1a8u);
+fn genusGuild(genus: u32) -> u32 {
+    if genus >= 112u { return HERB; }
+    return (GUILDS[genus >> 3u] >> (4u * (genus & 7u))) & 15u;
+}
+fn guild(g: vec4u) -> u32 { return genusGuild(token(g,4u)-16u); }
 fn isCanopy(g: vec4u) -> bool {
-    let id = token(g,4u);
-    return (id>=64u && id<=71u) || id==113u || id==122u;
+    let kind = guild(g);
+    return kind==TREE || kind==CONIFER;
 }
 fn isShrub(g: vec4u) -> bool {
-    let id = token(g,4u);
-    return id==22u || (id>=72u && id<=75u) || id==96u || id==97u || id==105u || id==112u || id==119u;
+    let kind = guild(g);
+    return kind==SHRUB || kind==EVERSHRUB;
 }
-fn grassOrRush(genus: u32) -> bool {
-    return (genus>=33u && genus<=35u) || genus==63u || genus==73u || genus==74u;
-}
+fn grassOrRush(genus: u32) -> bool { return genusGuild(genus)==GRASS; }
 fn plantScale(g: vec4u) -> f32 {
     let genus = token(g,4u)-16u;
     let stature = f32(token(g,14u))/15.;
@@ -103,11 +121,12 @@ fn pixelJob(id: vec3u, s: u32) -> vec3u {
     return vec3u(linear % s, (linear / s) % s, linear / (s*s));
 }
 fn sway(slot: u32, v: View, row: i32) -> i32 {
-    if focused(slot) || frame.rung == 0u || ((v.tile & WOODY)!=0u && (v.pose.w & 65535u)!=0u) { return 0; }
+    if focused(slot) || frame.rung == 0u { return 0; }
     // The upper half of pose.w is zero on an atlas miss, otherwise biased wind.
     let wind = v.pose.w >> 16u;
     let ambient = select((f32(wind)-32768.)/2047.,0.,wind==0u);
-    let bend = ambient*(0.15+0.85*v.growth);
+    var bend = ambient*(0.15+0.85*v.growth);
+    if (v.tile & WOODY)!=0u { bend *= 1.-smoothstep(0.,0.12,unpack2x16unorm(v.pose.w).x); }
     let h = clamp(1.-f32(row+1)/f32(plateSide(v)),0.,1.25);
     return i32(floor(bend*h*sqrt(h)+0.5));
 }
@@ -200,121 +219,6 @@ fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist:
     let dx = delta.x/max(0.05,scale*flare)-0.14*twist*delta.y/max(1.,scale*24.);
     return loadPlate(v,apex+vec2f(dx,delta.y/scale));
 }
-fn woodyInk(v: View, P: vec2f, w: f32) -> u32 {
-    let root = vec2f(64.,125.);
-    let scale = mix(0.10,1.,smoothstep(0.,1.,v.growth));
-    let q = root+(P-root)/scale;
-    let m = loadPlate(v,q);
-    if m==0u { return 0u; }
-    let organ = inkOrgan(m);
-    if w<=0.001 {
-        if organ>=4u && v.growth<0.82+0.16*inkGate(m) { return green(2u,128u) | (m & (STEM_UNDER | BUD_UNDER)); }
-        return m;
-    }
-    // Shed small neighbouring sprays together. Keep the grain fixed in plate space.
-    let rank = scatter(q/3.,v.tile);
-    if organ==2u && w<0.12+0.50*rank {
-        let ramp = select(2u,3u,w>0.13+0.36*rank);
-        let tone = 60u+(m & 255u)/2u;
-        return (m & ~0x7ffu) | (ramp << 8u) | tone;
-    }
-    if w>=0.74+0.26*rank { return 0u; }
-    if organ==1u { return m; }
-    if (m & STEM_UNDER)==0u { return 0u; }
-    if (m & BUD_UNDER)!=0u { return green(1u,32u) | (1u << 8u); }
-    return green(1u,222u) | (3u << 8u);
-}
-fn grownInk(v: View, pixel: vec2i) -> u32 {
-    let side = plateSide(v);
-    let P = (vec2f(pixel)+0.5)*(128./f32(side));
-    let wr = unpack2x16unorm(v.pose.w);
-    if wr.y==0. {
-        if (v.tile & WOODY)!=0u { return 0u; }
-        return seedlingInk(P,vec2f(64.,125.),min(v.growth,0.14),0.,side);
-    }
-    let w = wr.x;
-    if (v.tile & WOODY)!=0u { return woodyInk(v,P,w); }
-    let tip = unpack2x16unorm(v.pose.y)*256.;
-    let apex = unpack2x16unorm(v.pose.x)*256.;
-    let sb = unpack2x16unorm(v.pose.z);
-    var stem = P;
-    var wiltTip = tip;
-    var bow = 0.;
-    if w>0.001 {
-        bow = smoothstep(0.,0.65,w);
-        let H = max(125.-apex.y,1.);
-        let s = clamp((125.-P.y)/H,0.,1.);
-        let sideSign = select(-1.,1.,(v.tile & 1u)!=0u);
-        let neckBow = sideSign*bow*s*s*s*6.5;
-        let tipDrop = bow*s*s*4.0;
-        stem = vec2f(P.x-neckBow,P.y-tipDrop);
-        wiltTip = vec2f(tip.x+sideSign*bow*6.5,tip.y+bow*4.0);
-    }
-    if sb.x>0. {
-        let o = sb.y;
-        let outer = smoothstep(0.10,0.72,o);
-        let middle = smoothstep(0.25,0.86,o);
-        let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
-        let flare = 0.34+0.66*(0.68*outer+0.32*middle);
-        let dryHead = smoothstep(0.08,0.68,w);
-        let wiltScale = max(0.35,sb.x*(1.-0.28*dryHead));
-        let wiltFlare = flare*(1.-0.42*dryHead);
-        let delta = P-wiltTip;
-        let head = headSample(v,apex,delta,wiltScale,wiltFlare,twist);
-        let shedding = w>0.18;
-        if (head & HEAD)!=0u && !(shedding && inkOrgan(head)==4u) {
-            if inkOrgan(head)==1u || (sb.y>0. && inkGate(head)<=sb.y) {
-                if w<0.78 || inkOrgan(head)==1u { return head; }
-            }
-            if (head & BUD_UNDER)!=0u && w<0.65 { return green(3u,107u); }
-        }
-        // Dried petals detach sequentially and blow downwind with gentle tumble.
-        if shedding && w<0.86 && sb.y>0. {
-            for (var group=0u; group<4u; group++) {
-                let petalRank = f32(group)/3.;
-                let dropP = smoothstep(0.16+0.24*petalRank,0.76+0.10*petalRank,w);
-                if dropP>0.98 { continue; }
-                let phase = 6.28*dna01(v.tile,group);
-                let windDrift = 38.*dropP*dropP + 3.5*dropP*sin(9.*dropP+phase);
-                let liftDrift = 11.*dropP - 4.5*sin(6.*dropP+phase)*dropP;
-                let fallen = headSample(v,apex,delta-vec2f(windDrift,liftDrift),wiltScale*(1.-0.22*dropP),wiltFlare,twist+0.35*dropP);
-                if (fallen & HEAD)!=0u && inkOrgan(fallen)==4u && ((fallen >> 19u) & 3u)==group && inkGate(fallen)<=sb.y {
-                    return fallen;
-                }
-            }
-        }
-    }
-    let stemDry = smoothstep(0.68,1.0,w);
-    let m = loadPlate(v,stem);
-    if stemDry<0.99 {
-        let H = max(125.-apex.y,1.);
-        let s = clamp((125.-stem.y)/H,0.,1.);
-        if s<=1.-stemDry*1.05 {
-            if (m & STEM_UNDER)!=0u && stem.y>=tip.y { return green(1u,145u); }
-            if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
-        }
-    }
-    let young = 1.-smoothstep(0.18,0.75,v.growth);
-    let dx = stem.x-64.;
-    let leafDry = smoothstep(0.36,0.84,w);
-    var leaf = m;
-    if young>0. || bow>0. {
-        let leafSag = bow*abs(dx)*0.24;
-        let leafCurl = leafDry*dx*0.28;
-        let leafBlow = vec2f(22.*leafDry*leafDry, 6.*leafDry);
-        let q = stem - leafBlow + vec2f(0.30*young*dx + leafCurl, 0.40*young*abs(dx) - leafSag);
-        leaf = loadPlate(v,q);
-        if leaf!=0u && leafDry>0.02 {
-            let edgeDist = clamp(abs(q.x-64.)/44.,0.,1.);
-            if edgeDist > 1.08 - leafDry*1.18 { leaf = 0u; }
-        }
-    }
-    if leaf!=0u && (leaf & HEAD)==0u && inkOrgan(leaf)!=1u && inkGate(leaf)<=v.growth { return leaf; }
-    if w>0.25 { return 0u; }
-    return seedlingInk(stem,tip,v.growth,sb.x,side);
-}
-
-struct PlateHit { p: vec2i, ink: u32 }
 // xy is the plate position, z the texel footprint of one screen pixel.
 fn sourceAt(slot: u32, v: View, d: vec2i) -> vec3f {
     let s = f32(plateSide(v));
@@ -323,19 +227,310 @@ fn sourceAt(slot: u32, v: View, d: vec2i) -> vec3f {
     let root = vec2f(0.5,125./128.)*s;
     return vec3f(root+(vec2f(d-rootAnchor())+0.5)*k,k);
 }
-fn samplePlate(source: vec3f, v: View) -> PlateHit {
-    let s = plateSide(v);
-    let q = source.xy;
-    let p = vec2i(floor(q));
-    if any(p < vec2i(0)) || any(p >= vec2i(i32(s))) { return PlateHit(p,0u); }
-    let ink = grownInk(v,p);
-    let k = source.z;
-    if ink != 0u || k <= 1.001 { return PlateHit(p,ink); }
-    // Test the adjacent column within the pixel footprint for narrow stems.
-    let offset = select(-1,1,fract(q.x) >= 0.5);
-    let other = p + vec2i(offset,0);
-    if other.x >= 0 && other.x < i32(s) && abs(f32(other.x)+0.5-q.x) <= 0.5*k {
-        return PlateHit(other,grownInk(v,other));
+
+// Compare at the same UNORM16 precision as the packed wither clock.
+const LIVE_END = round(0.001*65535.)/65535.;
+const GONE = round(0.999*65535.)/65535.;
+const LIVE = 0u;
+const GOLD = 1u;
+const RUST = 2u;
+const STRAW = 3u;
+const HUMUS = 4u;
+const PEAT = 5u;
+const WATER = 6u;
+const PAPER = 7u;
+const ROOT = vec2f(64.,125.);
+struct PlateHit { p: vec2i, ink: u32, mat: u32 }
+
+fn woodySource(v: View, P: vec2f) -> vec2f {
+    return ROOT+(P-ROOT)/mix(0.10,1.,smoothstep(0.,1.,v.growth));
+}
+fn liveWood(v: View, q: vec2f) -> u32 {
+    let m = loadPlate(v,q);
+    if inkOrgan(m)>=4u && v.growth<0.82+0.16*inkGate(m) { return green(2u,128u) | (m & (STEM_UNDER | BUD_UNDER)); }
+    return m;
+}
+fn liveHerb(v: View, P: vec2f, o: f32, sprout: bool) -> u32 {
+    let tip = unpack2x16unorm(v.pose.y)*256.;
+    let sigma = unpack2x16unorm(v.pose.z).x;
+    if sigma>0. {
+        let apex = unpack2x16unorm(v.pose.x)*256.;
+        let outer = smoothstep(0.10,0.72,o);
+        let middle = smoothstep(0.25,0.86,o);
+        let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
+        let flare = 0.34+0.66*(0.68*outer+0.32*middle);
+        let head = headSample(v,apex,P-tip,max(0.35,sigma),flare,twist);
+        if (head & HEAD)!=0u {
+            if inkOrgan(head)==1u || (o>0. && inkGate(head)<=o) { return head; }
+            if (head & BUD_UNDER)!=0u { return green(3u,107u); }
+        }
     }
-    return PlateHit(p,0u);
+    let m = loadPlate(v,P);
+    if (m & STEM_UNDER)!=0u && P.y>=tip.y { return green(1u,145u); }
+    if (m & HEAD)==0u && inkOrgan(m)==1u && inkGate(m)<=v.growth { return m; }
+    let young = 1.-smoothstep(0.18,0.75,v.growth);
+    var leaf = m;
+    if young>0. {
+        let dx = P.x-64.;
+        leaf = loadPlate(v,P+vec2f(0.30*young*dx,0.40*young*abs(dx)));
+    }
+    if leaf!=0u && (leaf & HEAD)==0u && inkOrgan(leaf)!=1u && inkGate(leaf)<=v.growth { return leaf; }
+    if sprout { return seedlingInk(P,tip,v.growth,sigma,plateSide(v)); }
+    return 0u;
+}
+
+// Each warped plate cell detaches once. Inverse translation recovers the same
+// source cell in flight, so a leaf cannot remain attached while it falls.
+struct Shed { cell: vec2f, start: f32, stagger: f32, duration: f32, travel: vec2f, flutter: f32 }
+const LEAVES = Shed(vec2f(5.,4.),0.18,0.095,0.21,vec2f(23.,125.),7.);
+const NEEDLES = Shed(vec2f(2.,5.),0.23,0.095,0.17,vec2f(10.,125.),2.);
+const SEEDS = Shed(vec2f(3.,4.),0.20,0.05,0.13,vec2f(68.,26.),5.);
+const PETALS = Shed(vec2f(6.,5.),0.16,0.08,0.20,vec2f(54.,40.),6.);
+fn shedBatch(q: vec2f, S: Shed, seed: u32) -> u32 {
+    let warp = 1.7*sin(q.yx*vec2f(0.34,0.27));
+    let c = bitcast<vec2u>(vec2i(floor((q+warp)/S.cell)));
+    return hash(seed ^ (c.x*747796405u) ^ c.y) & 3u;
+}
+fn shedGone(q: vec2f, w: f32, S: Shed, seed: u32) -> bool {
+    return w>=S.start && w>=S.start+S.stagger*f32(shedBatch(q,S,seed));
+}
+fn airborne(v: View, q: vec2f, w: f32, S: Shed, seed: u32, shift: vec2f, headOnly: bool) -> u32 {
+    if w<S.start || w>=S.start+3.*S.stagger+S.duration || q.y>125. { return 0u; }
+    for (var i=0u; i<4u; i++) {
+        let t = (w-S.start-f32(i)*S.stagger)/S.duration;
+        if t<0. || t>=1. { continue; }
+        let phase = 6.283185*dna01(seed,20u+i);
+        let flutter = S.flutter*t*vec2f(sin(12.*t+phase),cos(9.*t+phase));
+        let src = q-shift-S.travel*vec2f(t,t*t)-flutter;
+        let m = loadPlate(v,src);
+        if m==0u { continue; }
+        if headOnly {
+            if inkOrgan(m)!=4u || (m & HEAD)==0u || inkGate(m)>unpack2x16unorm(v.pose.z).y { continue; }
+        } else if (v.tile & WOODY)==0u {
+            if inkOrgan(m)<3u || inkGate(m)>v.growth { continue; }
+        } else if inkOrgan(m)!=2u { continue; }
+        if shedBatch(src,S,seed)==i { return m; }
+    }
+    return 0u;
+}
+fn bareWood(m: u32) -> u32 {
+    if inkOrgan(m)==1u { return m; }
+    if (m & STEM_UNDER)==0u { return 0u; }
+    if (m & BUD_UNDER)!=0u { return green(1u,32u) | (1u << 8u); }
+    return green(1u,222u) | (3u << 8u);
+}
+fn toppleSource(q: vec2f, pivot: f32, dir: f32, t: f32) -> vec2f {
+    let th = 1.5708*t*t;
+    let c = cos(th);
+    let s = sin(th);
+    // The bole swings into depth as it falls. Flatten the branches on impact.
+    let x = dir*(q.x-64.);
+    let y = 125.-q.y-mix(pivot,3.5,s*s);
+    let across = (c*x-s*y)/(1.-0.63*s*s);
+    let along = (s*x+c*y)/(1.-0.48*s*s);
+    return ROOT+vec2f(dir*across,-pivot-along);
+}
+fn duff(q: vec2f, w: f32, seed: u32) -> vec2u {
+    let spread = smoothstep(0.26,0.68,w);
+    let dx = q.x-64.;
+    let rise = 125.-q.y;
+    let ridge = 6.+1.2*sin(dx*0.48+f32(seed & 7u))+0.9*sin(dx*1.06);
+    if rise>=0. && rise<spread*ridge-dx*dx*0.005 {
+        return vec2u(green(2u,176u),select(RUST,HUMUS,w>0.70));
+    }
+    return vec2u(0u);
+}
+fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
+    let ground = woodySource(v,P);
+    let bury = smoothstep(0.90,1.,w);
+    let q = ground-vec2f(0.,29.*bury);
+    if w>0.70 {
+        if ground.y>125. { return vec2u(0u); }
+        let pivot = select(0.,9.,kind==TREE);
+        if kind==TREE && 125.-q.y<pivot {
+            let stump = bareWood(loadPlate(v,q));
+            if stump!=0u { return vec2u(stump,select(LIVE,HUMUS,w>0.90)); }
+        }
+        let t = min(1.,(w-0.70)/0.12);
+        let src = toppleSource(q,pivot,select(-1.,1.,(seed & 1u)!=0u),t);
+        if 125.-src.y>=pivot {
+            let logInk = bareWood(loadPlate(v,src));
+            if logInk!=0u { return vec2u(logInk,select(LIVE,HUMUS,w>0.86)); }
+        }
+        return duff(q,w,seed);
+    }
+    let m = liveWood(v,q);
+    if inkOrgan(m)==1u { return vec2u(m,LIVE); }
+    var S = LEAVES;
+    if kind==CONIFER { S = NEEDLES; }
+    if m!=0u && !shedGone(q,w,S,seed) {
+        let cluster = scatter(q/9.,seed);
+        if w<0.025+0.11*cluster { return vec2u(m,LIVE); }
+        let gold = (kind==TREE || kind==SHRUB) && w<0.17+0.24*cluster;
+        return vec2u(m,select(RUST,GOLD,gold));
+    }
+    let wood = bareWood(m);
+    if wood!=0u { return vec2u(wood,LIVE); }
+    if air {
+        let leaf = airborne(v,q,w,S,seed,vec2f(0.),false);
+        if leaf!=0u { return vec2u(leaf,select(RUST,GOLD,w<0.31 && (kind==TREE || kind==SHRUB))); }
+    }
+    return duff(q,w,seed);
+}
+
+// In root coordinates y is rise. Rotate the tangent at the base, then bend
+// around a circle. R * angle preserves the length of the blade along its arc.
+struct Arc { dir: f32, tangent: vec2f, radius: f32, width: f32, lift: f32 }
+fn makeArc(dir: f32, lodge: f32, nod: f32, height: f32) -> Arc {
+    let turn = 1.08*sin(3.141593*lodge)+nod*(1.-lodge);
+    let angle = 1.570796*lodge-0.36*turn+0.36*nod*(1.-lodge);
+    let radius = select(0.,height/max(0.001,turn),turn>0.001);
+    return Arc(dir,vec2f(cos(angle),sin(angle)),radius,1.-0.81*lodge*lodge,5.*lodge*lodge);
+}
+fn arcSource(a: Arc, P: vec2f) -> vec2f {
+    let d = vec2f(a.dir*(P.x-64.),125.-P.y-a.lift);
+    var x = dot(d,vec2f(a.tangent.x,-a.tangent.y));
+    var y = dot(d,a.tangent.yx);
+    if a.radius>0. {
+        let radial = vec2f(a.radius-x,y);
+        x = a.radius-length(radial);
+        y = a.radius*atan2(radial.y,radial.x);
+    }
+    return ROOT+vec2f(a.dir*x/a.width,-y);
+}
+fn tipShift(a: Arc, tip: vec2f) -> vec2f {
+    let d = vec2f(a.dir*(tip.x-64.),125.-tip.y);
+    if a.radius==0. { return vec2f(0.); }
+    let th = d.y/a.radius;
+    let x = a.radius-(a.radius-d.x)*cos(th);
+    let y = (a.radius-d.x)*sin(th);
+    return vec2f(a.dir*(x-d.x),d.y-y);
+}
+fn floater(v: View, P: vec2f, w: f32, seed: u32, bloom: f32) -> vec2u {
+    let close = smoothstep(0.04,0.30,w);
+    let sink = smoothstep(0.50,1.,w);
+    let level = 125.+sink*(1.7*sin(0.21*P.x+f32(seed & 7u))-1.);
+    if sink>0. && P.y>level { return vec2u(0u); }
+    let q = ROOT+(P-ROOT-vec2f(0.,8.*sink))/vec2f(1.,1.-0.94*sink);
+    var m = liveHerb(v,q,bloom*(1.-close),false);
+    // The lily's cup is part of its pad plate. Lotus has a gated HEAD instead.
+    if inkOrgan(m)>=4u && (m & HEAD)==0u && close>0. {
+        let cup = loadPlate(v,vec2f(64.+(q.x-64.)/(1.-0.77*close),q.y));
+        m = select(0u,cup,inkOrgan(cup)>=4u);
+    }
+    let rim = length((q-vec2f(64.,109.))/vec2f(55.,18.));
+    let wet = w>0.48-0.30*min(1.,rim);
+    return vec2u(m,select(LIVE,WATER,wet));
+}
+fn groundCover(v: View, P: vec2f, w: f32, seed: u32, kind: u32) -> vec2u {
+    let sink = smoothstep(0.80,1.,w);
+    let d = P-ROOT-vec2f(0.,12.*sink);
+    if kind==MOSS {
+        let shrink = smoothstep(0.30,0.85,w);
+        let q = ROOT+d/vec2f(1.-0.25*shrink,1.-0.49*shrink-0.50*sink);
+        let cluster = valueNoise(q*0.095+vec2f(f32(seed & 255u),f32((seed >> 8u) & 255u)));
+        return vec2u(loadPlate(v,q),select(LIVE,PEAT,w>=0.05+0.45*cluster));
+    }
+    let curl = smoothstep(0.20,0.80,w);
+    let centre = vec2f(0.,-28.);
+    let delta = d/(1.-0.94*sink)-centre*(1.-0.5*curl);
+    let r = length(delta*vec2f(1.,1.3));
+    let q = ROOT+centre+delta*(1.+curl*(0.23+r/34.));
+    let scallop = 0.07*cos(9.*atan2(delta.y,delta.x+0.0001)+f32(seed & 7u));
+    let dry = w>=0.55-0.50*clamp(r/50.+scallop,0.,1.);
+    return vec2u(loadPlate(v,q),select(LIVE,PAPER,dry));
+}
+fn herbDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
+    let bloom = unpack2x16unorm(v.pose.z).y;
+    if kind==FLOATER { return floater(v,P,w,seed,bloom); }
+    if kind==MOSS || kind==ROSETTE { return groundCover(v,P,w,seed,kind); }
+    let tip = unpack2x16unorm(v.pose.y)*256.;
+    let height = max(1.,125.-tip.y);
+    var dir = select(-1.,1.,(seed & 1u)!=0u);
+    var lodge = smoothstep(0.62,0.86,w);
+    var nod = 0.32*smoothstep(0.04,0.58,w);
+    if kind==GRASS {
+        lodge = smoothstep(0.48,0.76,w);
+        nod = 0.;
+    } else if kind==FERN {
+        lodge = smoothstep(0.35,0.80,w);
+        dir = select(-1.,1.,P.x>64.);
+        nod = 0.;
+    }
+    let bury = smoothstep(0.90,1.,w);
+    if lodge>0. && P.y>125. { return vec2u(0u); }
+    let a = makeArc(dir,lodge,nod,select(height,115.,kind==GRASS));
+    var q = arcSource(a,P-vec2f(0.,19.*bury));
+    if kind==FERN {
+        q = ROOT+(q-ROOT)*(1.+0.18*smoothstep(0.20,0.70,w));
+        let extent = min(1.,length((q-ROOT)/vec2f(42.,height)));
+        let dry = 0.04+0.27*(1.-extent);
+        let mat = select(RUST,HUMUS,w>dry+0.14);
+        return vec2u(loadPlate(v,q),select(LIVE,mat,w>dry));
+    }
+    if kind==GRASS {
+        let m = loadPlate(v,q);
+        if m!=0u && inkGate(m)<=v.growth && !(inkOrgan(m)>=3u && shedGone(q,w,SEEDS,seed)) {
+            let cured = w>=0.04+0.31*clamp(q.y/125.,0.,1.);
+            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.92),cured));
+        }
+        if air { return vec2u(airborne(v,P,w,SEEDS,seed,vec2f(0.),false),STRAW); }
+        return vec2u(0u);
+    }
+    let m = liveHerb(v,q,bloom,false);
+    if m!=0u {
+        if (m & HEAD)!=0u && inkOrgan(m)==4u {
+            if !shedGone(q,w,PETALS,seed) { return vec2u(m,select(LIVE,PAPER,w>0.04+0.11*inkGate(m))); }
+            if (m & STEM_UNDER)!=0u { return vec2u(green(1u,145u),STRAW); }
+        } else {
+            let dry = w>0.25+0.37*clamp(q.y/125.,0.,1.);
+            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.90),dry));
+        }
+    }
+    if air && bloom>0. && w>=0.16 && w<0.60 {
+        return vec2u(airborne(v,P,w,PETALS,seed,tipShift(a,tip),true),PAPER);
+    }
+    return vec2u(0u);
+}
+fn plantTap(slot: u32, v: View, p: vec2i, air: bool) -> PlateHit {
+    let side = plateSide(v);
+    let P = (vec2f(p)+0.5)*(128./f32(side));
+    let wr = unpack2x16unorm(v.pose.w);
+    let w = wr.x;
+    let woody = (v.tile & WOODY)!=0u;
+    let empty = PlateHit(p,0u,LIVE);
+    if w<=LIVE_END {
+        if any(p<vec2i(0)) || any(p>=vec2i(i32(side))) { return empty; }
+        if wr.y==0. {
+            if woody { return empty; }
+            return PlateHit(p,seedlingInk(P,ROOT,min(v.growth,0.14),0.,side),LIVE);
+        }
+        if woody { return PlateHit(p,liveWood(v,woodySource(v,P)),LIVE); }
+        return PlateHit(p,liveHerb(v,P,unpack2x16unorm(v.pose.z).y,true),LIVE);
+    }
+    if wr.y==0. || w>=GONE { return empty; }
+    let g = activeGenomes[slot];
+    let seed = plantDNA(g,slot);
+    let kind = guild(g);
+    var pigment: vec2u;
+    if woody { pigment = woodyDeath(v,P,w,kind,seed,air); }
+    else { pigment = herbDeath(v,P,w,kind,seed,air); }
+    return PlateHit(p,pigment.x,pigment.y);
+}
+fn samplePlant(slot: u32, v: View, d0: vec2i) -> PlateHit {
+    let source = sourceAt(slot,v,d0);
+    let p = vec2i(floor(source.xy));
+    let hit = plantTap(slot,v,p,true);
+    if hit.ink!=0u || source.z<=1.001 { return hit; }
+    let w = unpack2x16unorm(v.pose.w).x;
+    if w<=LIVE_END && (any(p<vec2i(0)) || any(p>=vec2i(i32(plateSide(v))))) { return hit; }
+    // Across the stem while upright, across the mat or log when flat.
+    let flat = w>0.76;
+    let coord = select(source.x,source.y,flat);
+    let o = select(-1,1,fract(coord)>=0.5);
+    if abs(floor(coord)+f32(o)+0.5-coord)>0.5*source.z { return hit; }
+    let other = p+select(vec2i(o,0),vec2i(0,o),flat);
+    let probe = plantTap(slot,v,other,false);
+    // Sway always uses the original row, including a vertical second probe.
+    return PlateHit(vec2i(other.x,p.y),probe.ink,probe.mat);
 }

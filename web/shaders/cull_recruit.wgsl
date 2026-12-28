@@ -4,16 +4,14 @@ fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
     return next != 0u && (old == 0u || (delta > 0u && delta <= 127u));
 }
-fn senescence(g: vec4u) -> f32 {
-    if isCanopy(g) { return 12.; }
-    if isShrub(g) { return 6.; }
-    return 2.4;
-}
-fn growthTime(g: vec4u, seed: u32) -> f32 {
-    let rate = dna01(seed,7u);
-    if isCanopy(g) { return 18.+8.*rate; }
-    if isShrub(g) { return 9.+4.*rate; }
-    return 4.5+3.*rate;
+// Growth range and senescence duration in seconds.
+fn lifecycle(g: vec4u) -> vec3f {
+    switch guild(g) {
+        case TREE, CONIFER: { return vec3f(28.,42.,17.); }
+        case SHRUB, EVERSHRUB: { return vec3f(12.,18.,9.5); }
+        case GRASS, FERN, MOSS: { return vec3f(6.,9.,4.2); }
+        default: { return vec3f(4.,6.5,2.6); }
+    }
 }
 fn windAt(g: vec4u, worldX: f32, woody: bool) -> f32 {
     let K = 6.2831853/1100.;
@@ -70,7 +68,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         let woody = isCanopy(current) || isShrub(current);
         if old!=0u {
             if state.growth<1. && (!woody || (state.flags & 2u)==0u) {
-                state.growth = min(1.,state.growth + frame.growthDt/growthTime(current,state.seed));
+                let span = lifecycle(current);
+                state.growth = min(1.,state.growth + frame.growthDt/mix(span.x,span.y,dna01(state.seed,7u)));
             }
             state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }
@@ -88,7 +87,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
         if (state.flags & 2u)!=0u {
-            if state.age>=senescence(current) && frame.uploading==0u {
+            if state.age>=lifecycle(current).z && frame.uploading==0u {
                 activeGenomes[slot] = vec4u(0u);
                 state.flags &= ~2u;
                 state.age = 0.;
@@ -116,6 +115,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let origin = center - rootAnchor();
     let pad = vec2i(select(16,0,frame.rung==0u),0);
     if (any(origin >= screen + pad) || any(origin + vec2i(drawBox()) <= -pad)) { return; }
+    let wither = select(0.,state.age/lifecycle(g).z,(state.flags & 2u)!=0u);
+    if frame.rung==0u && wither>0.72 && wither>=0.72+0.26*dna01(plantDNA(g,slot),91u) { return; }
     let want = bakeRung();
     let wantTile = tileIndex(want,cell);
     let wantTag = TAG_BASE[want] + wantTile;
@@ -171,7 +172,6 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     }
     let sigma = smoothstep(0.42,0.74,g01);
     let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
-    let wither = select(0.,smoothstep(0.,senescence(g),state.age),(state.flags & 2u)!=0u);
     let wind = select(0u,u32(32768.+round(clamp(ambient,-16.,16.)*2047.)),ready);
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
                      pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));

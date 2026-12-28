@@ -171,21 +171,38 @@ fn revealPaper(p: vec2i, paper: u32) -> u32 {
     atomicStore(&visibility[p.y * screen.x + p.x], 0u);
     return paper;
 }
+const MAT = array<vec2u,8>(
+    vec2u(0u), vec2u(13u,14u), vec2u(15u,18u), vec2u(14u,5u),
+    vec2u(3u,2u), vec2u(15u,4u), vec2u(7u,1u), vec2u(5u,4u));
+fn overviewMat(kind: u32, w: f32) -> u32 {
+    if kind==FLOATER { return WATER; }
+    if kind==MOSS { return PEAT; }
+    if kind==ROSETTE { return PAPER; }
+    if w>0.70 { return HUMUS; }
+    if kind==TREE || kind==SHRUB { return select(GOLD,RUST,w>0.30); }
+    if kind==CONIFER || kind==EVERSHRUB || kind==FERN { return RUST; }
+    return select(STRAW,PAPER,kind==HERB && w<0.40);
+}
 fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     let v = views[slot];
     let usedRung = v.tile >> 24u;
     let s = plateSide(v);
     var d = p - v.origin;
-    var hit = PlateHit(d,0u);
+    var hit = PlateHit(d,0u,LIVE);
     if usedRung!=0u {
         let row = i32(floor(sourceAt(slot,v,d).y));
         d.x -= sway(slot,v,row);
-        hit = samplePlate(sourceAt(slot,v,d),v);
+        hit = samplePlant(slot,v,d);
+    }
+    let g = activeGenomes[slot];
+    let w = unpack2x16unorm(v.pose.w).x;
+    if usedRung==0u && w>LIVE_END {
+        return MAT[overviewMat(guild(g),w)][u32(d.y!=0)];
     }
     let seed = hash(slot + 1u);
     let grain = stipple(d - rootAnchor(), seed);
+    if usedRung != 0u && hit.ink == 0u { return revealPaper(p, litGround(p, light, grain)); }
     let neighbour = frame.plateSlot >= 0 && !focused(slot);
-    let g = activeGenomes[slot];
     let bloom = unpack2x16unorm(v.pose.z).y;
     let m = hit.ink;
     let local = hit.p;
@@ -193,20 +210,20 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     var ramp = inkRamp(m);
     let angle = f32((m >> 16u) & 127u) * (6.2831853 / 127.);
     let perp = vec2f(-sin(angle), cos(angle));
-    let line = 0.5 + 0.46 * sin(dot(vec2f(local), perp) * 2.37 + f32(seed & 7u));
+    var phase = f32(seed & 7u);
+    if hit.mat!=LIVE { phase = f32(plantDNA(g,slot) & 7u); }
+    let line = 0.5 + 0.46 * sin(dot(vec2f(local), perp) * 2.37 + phase);
     var density = f32(m & 255u) / 255.;
     var threshold = grain;
-    let w = unpack2x16unorm(v.pose.w).x;
     let woody = (v.tile & WOODY)!=0u;
+    if hit.mat!=LIVE {
+        let shade = density+0.22*(1.-light.sun)-0.14*light.lamp;
+        return MAT[hit.mat][u32(shade>line)];
+    }
     if woody && usedRung==0u {
-        if grain>=smoothstep(0.,0.30,v.growth) || grain<smoothstep(0.74,1.,w) { return revealPaper(p,paper); }
-        if local.y==0 && w>=0.12+0.50*grain { return revealPaper(p,paper); }
-        ramp = select(0u,select(2u,3u,w>0.13+0.36*grain),w>0.001);
+        if grain>=smoothstep(0.,0.30,v.growth) { return revealPaper(p,paper); }
         density = select(0.53,0.87,local.y!=0);
-    } else if usedRung<=1u && !woody {
-        if usedRung==0u && w>0.68 && f32(1-local.y)>1.-1.15*smoothstep(0.68,1.,w) {
-            return revealPaper(p,paper);
-        }
+    } else if usedRung<=1u && !woody && w<=LIVE_END {
         let cover = smoothstep(0.,0.30,v.growth);
         if grain>=cover { return revealPaper(p,paper); }
         let head = select(local.y == 0 || (seed & 3u) == 0u, organ == 4u, usedRung == 1u);
@@ -231,22 +248,6 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
             if (organ == 2u && density > 0.84 && light.lamp < 0.1) { return 6u; }
             if (organ == 1u) { density *= 0.62; }
             else if (density < 0.65) { density *= 0.8; }
-        }
-    }
-    if !woody && w>0.04 {
-        if w>0.88 && grain<smoothstep(0.88,1.,w) { return paper; }
-        if usedRung<=1u {
-            if grain<smoothstep(0.08,0.55,w) { return select(15u,4u,grain<smoothstep(0.35,0.74,w)); }
-        } else if organ==4u || (m & HEAD)!=0u {
-            density += 0.42*smoothstep(0.10,0.65,w);
-            if w>0.55 {
-                if grain<smoothstep(0.55,0.82,w) { return 5u; }
-                return select(3u,4u,density>grain);
-            }
-        } else if ramp==0u {
-            if w>0.42 && grain<smoothstep(0.40,0.86,w) { return select(4u,5u,w>0.68 || grain<0.35); }
-            let ochre = smoothstep(0.08,0.48,w)*(1.-smoothstep(0.45,0.78,w))*0.75;
-            if grain<ochre { return select(14u,15u,density>0.5); }
         }
     }
     let dim = select(1.,0.35,ramp==1u);
@@ -312,7 +313,15 @@ fn fireInk(p: vec2i, key: u32, base: u32, grain: f32) -> u32 {
         }
     } else {
         let scorch = fireState[slot] & 255u;
-        if scorch>20u && grain<smoothstep(20.,160.,f32(scorch)) { ink = select(4u,15u,grain<0.26); }
+        if scorch>20u && (views[slot].tile & WOODY)!=0u {
+            let heat = smoothstep(20.,210.,f32(scorch));
+            let dna = plantDNA(activeGenomes[slot],slot);
+            let cluster = valueNoise((vec2f(p-views[slot].origin)/drawSide())*13.+f32(dna & 63u));
+            if heat>0.78*cluster+0.16*grain {
+                ink = select(6u,0u,grain>0.48);
+                if cluster+0.12*grain>heat*0.83 { ink = select(18u,15u,grain<0.28); }
+            }
+        } else if scorch>20u && grain<smoothstep(20.,160.,f32(scorch)) { ink = select(4u,15u,grain<0.26); }
     }
     var strength = 0.;
     var delta = vec2f(0.);

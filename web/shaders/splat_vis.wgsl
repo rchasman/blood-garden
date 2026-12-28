@@ -33,7 +33,7 @@ fn splatTiles(@builtin(global_invocation_id) id: vec3u) {
     let slot = jobs.visible[task.z];
     let v = views[slot];
     let d = vec2i(task.xy);
-    let hit = samplePlate(sourceAt(slot,v,d),v);
+    let hit = samplePlant(slot,v,d);
     if (hit.ink != 0u) {
         let dx = sway(slot, v, hit.p.y);
         stamp(slot, v.origin + d + vec2i(dx, 0), inkLayer(hit.ink));

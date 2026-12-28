@@ -196,36 +196,51 @@ test('WebGPU compiles the garden shaders', async () => {
   expect(await compiler.exited).toBe(0);
 }, 30000);
 
-test.skipIf(process.platform !== 'darwin')('Metal: woody saplings, autumn shedding and stationary snags', async () => {
+test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, windfall, fire and palette resolve', async () => {
   const runner = Bun.spawn([process.execPath, '-e', `
     import { create, globals } from 'webgpu@0.6.2';
     import assert from 'node:assert/strict';
     // Keep Dawn's instance alive while its asynchronous readback callbacks run.
     globalThis.gpu = create(['backend=metal']);
-    await (${checkWoodland})(gpu, globals, await Bun.stdin.json(), assert);
+    const { instance } = await WebAssembly.instantiate(await Bun.file(${JSON.stringify(asset('blood_client.wasm').name)}).arrayBuffer());
+    instance.exports.__wasm_call_ctors?.();
+    await (${checkWoodland})(gpu, globals, await Bun.stdin.json(), assert, instance.exports);
     delete globalThis.gpu;
   `], { stdin: new Blob([JSON.stringify(await shaderSources())]), stderr: 'inherit' });
   expect(await runner.exited).toBe(0);
 }, 30000);
 
-async function checkWoodland(gpu, globals, sources, assert) {
+async function checkWoodland(gpu, globals, sources, assert, wasm) {
   const { GPUBufferUsage: B, GPUTextureUsage: T, GPUMapMode } = globals;
   const device = await (await gpu.requestAdapter()).requestDevice();
   try {
     device.pushErrorScope('validation');
     const trees = [64,65,66,67,68,69,70,71,113,122,64]; // Last pine grows at elevation 5.
     const woody = [...trees,22,72,73,74,75,96,97,105,112,119];
-    const plants = [...woody,49,50,51,79,89,90];
+    const plants = [...woody,49,50,51,79,89,90,76,80,85,88,16];
+    const traits = new Map([
+      [49, [6,9,12,10,1,0,0,12,9,9]], // Festuca rubra
+      [76, [13,11,14,10,4,5,0,1,10,11]], // Dryopteris filix-mas
+      [80, [14,12,14,10,0,1,0,0,9,4]], // Sphagnum palustre
+      [85, [15,14,1,11,4,1,4,12,9,8]], // Sempervivum tectorum
+      [88, [15,13,15,2,4,9,1,0,10,0]], // Nymphaea alba
+      [16, [1,4,8,0,4,13,1,9,8,7]], // Leucanthemum vulgare
+    ]);
     const genomes = Uint8Array.from(plants.flatMap((token, i) =>
-      [i === trees.length - 1 ? 5 : 2,4,5,6,token,1,2,0,2,0,4,4,0,8,15,1]));
+      [i === trees.length - 1 ? 5 : 2,4,5,6,token,...(traits.get(token) ?? [1,2,0,2,0,4,4,0,8,15]),1]));
     const pixels = 128 * 128;
     const bytes = plants.length * pixels * 4;
-    const sampleBytes = 8*bytes;
+    const wilts = [0,0,0,0,0.14,0.36,0.69,0.87,0.999,0,0.4,0.001,0.57,0.95];
+    const sampleBytes = (wilts.length+1)*bytes;
+    const screenBytes = 1280*720*4;
+    const scenes = [0,0.36,0.87,0.999,'fire'];
+    const overviewSteps = [0.17,0.84,0.999];
     const buf = (size, usage = B.STORAGE) => device.createBuffer({ size, usage: usage | B.COPY_SRC | B.COPY_DST });
     const atlas = device.createTexture({ size: [4096,128,6], format: 'r32uint',
       usage: T.TEXTURE_BINDING | T.STORAGE_BINDING }).createView({ dimension: '2d-array' });
     const buffers = [buf(304,B.UNIFORM),buf(2048),buf(2048),buf(2048),buf(4096),buf(28+524288*8),
-      buf(698880*8),null,atlas,atlas,null,null,null,buf(sampleBytes),buf(512),buf(16,B.UNIFORM),buf(524289*8)];
+      buf(698880*8),null,atlas,atlas,buf(screenBytes),buf(16384,B.UNIFORM),buf(640,B.UNIFORM),
+      buf(sampleBytes),buf(512),buf(16,B.UNIFORM),buf(524289*8),buf(524288*4)];
     const frame = new Uint32Array(76);
     const f = new Float32Array(frame.buffer);
     f[2] = 1;
@@ -234,6 +249,11 @@ async function checkWoodland(gpu, globals, sources, assert) {
     frame[68] = 2;
     frame[70] = plants.length;
     const write = (index, data) => device.queue.writeBuffer(buffers[index], 0, data);
+    const alloc = size => wasm.blood_alloc(size,16) >>> 0;
+    const rgba = alloc(512), ramps = alloc(128), noise = alloc(16384);
+    wasm.bg_init(alloc(512),512,rgba,128,ramps,32,noise,4096);
+    write(11,new Uint32Array(wasm.memory.buffer,noise,4096));
+    device.queue.writeBuffer(buffers[12],512,wasm.memory.buffer,ramps,128);
     write(0, frame);
     write(2, genomes);
     function pass(code, entryPoint, indices) {
@@ -252,7 +272,8 @@ async function checkWoodland(gpu, globals, sources, assert) {
       };
     }
     const landscapeBytes = plants.length*16*16*4;
-    const stage = device.createBuffer({ size: sampleBytes+3*buffers[3].size+buffers[14].size+landscapeBytes,
+    const sceneBytes = (scenes.length*3+overviewSteps.length*2)*screenBytes;
+    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+112*4,
       usage: B.MAP_READ | B.COPY_DST });
     let offset = 0;
     function capture(index, size = buffers[index].size) {
@@ -268,16 +289,69 @@ async function checkWoodland(gpu, globals, sources, assert) {
     const sample = pass(`@compute @workgroup_size(8,8)
       fn sample(@builtin(global_invocation_id) id: vec3u) {
         let step = id.z / ${plants.length}u;
-        var v = views[id.z % ${plants.length}u];
-        v.growth = array<f32,8>(0.25,0.55,0.85,1.,1.,1.,1.,1.)[step];
-        let wilt = array<f32,8>(0.,0.,0.,0.,0.4,0.65,1.,0.)[step];
-        v.pose.w = select(pack2x16unorm(vec2f(wilt,0.5)),0u,step==7u);
-        resolved[id.z*16384u+id.y*128u+id.x] = grownInk(v, vec2i(id.xy));
-      }`, 'sample', [4,9,13]);
+        let slot = id.z % ${plants.length}u;
+        var v = views[slot];
+        v.growth = array<f32,4>(0.25,0.55,0.85,1.)[min(3u,step)];
+        let wilt = array<f32,${wilts.length}>(${wilts.join(',')})[step];
+        let ready = step!=9u && step!=10u;
+        v.pose.w = pack2x16unorm(vec2f(wilt,select(0.,0.5,ready)));
+        v.pose.z = pack2x16unorm(vec2f(1.));
+        let hit = plantTap(slot,v,vec2i(id.xy),true);
+        if step==3u {
+            let original = loadPlate(v,vec2f(id.xy)+0.5);
+            resolved[${wilts.length*plants.length}u*16384u+id.z%${plants.length}u*16384u+id.y*128u+id.x] = original & 0xffffffu;
+        }
+        let material = select(0u,hit.mat,hit.ink!=0u);
+        resolved[id.z*16384u+id.y*128u+id.x] = (hit.ink & 0xffffffu) | (material << 24u);
+      }`, 'sample', [1,4,9,13]);
     cull(1);
     bake(256,plants.length);
-    sample(16,16,plants.length*8);
+    sample(16,16,plants.length*wilts.length);
     const platesAtSteps = capture(13);
+    const classify = pass(`@compute @workgroup_size(112)
+      fn classify(@builtin(global_invocation_id) id: vec3u) {
+        let g = vec4u(0u,id.x+16u,0u,0u);
+        resolved[id.x] = guild(g) | (u32(isCanopy(g)) << 4u) | (u32(isShrub(g)) << 5u);
+      }`, 'classify', [13]);
+    classify(1);
+    const guilds = capture(13,112*4);
+
+    // Use the real splat and resolve pipelines on separated plates. A vertical
+    // minification probe must reconstruct the same winner under nonzero wind.
+    const arrange = pass(`@compute @workgroup_size(${plants.length})
+      fn arrange(@builtin(global_invocation_id) id: vec3u) {
+        let centre = vec2i(80+160*i32(id.x%8u),140+175*i32(id.x/8u));
+        views[id.x].origin = centre-rootAnchor();
+        views[id.x].pose.w = pack2x16unorm(vec2f(frame.waveAge,0.82));
+        views[id.x].pose.z = pack2x16unorm(vec2f(1.));
+      }`, 'arrange', [0,4]);
+    const splat = pass(sources.splat_vis,'splatTiles',[0,1,4,5,9,10]);
+    const resolve = pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,17]);
+    const screens = scenes.map(scene => {
+      if (scene === 'fire') {
+        write(14,new Uint32Array(woody.length).fill(230));
+        write(5,new Uint32Array(2));
+        f[2] = 1;
+        write(0,frame);
+        cull(1);
+      }
+      f[2] = 44;
+      f[65] = scene === 'fire' ? 0 : scene;
+      write(0,frame);
+      write(10,new Uint32Array(screenBytes/4));
+      arrange(1);
+      splat(256,Math.ceil(plants.length*110*110/16384));
+      const before = capture(10);
+      resolve(160,90);
+      return { before, after: capture(10), ink: capture(13,screenBytes) };
+    });
+    write(14,new Uint32Array(woody.length).fill(0x01000000));
+    cull(1);
+    const ash = capture(1);
+    write(14,new Uint32Array(woody.length));
+    f[2] = 1;
+    write(0,frame);
+    cull(1);
     // An older checkpoint can remain live past the herb lifespan. A local replacement is explicit.
     const state = new Uint32Array(512);
     const age = new Float32Array(state.buffer);
@@ -298,11 +372,22 @@ async function checkWoodland(gpu, globals, sources, assert) {
     cull(1);
     const landed = capture(3);
     const fire = capture(14);
-    // After six seconds only the canopy trees should still be shedding.
-    f[64] = 6;
-    write(0,frame);
-    cull(1);
-    const sixSeconds = capture(3);
+    const advance = dt => {
+      f[64] = dt;
+      write(0,frame);
+      cull(1);
+      return capture(3);
+    };
+    const lifetimes = [2.6,4.2,9.5,17];
+    const bandOf = token => {
+      if (trees.includes(token)) return 3;
+      if (woody.includes(token)) return 2;
+      return [16,85,88].includes(token) ? 0 : 1;
+    };
+    const timed = lifetimes.map((time,i) => advance(time - (lifetimes[i-1] ?? 0)));
+    write(1,genomes);
+    write(3,Uint32Array.from(state,(word,i) => i%4 === 3 ? word : 0));
+    const growing = advance(1);
     // Load the same specimens at a landscape rung, including hidden branches.
     frame[8] = 3;
     frame[68] = 2;
@@ -312,21 +397,52 @@ async function checkWoodland(gpu, globals, sources, assert) {
     bake(256,1);
     const landscape = pass(`@compute @workgroup_size(8,8)
       fn landscape(@builtin(global_invocation_id) id: vec3u) {
-        resolved[id.z*256u+id.y*16u+id.x] = grownInk(views[id.z],vec2i(id.xy));
-      }`, 'landscape', [4,9,13]);
+        resolved[id.z*256u+id.y*16u+id.x] = plantTap(id.z,views[id.z],vec2i(id.xy),true).ink;
+      }`, 'landscape', [1,4,9,13]);
     landscape(2,2,plants.length);
     const distant = capture(13,landscapeBytes);
+    const overview = pass(sources.splat_vis,'splatOverview',[0,4,5,10]);
+    frame[8] = 0;
+    frame[68] = 0;
+    f[2] = 16;
+    f[64] = 0;
+    write(0,frame);
+    const dots = overviewSteps.map(w => {
+      for (const [i,token] of plants.entries()) {
+        age[4*i] = w*lifetimes[bandOf(token)];
+        state[4*i+3] = 259;
+      }
+      write(3,state);
+      write(5,new Uint32Array(2));
+      write(10,new Uint32Array(screenBytes/4));
+      cull(1);
+      overview(1);
+      resolve(160,90);
+      return { visible: capture(10), ink: capture(13,screenBytes) };
+    });
     await stage.mapAsync(GPUMapMode.READ);
     const readback = stage.getMappedRange().slice(0);
     stage.destroy();
-    assert.equal(await device.popErrorScope(),null);
+    const validation = await device.popErrorScope();
+    assert.equal(validation,null,validation?.message);
     const organ = m => (m >>> 12) & 7;
     const ramp = m => (m >>> 8) & 7;
     const render = step => plants.map((_,i) => {
       const start = (step*plants.length+i)*pixels;
       return platesAtSteps().subarray(start,start+pixels);
     });
-    const mature = render(3), autumn = render(4), snag = render(5), gone = render(6), miss = render(7);
+    const mature = render(3), flush = render(4), drift = render(5), snag = render(6), flat = render(7);
+    const gone = render(8), miss = render(9), dyingMiss = render(10), onset = render(11), settling = render(12), buried = render(13);
+    const original = render(wilts.length);
+    const mat = m => m >>> 24;
+    const area = plate => plate.filter(Boolean).length;
+    for (const [i,token] of plants.entries()) {
+      assert(mature[i].every((m,p) => m === original[i][p]), `fully open live plate ${token}`);
+      assert(onset[i].every((m,p) => m === mature[i][p]), `live threshold ${token}`);
+      assert(area(mature[i]) > 0, `empty mature plant ${token}`);
+      assert.equal(area(gone[i]),0, `residue ${token}`);
+      assert.equal(area(dyingMiss[i]),0, `dying seedling on atlas miss ${token}`);
+    }
     for (const [step,growth] of [0.25,0.55,0.85,1].entries()) {
       const plates = render(step);
       for (const [i,token] of woody.entries()) {
@@ -345,19 +461,88 @@ async function checkWoodland(gpu, globals, sources, assert) {
       const ink = mature[i];
       assert(ink.some(m => m & 0x800), `hidden wood ${token}`);
       assert(ink.some(m => organ(m) >= 4), `flowers or fruit ${token}`);
-      assert(autumn[i].some(m => organ(m) === 2 && ramp(m) === 2), `gold ${token}`);
-      assert(autumn[i].some(m => organ(m) === 2 && ramp(m) === 3), `russet ${token}`);
-      assert(ink.every((m,p) => organ(m) !== 1 || autumn[i][p] === m), `stationary wood ${token}`);
-      assert(ink.every((m,p) => organ(snag[i][p]) === Number(organ(m) === 1 || !!(m & 0x800))), `snag ${token}`);
+      const evergreen = [64,65,73,74,75,96,97,112].includes(token);
+      assert(flush[i].some(m => mat(m) === (evergreen ? 2 : 1)), `first colour ${token}`);
+      assert(drift[i].some(m => mat(m) === 2), `russet ${token}`);
+      assert(ink.every((m,p) => organ(m) !== 1 || drift[i][p] === m), `stationary wood ${token}`);
+      assert(ink.every((m,p) => p >= 114*128 || organ(snag[i][p]) === Number(organ(m) === 1 || !!(m & 0x800))), `snag ${token}`);
       if (token === 70) assert(ink.some((m,p) => (m & 0x800800) === 0x800800 && ramp(snag[i][p]) === 1));
-      assert(!gone[i].some(Boolean));
       assert(!miss[i].some(Boolean), `floating bud on atlas miss ${token}`);
       assert(distant().subarray(i*256,(i+1)*256).some(m => m & 0x800), `landscape wood ${token}`);
+    }
+    const groups = [[66,67,68,69,70,71,113,122],[22,72,105,119],[73,74,75,96,97,112],[64,65],
+      [49,50,51,79,89,90],[76,77,78],[80,81,82],[88,120],[83,84,85,86,87,117]];
+    for (const [genus,packed] of guilds().entries()) {
+      const token = genus+16;
+      const kind = groups.findIndex(group => group.includes(token))+1 || 10;
+      const form = 16*Number(trees.includes(token))+32*Number(woody.includes(token) && !trees.includes(token));
+      assert.equal(packed,kind | form,`guild and wood flags ${token}`);
+    }
+    const [oak,pine,grass,fern,moss,rosette,lily,herb] = [67,64,49,76,80,85,88,16].map(t => plants.indexOf(t));
+    const top = plate => Math.floor(plate.findIndex(Boolean)/128);
+    for (const [i,material,organId] of [[oak,2,2],[pine,2,2],[grass,3,4],[herb,7,4]]) {
+      const airborne = drift[i].filter((m,p) => mat(m) === material && organ(m) === organId && !mature[i][p] && p < 112*128);
+      assert(airborne.length > 12, `detached organs ${plants[i]}`);
+    }
+    assert(snag[oak].some((m,p) => p >= 118*128 && !mature[oak][p] && mat(m) === 2), 'leaf duff');
+    assert(flat[oak].some((m,p) => organ(m) === 1 && mat(m) === 0 && p%128 === 64 && Math.floor(p/128) === 116), 'standing stump');
+    assert(flat[oak].some((m,p) => mat(m) === 4 && organ(m) === 1 && Math.abs(p%128-64) > 35), 'fallen oak');
+    assert(top(flat[oak]) >= 100 && area(buried[oak]) < area(flat[oak]), 'log sinks into humus');
+    assert(top(settling[grass]) > top(drift[grass]) && top(settling[grass]) < top(flat[grass]), 'lodging arc');
+    assert(top(flat[grass]) > 100 && flat[grass].some((m,p) => mat(m) === 3 && Math.abs(p%128-64) > 50), 'straw mat');
+    assert(flush[fern].some(m => mat(m) === 2) && top(flat[fern]) > 100, 'fronds brown and settle');
+    assert(flat[fern].some((m,p) => mat(m) === 4 && p%128 < 18) && flat[fern].some((m,p) => mat(m) === 4 && p%128 > 110), 'bilateral fern fall');
+    for (const [i,material] of [[moss,5],[rosette,7],[lily,6]]) {
+      assert(drift[i].some(m => mat(m) === material) && drift[i].some(m => m && !mat(m)), `drying front ${plants[i]}`);
+      assert(snag[i].every(m => !m || mat(m) === material), `settled material ${plants[i]}`);
+      assert(area(snag[i]) > 0 && area(snag[i]) < area(drift[i]) && top(snag[i]) > top(drift[i]), `contraction ${plants[i]}`);
+    }
+    assert(drift[lily].filter(m => organ(m) === 4).length < mature[lily].filter(m => organ(m) === 4).length, 'closing cup');
+    assert(area(flat[lily]) > 0 && area(flat[lily]) < area(snag[lily]), 'last pad rim at the waterline');
+    assert(settling[herb].some((m,p) => mat(m) === 7 && p%128 > 112), 'petals move downwind');
+    assert(top(flat[herb]) > 100 && area(buried[herb]) < area(flat[herb]), 'stem lodges and sinks');
+    for (const [i,scene] of scenes.entries()) {
+      const { before, after, ink } = screens[i];
+      const winners = after();
+      assert.equal(before().findIndex((key,p) => key !== winners[p]),-1, `splat/resolve mismatch at ${scene}`);
+      assert.equal(ink().findIndex(id => id >= 32),-1, `off palette at ${scene}`);
+      assert.equal(winners.some(Boolean),scene !== 0.999, `coverage at ${scene}`);
+    }
+    const overviewCounts = dots.map(({ visible }) => {
+      const counts = new Uint8Array(plants.length);
+      for (const key of visible()) if (key) counts[key & 0x7ffff]++;
+      return counts;
+    });
+    const [tinted,exiting,empty] = overviewCounts;
+    assert(tinted.every(Boolean) && exiting.some(Boolean) && exiting.some(n => !n) && !empty.some(Boolean), 'staggered plant exit');
+    assert(exiting.every((n,i) => !n || n === tinted[i]), 'whole overview plants exit together');
+    const pairs = [[13,14],[13,14],[15,18],[15,18],[14,5],[15,18],[15,4],[7,1],[5,4],[5,4]];
+    const colours = dots[0].ink();
+    assert(dots[0].visible().every((key,p) => {
+      if (!key) return true;
+      const kind = guilds()[plants[key & 0x7ffff]-16] & 15;
+      return pairs[kind-1].includes(colours[p]);
+    }), 'overview guild tint');
+    const burning = screens.at(-1);
+    const chars = burning.ink();
+    for (const i of [oak,pine]) {
+      const belongs = key => key && (key & 0x7ffff) === i;
+      const wood = burning.after().filter(belongs);
+      assert(wood.length > 100 && wood.length === screens[0].after().filter(belongs).length, 'burning tree stays standing');
+      assert(burning.after().every((key,p) => !belongs(key) || [6,0,18,15].includes(chars[p])), 'char and embers');
+      assert.equal(ash()[i*4+3],0,'ash clears the plant');
     }
     assert(mature[0].findIndex(Boolean) < mature[trees.length-1].findIndex(Boolean) - 32*128);
     assert.deepEqual(plants.map((_,i) => !!(aged()[i*4+3] & 2)),plants.map((_,i) => i >= woody.length));
     assert(woody.every((_,i) => landed()[i*4+3] & 2));
     assert(!fire().some(Boolean), 'landing flags consumed');
-    assert.deepEqual(plants.map((_,i) => !!(sixSeconds()[i*4+3] & 2)),plants.map((_,i) => i < trees.length));
+    const ranges = [[4,6.5],[6,9],[12,18],[28,42]];
+    for (const [i,token] of plants.entries()) {
+      const band = bandOf(token);
+      const [lo,hi] = ranges[band];
+      const duration = 1 / new Float32Array(growing().buffer, growing().byteOffset)[4*i+1];
+      assert(duration >= lo - 0.001 && duration <= hi + 0.001, `growth ${token}: ${duration}`);
+      assert.deepEqual(timed.map(read => !!(read()[i*4+3] & 2)), lifetimes.map(t => t < lifetimes[band]), `senescence ${token}`);
+    }
   } finally { device.destroy(); }
 }
