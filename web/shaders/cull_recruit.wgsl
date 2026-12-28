@@ -4,13 +4,23 @@ fn newer(next: u32, old: u32) -> bool {
     let delta = (next + 255u - old) % 255u;
     return next != 0u && (old == 0u || (delta > 0u && delta <= 127u));
 }
-const SENESCENCE = 2.4;
-fn windAt(g: vec4u, worldX: f32) -> f32 {
+fn senescence(g: vec4u) -> f32 {
+    if isCanopy(g) { return 12.; }
+    if isShrub(g) { return 6.; }
+    return 2.4;
+}
+fn growthTime(g: vec4u, seed: u32) -> f32 {
+    let rate = dna01(seed,7u);
+    if isCanopy(g) { return 18.+8.*rate; }
+    if isShrub(g) { return 9.+4.*rate; }
+    return 4.5+3.*rate;
+}
+fn windAt(g: vec4u, worldX: f32, woody: bool) -> f32 {
     let K = 6.2831853/1100.;
     let phase = 1.15*frame.time-K*worldX;
     let gust = 0.72+0.28*sin(0.37*frame.time-0.35*K*worldX+1.3);
     let kind = token(g,5u);
-    let response = select(1.,1.6,kind==2u || kind==3u || kind==6u || token(g,7u)==12u);
+    let response = select(1.,1.6,!woody && (kind==2u || kind==3u || kind==6u || token(g,7u)==12u));
     let tremor = max(0.,response-1.2)*0.14*sin(phase*6.1);
     return frame.windPx*response*(0.25+sin(phase)*gust+tremor);
 }
@@ -47,6 +57,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let cell = vec2u(slot & 1023u, slot >> 10u);
     if state.flags == 0u { state = PlantState(0., 0., hash(slot + 1u), 1u); }
     let changed = any(current.xyz != next.xyz) || ((current.w ^ next.w) & 0xffffffu) != 0u;
+    let landed = (fireState[slot] & 0x02000000u)!=0u;
+    if landed && frame.uploading==0u { fireState[slot] &= ~0x02000000u; }
     let snap = frame.turnover == 2u && frame.uploading == 0u;
     if snap {
         if changed || (old==0u && generation!=0u) { state.flags += 256u; }
@@ -55,12 +67,14 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         state.growth = select(0.,1.,generation!=0u);
         activeGenomes[slot] = next;
     } else {
+        let woody = isCanopy(current) || isShrub(current);
         if old!=0u {
-            state.growth = min(1.,state.growth + frame.growthDt/(4.5+3.*dna01(state.seed,7u)));
+            if state.growth<1. && (!woody || (state.flags & 2u)==0u) {
+                state.growth = min(1.,state.growth + frame.growthDt/growthTime(current,state.seed));
+            }
             state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }
         let wave = frame.turnover == 1u;
-        let landed = (fireState[slot] & 0x02000000u)!=0u;
         let candidate = landed || wave || generation==0u || newer(generation,old);
         var due = frame.uploading==0u && candidate;
         if due && wave && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
@@ -74,7 +88,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
         if (state.flags & 2u)!=0u {
-            if state.age>=SENESCENCE && frame.uploading==0u {
+            if state.age>=senescence(current) && frame.uploading==0u {
                 activeGenomes[slot] = vec4u(0u);
                 state.flags &= ~2u;
                 state.age = 0.;
@@ -87,7 +101,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
         } else if due && old!=0u && (changed || generation==0u) &&
-                  (landed || (state.growth>=0.85 && (wave || state.age>=lifespan))) {
+                  (landed || (woody && (wave || generation==0u)) ||
+                   (!woody && state.growth>=0.85 && (wave || state.age>=lifespan))) {
             state.flags |= 2u;
             state.age = 0.;
         }
@@ -137,21 +152,26 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     let g01 = select(state.growth,1.,focused(slot));
-    let tile = tileIndex(usedRung,cell) | (select(usedRung,0u,frame.rung==0u) << 24u);
+    let tree = isCanopy(g);
+    let woody = tree || isShrub(g);
+    let tile = tileIndex(usedRung,cell) | select(0u,WOODY,woody) | (select(usedRung,0u,frame.rung==0u) << 24u);
     var apex = vec2f(0.);
     var tip = vec2f(0.);
     var ambient = 0.;
     if frame.rung!=0u {
         brush(slot,center);
-        ambient = windAt(g,f32(cell.x)) + springState[slot].x;
-        let sourceSide = 2u << usedRung;
-        apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
-        let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
-        tip = stemPoint(g,slot,h,sourceSide);
+        ambient = windAt(g,f32(cell.x),woody) + springState[slot].x;
+        if woody { ambient *= select(0.55,0.28,tree); }
+        else {
+            let sourceSide = 2u << usedRung;
+            apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
+            let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
+            tip = stemPoint(g,slot,h,sourceSide);
+        }
     }
     let sigma = smoothstep(0.42,0.74,g01);
     let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
-    let wither = select(0.,smoothstep(0.,SENESCENCE,state.age),(state.flags & 2u)!=0u);
+    let wither = select(0.,smoothstep(0.,senescence(g),state.age),(state.flags & 2u)!=0u);
     let wind = select(0u,u32(32768.+round(clamp(ambient,-16.,16.)*2047.)),ready);
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
                      pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));

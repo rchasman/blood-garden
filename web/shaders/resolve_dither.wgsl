@@ -197,7 +197,13 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     var density = f32(m & 255u) / 255.;
     var threshold = grain;
     let w = unpack2x16unorm(v.pose.w).x;
-    if (usedRung <= 1u) {
+    let woody = (v.tile & WOODY)!=0u;
+    if woody && usedRung==0u {
+        if grain>=smoothstep(0.,0.30,v.growth) || grain<smoothstep(0.74,1.,w) { return revealPaper(p,paper); }
+        if local.y==0 && w>=0.12+0.50*grain { return revealPaper(p,paper); }
+        ramp = select(0u,select(2u,3u,w>0.13+0.36*grain),w>0.001);
+        density = select(0.53,0.87,local.y!=0);
+    } else if usedRung<=1u && !woody {
         if usedRung==0u && w>0.68 && f32(1-local.y)>1.-1.15*smoothstep(0.68,1.,w) {
             return revealPaper(p,paper);
         }
@@ -215,7 +221,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
             density = mix(0.21,0.73+0.19*variation,smoothstep(0.1,0.5,v.growth));
         }
     } else {
-        if (m & HEAD)==0u && ramp==0u {
+        if !woody && (m & HEAD)==0u && ramp==0u {
             density -= 0.23*(1.-smoothstep(0.,0.10,v.growth-inkGate(m)));
         }
         density += -0.072 * dot(perp, vec2f(-0.6, -0.8)) + 0.05 * (f32(local.y) / f32(s) - 0.5);
@@ -227,7 +233,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
             else if (density < 0.65) { density *= 0.8; }
         }
     }
-    if w>0.04 {
+    if !woody && w>0.04 {
         if w>0.88 && grain<smoothstep(0.88,1.,w) { return paper; }
         if usedRung<=1u {
             if grain<smoothstep(0.08,0.55,w) { return select(15u,4u,grain<smoothstep(0.35,0.74,w)); }
@@ -251,6 +257,11 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         let shine = max(0.,dot(n,normalize(vec3f(delta,38.))));
         if ramp==0u && grain<light.lamp*shine*0.025 { return 13u; }
         density -= light.lamp*(0.075+0.12*shine);
+    }
+    // The beech column uses the neutral ground inks with a warm reflected edge.
+    if woody && organ==1u && token(g,4u)==68u {
+        if density<0.38 && grain>0.74 { return 15u; }
+        return select(5u,4u,density>0.51+0.32*grain);
     }
     // Ramps are ordered light to dark. Dim reflected light, not ink density.
     var tone = 1. - clamp(density, 0., 1.);

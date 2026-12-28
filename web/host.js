@@ -553,6 +553,8 @@ async function boot() {
       // Clear the death bit on cooling ash and mark local replacements for senescence.
       fireWords[slot] = (fireWords[slot] & ~0x01000000) | 0x02000000;
       write(fire, fireState + slot * 4, 4, slot * 4);
+      // Cull consumes the GPU copy. A later ash-range upload must not replay this landing.
+      fireWords[slot] &= ~0x02000000;
     }
     publishPatch(count, result.headers);
     if (ground) device.queue.writeBuffer(groundField, 0, ground);

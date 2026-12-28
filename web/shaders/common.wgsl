@@ -32,9 +32,10 @@ struct Inks { rgb: array<vec4f, 32>, ramps: array<vec4u, 8> }
 @group(0) @binding(12) var<uniform> inks: Inks;
 @group(0) @binding(13) var<storage, read_write> resolved: array<u32>;
 
-@group(0) @binding(14) var<storage, read> fireState: array<u32>;
+@group(0) @binding(14) var<storage, read_write> fireState: array<u32>;
 
 @group(0) @binding(16) var<storage, read_write> springState: array<vec2f>;
+const WOODY = 1u << 23u;
 const CURSOR = 524288u;
 const screen = vec2i(1280, 720);
 fn hash(n: u32) -> u32 {
@@ -64,19 +65,23 @@ fn rootAnchor() -> vec2i {
     let rootPad = select(i32(round(drawSide()*3./128.)),1,frame.rung==0u);
     return vec2i(box/2,box-rootPad);
 }
-fn canopy(genus: u32) -> bool {
-    return (genus>=48u && genus<=55u) || genus==97u || genus==106u;
+fn isCanopy(g: vec4u) -> bool {
+    let id = token(g,4u);
+    return (id>=64u && id<=71u) || id==113u || id==122u;
 }
-fn shrub(genus: u32) -> bool {
-    return genus==6u || (genus>=56u && genus<=59u) || genus==89u || genus==96u || genus==103u;
+fn isShrub(g: vec4u) -> bool {
+    let id = token(g,4u);
+    return id==22u || (id>=72u && id<=75u) || id==96u || id==97u || id==105u || id==112u || id==119u;
 }
-fn meadowGrass(genus: u32) -> bool { return genus>=33u && genus<=35u; }
+fn grassOrRush(genus: u32) -> bool {
+    return (genus>=33u && genus<=35u) || genus==63u || genus==73u || genus==74u;
+}
 fn plantScale(g: vec4u) -> f32 {
     let genus = token(g,4u)-16u;
     let stature = f32(token(g,14u))/15.;
-    if canopy(genus) { return mix(1.95,2.35,stature); }
-    if shrub(genus) || genus==80u || genus==81u { return mix(1.30,1.55,stature); }
-    if meadowGrass(genus) || genus==63u || genus==73u || genus==74u { return mix(1.05,1.22,stature); }
+    if isCanopy(g) { return mix(1.95,2.35,stature); }
+    if isShrub(g) { return mix(1.30,1.55,stature); }
+    if grassOrRush(genus) { return mix(1.05,1.22,stature); }
     if (genus>=64u && genus<=71u) || genus==101u || genus==31u || (stature<=0.27 && (genus<60u || genus>62u)) {
         return mix(0.72,0.90,stature);
     }
@@ -87,7 +92,8 @@ fn tileIndex(r: u32, cell: vec2u) -> u32 {
     let rows = 1024u >> r;
     return (cell.y % rows) * cols + cell.x % cols;
 }
-fn tileBase(tile: u32, s: u32) -> vec2u {
+fn tileBase(v: View, s: u32) -> vec2u {
+    let tile = v.tile & 0x7fffffu;
     let stride = 4096u / s;
     return vec2u(tile % stride, tile / stride) * s;
 }
@@ -97,7 +103,7 @@ fn pixelJob(id: vec3u, s: u32) -> vec3u {
     return vec3u(linear % s, (linear / s) % s, linear / (s*s));
 }
 fn sway(slot: u32, v: View, row: i32) -> i32 {
-    if focused(slot) || frame.rung == 0u { return 0; }
+    if focused(slot) || frame.rung == 0u || ((v.tile & WOODY)!=0u && (v.pose.w & 65535u)!=0u) { return 0; }
     // The upper half of pose.w is zero on an atlas miss, otherwise biased wind.
     let wind = v.pose.w >> 16u;
     let ambient = select((f32(wind)-32768.)/2047.,0.,wind==0u);
@@ -117,6 +123,11 @@ fn stemTime(s: f32) -> f32 { return 0.08 + 0.58 * unease(clamp(s, 0., 1.)); }
 fn dna01(dna: u32, salt: u32) -> f32 {
     return f32(hash(dna ^ (salt * 747796405u)) & 65535u) / 65535.;
 }
+fn scatter(p: vec2f, dna: u32) -> f32 {
+    let cell = bitcast<vec2u>(vec2i(floor(p)));
+    return dna01(dna ^ cell.x,cell.y);
+}
+
 fn valueNoise(p: vec2f) -> f32 {
     let c = bitcast<vec2u>(vec2i(floor(p)));
     let f = smoothstep(vec2f(0.),vec2f(1.),fract(p));
@@ -167,7 +178,7 @@ fn stemPoint(g: vec4u, slot: u32, rise: f32, s: u32) -> vec2f {
 fn loadPlate(v: View, q: vec2f) -> u32 {
     if any(q < vec2f(0.)) || any(q >= vec2f(128.)) { return 0u; }
     let s = plateSide(v);
-    let base = tileBase(v.tile & 0xffffffu, s);
+    let base = tileBase(v, s);
     return textureLoad(atlas, base + vec2u(q * (f32(s) / 128.)), (v.tile >> 24u) - 1u, 0).x;
 }
 fn green(organ: u32, tone: u32) -> u32 { return (1u << 24u) | (32u << 16u) | (organ << 12u) | tone; }
@@ -189,11 +200,40 @@ fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist:
     let dx = delta.x/max(0.05,scale*flare)-0.14*twist*delta.y/max(1.,scale*24.);
     return loadPlate(v,apex+vec2f(dx,delta.y/scale));
 }
+fn woodyInk(v: View, P: vec2f, w: f32) -> u32 {
+    let root = vec2f(64.,125.);
+    let scale = mix(0.10,1.,smoothstep(0.,1.,v.growth));
+    let q = root+(P-root)/scale;
+    let m = loadPlate(v,q);
+    if m==0u { return 0u; }
+    let organ = inkOrgan(m);
+    if w<=0.001 {
+        if organ>=4u && v.growth<0.82+0.16*inkGate(m) { return green(2u,128u) | (m & (STEM_UNDER | BUD_UNDER)); }
+        return m;
+    }
+    // Shed small neighbouring sprays together. Keep the grain fixed in plate space.
+    let rank = scatter(q/3.,v.tile);
+    if organ==2u && w<0.12+0.50*rank {
+        let ramp = select(2u,3u,w>0.13+0.36*rank);
+        let tone = 60u+(m & 255u)/2u;
+        return (m & ~0x7ffu) | (ramp << 8u) | tone;
+    }
+    if w>=0.74+0.26*rank { return 0u; }
+    if organ==1u { return m; }
+    if (m & STEM_UNDER)==0u { return 0u; }
+    if (m & BUD_UNDER)!=0u { return green(1u,32u) | (1u << 8u); }
+    return green(1u,222u) | (3u << 8u);
+}
 fn grownInk(v: View, pixel: vec2i) -> u32 {
     let side = plateSide(v);
     let P = (vec2f(pixel)+0.5)*(128./f32(side));
     let wr = unpack2x16unorm(v.pose.w);
+    if wr.y==0. {
+        if (v.tile & WOODY)!=0u { return 0u; }
+        return seedlingInk(P,vec2f(64.,125.),min(v.growth,0.14),0.,side);
+    }
     let w = wr.x;
+    if (v.tile & WOODY)!=0u { return woodyInk(v,P,w); }
     let tip = unpack2x16unorm(v.pose.y)*256.;
     let apex = unpack2x16unorm(v.pose.x)*256.;
     let sb = unpack2x16unorm(v.pose.z);
@@ -210,7 +250,6 @@ fn grownInk(v: View, pixel: vec2i) -> u32 {
         stem = vec2f(P.x-neckBow,P.y-tipDrop);
         wiltTip = vec2f(tip.x+sideSign*bow*6.5,tip.y+bow*4.0);
     }
-    if wr.y==0. { return seedlingInk(stem,vec2f(64.,125.),min(v.growth,0.14),0.,side); }
     if sb.x>0. {
         let o = sb.y;
         let outer = smoothstep(0.10,0.72,o);
