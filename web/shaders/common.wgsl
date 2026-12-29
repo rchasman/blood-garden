@@ -57,7 +57,7 @@ fn openness(g: vec4u, slot: u32) -> f32 {
 const TAG_BASE = array<u32, 7>(0u, 0u, 524288u, 655360u, 688128u, 696320u, 698368u);
 fn bakeRung() -> u32 { return max(1u, frame.rung); }
 fn plateSide(v: View) -> u32 { return 2u << (v.tile >> 24u); }
-fn drawSide() -> f32 { return select(2.5 * frame.pitch, 2., frame.rung == 0u); }
+fn drawSide() -> f32 { return select(3.6 * frame.pitch, 2., frame.rung == 0u); }
 fn drawBox() -> i32 { return 2 * i32(ceil(0.5 * drawSide() - 0.001)); }
 fn rootAnchor() -> vec2i {
     let box = drawBox();
@@ -94,15 +94,13 @@ fn isShrub(g: vec4u) -> bool {
 }
 fn grassOrRush(genus: u32) -> bool { return genusGuild(genus)==GRASS; }
 fn plantScale(g: vec4u) -> f32 {
-    let genus = token(g,4u)-16u;
+    let kind = guild(g);
     let stature = f32(token(g,14u))/15.;
-    if isCanopy(g) { return mix(1.95,2.35,stature); }
-    if isShrub(g) { return mix(1.30,1.55,stature); }
-    if grassOrRush(genus) { return mix(1.05,1.22,stature); }
-    if (genus>=64u && genus<=71u) || genus==101u || genus==31u || (stature<=0.27 && (genus<60u || genus>62u)) {
-        return mix(0.72,0.90,stature);
-    }
-    return mix(0.88,1.08,stature);
+    if kind==TREE || kind==CONIFER { return mix(2.90,3.55,stature); }
+    if kind==SHRUB || kind==EVERSHRUB { return mix(1.30,1.75,stature); }
+    if kind==GRASS || kind==FERN { return mix(0.85,1.15,stature); }
+    if kind==MOSS || kind==ROSETTE { return mix(0.45,0.62,stature); }
+    return mix(0.58,0.82,stature);
 }
 fn tileIndex(r: u32, cell: vec2u) -> u32 {
     let cols = 2048u >> r;
@@ -250,7 +248,7 @@ fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist:
 // xy is the plate position, z the texel footprint of one screen pixel.
 fn sourceAt(slot: u32, v: View, d: vec2i) -> vec3f {
     let s = f32(plateSide(v));
-    let side = 1.6 * frame.pitch * (plantScale(activeGenomes[slot])/1.56);
+    let side = frame.pitch * plantScale(activeGenomes[slot]);
     let k = s/side;
     let root = vec2f(0.5,125./128.)*s;
     return vec3f(root+(vec2f(d-rootAnchor())+0.5)*k,k);
@@ -402,19 +400,8 @@ fn bareWood(m: u32) -> u32 {
     if (m & BUD_UNDER)!=0u { return green(1u,32u) | (1u << 8u); }
     return green(1u,222u) | (3u << 8u);
 }
-fn toppleSource(q: vec2f, pivot: f32, dir: f32, t: f32) -> vec2f {
-    let th = 1.5708*t*t;
-    let c = cos(th);
-    let s = sin(th);
-    // The bole swings into depth as it falls. Flatten the branches on impact.
-    let x = dir*(q.x-64.);
-    let y = 125.-q.y-mix(pivot,3.5,s*s);
-    let across = (c*x-s*y)/(1.-0.63*s*s);
-    let along = (s*x+c*y)/(1.-0.48*s*s);
-    return ROOT+vec2f(dir*across,-pivot-along);
-}
 fn duff(q: vec2f, w: f32, seed: u32) -> vec2u {
-    let spread = smoothstep(0.26,0.68,w);
+    let spread = smoothstep(0.26,0.68,w)*(1.-smoothstep(0.88,1.,w));
     let dx = q.x-64.;
     let rise = 125.-q.y;
     let ridge = 6.+1.2*sin(dx*0.48+f32(seed & 7u))+0.9*sin(dx*1.06);
@@ -424,21 +411,14 @@ fn duff(q: vec2f, w: f32, seed: u32) -> vec2u {
     return vec2u(0u);
 }
 fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
-    let ground = woodySource(v,P);
-    let bury = smoothstep(0.90,1.,w);
-    let q = ground-vec2f(0.,29.*bury);
+    let q = woodySource(v,P);
     if w>0.70 {
-        if ground.y>125. { return vec2u(0u); }
-        let pivot = select(0.,9.,kind==TREE);
-        if kind==TREE && 125.-q.y<pivot {
-            let stump = bareWood(loadPlate(v,q));
-            if stump!=0u { return vec2u(stump,select(LIVE,HUMUS,w>0.90)); }
-        }
-        let t = min(1.,(w-0.70)/0.12);
-        let src = toppleSource(q,pivot,select(-1.,1.,(seed & 1u)!=0u),t);
-        if 125.-src.y>=pivot {
-            let logInk = bareWood(loadPlate(v,src));
-            if logInk!=0u { return vec2u(logInk,select(LIVE,HUMUS,w>0.86)); }
+        let rise = 125.-q.y;
+        let decay = smoothstep(0.70,0.99,w);
+        let edge = (1.-decay)*128.+5.*sin(q.x*0.21+f32(seed & 7u));
+        if rise<=edge {
+            let snag = bareWood(loadPlate(v,q));
+            if snag!=0u { return vec2u(snag,select(LIVE,HUMUS,w>0.82 || rise>edge-14.)); }
         }
         return duff(q,w,seed);
     }
@@ -460,118 +440,74 @@ fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec
     }
     return duff(q,w,seed);
 }
-
-// In root coordinates y is rise. Rotate the tangent at the base, then bend
-// around a circle. R * angle preserves the length of the blade along its arc.
-struct Arc { dir: f32, tangent: vec2f, radius: f32, width: f32, lift: f32 }
-fn makeArc(dir: f32, lodge: f32, nod: f32, height: f32) -> Arc {
-    let turn = 1.08*sin(3.141593*lodge)+nod*(1.-lodge);
-    let angle = 1.570796*lodge-0.36*turn+0.36*nod*(1.-lodge);
-    let radius = select(0.,height/max(0.001,turn),turn>0.001);
-    return Arc(dir,vec2f(cos(angle),sin(angle)),radius,1.-0.81*lodge*lodge,5.*lodge*lodge);
-}
-fn arcSource(a: Arc, P: vec2f) -> vec2f {
-    let d = vec2f(a.dir*(P.x-64.),125.-P.y-a.lift);
-    var x = dot(d,vec2f(a.tangent.x,-a.tangent.y));
-    var y = dot(d,a.tangent.yx);
-    if a.radius>0. {
-        let radial = vec2f(a.radius-x,y);
-        x = a.radius-length(radial);
-        y = a.radius*atan2(radial.y,radial.x);
-    }
-    return ROOT+vec2f(a.dir*x/a.width,-y);
-}
-fn tipShift(a: Arc, tip: vec2f) -> vec2f {
-    let d = vec2f(a.dir*(tip.x-64.),125.-tip.y);
-    if a.radius==0. { return vec2f(0.); }
-    let th = d.y/a.radius;
-    let x = a.radius-(a.radius-d.x)*cos(th);
-    let y = (a.radius-d.x)*sin(th);
-    return vec2f(a.dir*(x-d.x),d.y-y);
-}
 fn floater(v: View, P: vec2f, w: f32, seed: u32, bloom: f32) -> vec2u {
-    let close = smoothstep(0.04,0.30,w);
-    let sink = smoothstep(0.50,1.,w);
-    let level = 125.+sink*(1.7*sin(0.21*P.x+f32(seed & 7u))-1.);
-    if sink>0. && P.y>level { return vec2u(0u); }
-    let q = ROOT+(P-ROOT-vec2f(0.,8.*sink))/vec2f(1.,1.-0.94*sink);
-    var m = liveHerb(v,q,bloom*(1.-close),false);
-    // The lily's cup is part of its pad plate. Lotus has a gated HEAD instead.
+    let close = smoothstep(0.04,0.34,w);
+    let sub = smoothstep(0.50,0.99,w);
+    let rim = length((P-vec2f(64.,109.))/vec2f(55.,22.))+0.06*sin(P.x*0.19+f32(seed & 7u));
+    if rim>1.18*(1.-sub) { return vec2u(0u); }
+    var m = liveHerb(v,P,bloom*(1.-close),false);
     if inkOrgan(m)>=4u && (m & HEAD)==0u && close>0. {
-        let cup = loadPlate(v,vec2f(64.+(q.x-64.)/(1.-0.77*close),q.y));
+        let cup = loadPlate(v,vec2f(64.+(P.x-64.)/(1.-0.72*close),P.y));
         m = select(0u,cup,inkOrgan(cup)>=4u);
     }
-    let rim = length((q-vec2f(64.,109.))/vec2f(55.,18.));
-    let wet = w>0.48-0.30*min(1.,rim);
+    let wet = w>0.46-0.30*min(1.,rim);
     return vec2u(m,select(LIVE,WATER,wet));
 }
 fn groundCover(v: View, P: vec2f, w: f32, seed: u32, kind: u32) -> vec2u {
-    let sink = smoothstep(0.80,1.,w);
-    let d = P-ROOT-vec2f(0.,12.*sink);
+    let recede = smoothstep(0.58,0.99,w);
     if kind==MOSS {
-        let shrink = smoothstep(0.30,0.85,w);
-        let q = ROOT+d/vec2f(1.-0.25*shrink,1.-0.49*shrink-0.50*sink);
-        let cluster = valueNoise(q*0.095+vec2f(f32(seed & 255u),f32((seed >> 8u) & 255u)));
-        return vec2u(loadPlate(v,q),select(LIVE,PEAT,w>=0.05+0.45*cluster));
+        let r = length((P-vec2f(64.,115.))/vec2f(54.,32.));
+        let ripple = 0.14*(valueNoise(P*0.11+vec2f(f32(seed & 255u),0.))-0.5);
+        if r+ripple>1.16*(1.-recede) { return vec2u(0u); }
+        let cluster = valueNoise(P*0.095+vec2f(f32(seed & 255u),f32((seed >> 8u) & 255u)));
+        return vec2u(loadPlate(v,P),select(LIVE,select(PEAT,HUMUS,w>0.82),w>=0.05+0.42*cluster));
     }
-    let curl = smoothstep(0.20,0.80,w);
-    let centre = vec2f(0.,-28.);
-    let delta = d/(1.-0.94*sink)-centre*(1.-0.5*curl);
-    let r = length(delta*vec2f(1.,1.3));
-    let q = ROOT+centre+delta*(1.+curl*(0.23+r/34.));
-    let scallop = 0.07*cos(9.*atan2(delta.y,delta.x+0.0001)+f32(seed & 7u));
-    let dry = w>=0.55-0.50*clamp(r/50.+scallop,0.,1.);
-    return vec2u(loadPlate(v,q),select(LIVE,PAPER,dry));
+    let delta = P-vec2f(64.,97.);
+    let r = length(delta*vec2f(1.,1.3))/52.;
+    let scallop = 0.08*cos(9.*atan2(delta.y,delta.x+0.0001)+f32(seed & 7u));
+    if r+scallop>1.16*(1.-recede) { return vec2u(0u); }
+    let dry = w>=0.52-0.46*clamp(r+scallop,0.,1.);
+    return vec2u(loadPlate(v,P),select(LIVE,select(PAPER,HUMUS,w>0.82),dry));
 }
 fn herbDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
     let bloom = unpack2x16unorm(v.pose.z).y;
     if kind==FLOATER { return floater(v,P,w,seed,bloom); }
     if kind==MOSS || kind==ROSETTE { return groundCover(v,P,w,seed,kind); }
     let tip = unpack2x16unorm(v.pose.y)*256.;
-    let height = max(1.,125.-tip.y);
-    var dir = select(-1.,1.,(seed & 1u)!=0u);
-    var lodge = smoothstep(0.62,0.86,w);
-    var nod = 0.32*smoothstep(0.04,0.58,w);
-    if kind==GRASS {
-        lodge = smoothstep(0.48,0.76,w);
-        nod = 0.;
-    } else if kind==FERN {
-        lodge = smoothstep(0.35,0.80,w);
-        dir = select(-1.,1.,P.x>64.);
-        nod = 0.;
-    }
-    let bury = smoothstep(0.90,1.,w);
-    if lodge>0. && P.y>125. { return vec2u(0u); }
-    let a = makeArc(dir,lodge,nod,select(height,115.,kind==GRASS));
-    var q = arcSource(a,P-vec2f(0.,19.*bury));
+    let height = max(16.,125.-tip.y);
+    let rise = 125.-P.y;
+    let wave = 5.*sin(P.x*0.23+f32(seed & 7u));
     if kind==FERN {
-        q = ROOT+(q-ROOT)*(1.+0.18*smoothstep(0.20,0.70,w));
-        let extent = min(1.,length((q-ROOT)/vec2f(42.,height)));
-        let dry = 0.04+0.27*(1.-extent);
-        let mat = select(RUST,HUMUS,w>dry+0.14);
-        return vec2u(loadPlate(v,q),select(LIVE,mat,w>dry));
+        let recede = smoothstep(0.52,0.99,w);
+        let extent = length((P-ROOT)/vec2f(48.,max(height,96.)));
+        if extent>1.18*(1.-recede)+0.06*sin(P.y*0.2+f32(seed & 7u)) { return vec2u(0u); }
+        let dry = 0.04+0.30*(1.-min(1.,extent));
+        let mat = select(RUST,HUMUS,w>dry+0.20);
+        return vec2u(loadPlate(v,P),select(LIVE,mat,w>dry));
     }
     if kind==GRASS {
-        let m = loadPlate(v,q);
-        if m!=0u && inkGate(m)<=v.growth && !(inkOrgan(m)>=3u && shedGone(q,w,SEEDS,seed)) {
-            let cured = w>=0.04+0.31*clamp(q.y/125.,0.,1.);
-            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.92),cured));
+        let recede = smoothstep(0.56,0.99,w);
+        let m = loadPlate(v,P);
+        if m!=0u && rise<=(1.-recede)*128.+wave && inkGate(m)<=v.growth && !(inkOrgan(m)>=3u && shedGone(P,w,SEEDS,seed)) {
+            let cured = w>=0.04+0.31*clamp(P.y/125.,0.,1.);
+            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.82),cured));
         }
         if air { return vec2u(airborne(v,P,w,SEEDS,seed,vec2f(0.),false),STRAW); }
         return vec2u(0u);
     }
-    let m = liveHerb(v,q,bloom,false);
-    if m!=0u {
+    let recede = smoothstep(0.58,0.99,w);
+    let m = liveHerb(v,P,bloom,false);
+    if m!=0u && rise<=(1.-recede)*(height+26.)+wave {
         if (m & HEAD)!=0u && inkOrgan(m)==4u {
-            if !shedGone(q,w,PETALS,seed) { return vec2u(m,select(LIVE,PAPER,w>0.04+0.11*inkGate(m))); }
+            if !shedGone(P,w,PETALS,seed) { return vec2u(m,select(LIVE,PAPER,w>0.04+0.11*inkGate(m))); }
             if (m & STEM_UNDER)!=0u { return vec2u(green(1u,145u),STRAW); }
         } else {
-            let dry = w>0.25+0.37*clamp(q.y/125.,0.,1.);
-            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.90),dry));
+            let dry = w>0.22+0.35*clamp(P.y/125.,0.,1.);
+            return vec2u(m,select(LIVE,select(STRAW,HUMUS,w>0.82),dry));
         }
     }
     if air && bloom>0. && w>=0.16 && w<0.60 {
-        return vec2u(airborne(v,P,w,PETALS,seed,tipShift(a,tip),true),PAPER);
+        return vec2u(airborne(v,P,w,PETALS,seed,vec2f(0.),true),PAPER);
     }
     return vec2u(0u);
 }
@@ -607,13 +543,10 @@ fn samplePlant(slot: u32, v: View, d0: vec2i) -> PlateHit {
     if hit.ink!=0u || source.z<=1.001 { return hit; }
     let w = unpack2x16unorm(v.pose.w).x;
     if w<=LIVE_END && (any(p<vec2i(0)) || any(p>=vec2i(i32(plateSide(v))))) { return hit; }
-    // Across the stem while upright, across the mat or log when flat.
-    let flat = w>0.76;
-    let coord = select(source.x,source.y,flat);
-    let o = select(-1,1,fract(coord)>=0.5);
-    if abs(floor(coord)+f32(o)+0.5-coord)>0.5*source.z { return hit; }
-    let other = p+select(vec2i(o,0),vec2i(0,o),flat);
+    // Always probe horizontally across the upright stem; no sideways rotation warp.
+    let o = select(-1,1,fract(source.x)>=0.5);
+    if abs(floor(source.x)+f32(o)+0.5-source.x)>0.5*source.z { return hit; }
+    let other = p+vec2i(o,0);
     let probe = plantTap(slot,v,other,false);
-    // Sway always uses the original row, including a vertical second probe.
-    return PlateHit(vec2i(other.x,p.y),probe.ink,probe.mat);
+    return PlateHit(other,probe.ink,probe.mat);
 }

@@ -623,22 +623,19 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       assert(airborne.length > 12, `detached organs ${plants[i]}`);
     }
     assert(snag[oak].some((m,p) => p >= 118*128 && !mature[oak][p] && mat(m) === 2), 'leaf duff');
-    assert(flat[oak].some((m,p) => organ(m) === 1 && mat(m) === 0 && p%128 === 64 && Math.floor(p/128) === 116), 'standing stump');
-    assert(flat[oak].some((m,p) => mat(m) === 4 && organ(m) === 1 && Math.abs(p%128-64) > 35), 'fallen oak');
-    assert(top(flat[oak]) >= 100 && area(buried[oak]) < area(flat[oak]), 'log sinks into humus');
-    assert(top(settling[grass]) > top(drift[grass]) && top(settling[grass]) < top(flat[grass]), 'lodging arc');
-    assert(top(flat[grass]) > 100 && flat[grass].some((m,p) => mat(m) === 3 && Math.abs(p%128-64) > 50), 'straw mat');
-    assert(flush[fern].some(m => mat(m) === 2) && top(flat[fern]) > 100, 'fronds brown and settle');
-    assert(flat[fern].some((m,p) => mat(m) === 4 && p%128 < 18) && flat[fern].some((m,p) => mat(m) === 4 && p%128 > 110), 'bilateral fern fall');
+    assert(flat[oak].some((m,p) => organ(m) === 1 && p%128 === 64 && Math.floor(p/128) === 116), 'upright weathering snag');
+    assert(top(flat[oak]) > top(snag[oak]) && area(buried[oak]) < area(flat[oak]), 'snag weathers down into humus');
+    assert(top(flat[grass]) > top(drift[grass]) && area(buried[grass]) < area(flat[grass]), 'grass cures and weathers in place');
+    assert(flush[fern].some(m => mat(m) === 2) && top(flat[fern]) > top(drift[fern]), 'fronds brown and recede in place');
     for (const [i,material] of [[moss,5],[rosette,7],[lily,6]]) {
       assert(drift[i].some(m => mat(m) === material) && drift[i].some(m => m && !mat(m)), `drying front ${plants[i]}`);
-      assert(snag[i].every(m => !m || mat(m) === material), `settled material ${plants[i]}`);
-      assert(area(snag[i]) > 0 && area(snag[i]) < area(drift[i]) && top(snag[i]) > top(drift[i]), `contraction ${plants[i]}`);
+      assert(snag[i].every(m => !m || mat(m) === material || mat(m) === 4), `settled material ${plants[i]}`);
+      assert(area(snag[i]) > 0 && area(snag[i]) <= area(drift[i]) && area(flat[i]) < area(snag[i]), `receding rim ${plants[i]}`);
     }
     assert(drift[lily].filter(m => organ(m) === 4).length < mature[lily].filter(m => organ(m) === 4).length, 'closing cup');
     assert(area(flat[lily]) > 0 && area(flat[lily]) < area(snag[lily]), 'last pad rim at the waterline');
-    assert(settling[herb].some((m,p) => mat(m) === 7 && p%128 > 112), 'petals move downwind');
-    assert(top(flat[herb]) > 100 && area(buried[herb]) < area(flat[herb]), 'stem lodges and sinks');
+    assert(settling[herb].some((m,p) => mat(m) === 7 && p%128 > 90), 'petals move downwind');
+    assert(top(flat[herb]) > top(drift[herb]) && area(buried[herb]) < area(flat[herb]), 'stem dries and recedes cleanly');
     for (const [i,scene] of scenes.entries()) {
       const { before, after, ink } = screens[i];
       const winners = after();
