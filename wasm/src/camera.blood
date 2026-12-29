@@ -301,12 +301,18 @@ fn pointer_down(mut s: [u8], x: f32, y: f32) {
     set(mut s, CAM_Y, cy)
 }
 
+const MOUSE_PAN_SQ: f32 = 25.0
+
 fn pointer_move(mut s: [u8], x: f32, y: f32) -> u32 {
+    pointer_move_threshold(mut s, x, y, MOUSE_PAN_SQ)
+}
+
+fn pointer_move_threshold(mut s: [u8], x: f32, y: f32, threshold_sq: f32) -> u32 {
     track(mut s, x, y)
     if word(s, DRAG) == 0 { return 0 }
     let dx = x - get(s, DOWN_X)
     let dy = y - get(s, DOWN_Y)
-    if word(s, MOVED) == 0 && dx * dx + dy * dy < 25.0 { return 0 }
+    if word(s, MOVED) == 0 && dx * dx + dy * dy < threshold_sq { return 0 }
     put(mut s, MOVED, 1)
     let z = get(s, Z)
     let cx = get(s, CAM_X) - dx * sx(s) / pitch_at(z)
@@ -316,8 +322,12 @@ fn pointer_move(mut s: [u8], x: f32, y: f32) -> u32 {
 }
 
 fn pointer_up(mut s: [u8], x: f32, y: f32, mut hit: [f32]) -> u32 {
+    pointer_up_threshold(mut s, x, y, MOUSE_PAN_SQ, mut hit)
+}
+
+fn pointer_up_threshold(mut s: [u8], x: f32, y: f32, threshold_sq: f32, mut hit: [f32]) -> u32 {
     if word(s, DRAG) == 0 { return 0 }
-    let _ = pointer_move(mut s, x, y)
+    let _ = pointer_move_threshold(mut s, x, y, threshold_sq)
     put(mut s, DRAG, 0)
     if word(s, MOVED) != 0 || !inside(s, x, y) { return 0 }
     let tool = word(s, TOOL)

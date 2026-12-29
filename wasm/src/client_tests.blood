@@ -401,13 +401,43 @@ test "pinch doubles pitch, closes the plate once and suppresses both releases" {
     }
 }
 
+test "thumb wobble activates tools at release while touch and mouse drags pan" {
+    let s = [0u8; 512]
+    let ui = [0u8; 4096]
+    let hit = [0.0f32; 3]
+    init_camera(mut s)
+    for tool in [2u32, 1u32, 0u32, 3u32] {
+        bg_set_tool(mut s, tool)
+        assert bg_touch_down(mut s, mut ui, 6, 633.0, 354.0) == 0
+        assert bg_touch_move(mut s, mut ui, 6, 640.0, 360.0) == 0
+        assert bg_touch_up(mut s, mut ui, 6, 640.0, 360.0, mut hit) == tool + 1
+        if tool == 0 {
+            assert hit[0] == 640.0 && hit[1] == 360.0
+        } else {
+            assert (hit[0] - 512.35556).abs() < 0.001 && (hit[1] - 256.35556).abs() < 0.001
+        }
+    }
+    assert bg_touch_down(mut s, mut ui, 6, 640.0, 360.0) == 0
+    assert bg_touch_move(mut s, mut ui, 6, 660.0, 360.0) == 1
+    assert bg_touch_up(mut s, mut ui, 6, 660.0, 360.0, mut hit) == 0
+    bg_pointer_down(mut s, 640.0, 360.0)
+    assert bg_pointer_move(mut s, 646.0, 360.0) == 1
+    assert bg_pointer_up(mut s, 646.0, 360.0, mut hit) == 0
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    let events = [0.0f32; 25]
+    let _ = bg_tick(mut s, 0.01, 1.0, mut frame, mut p, mut events)
+    assert get(frame, 0) == -26.0
+}
+
 test "single touch pans and cancellation releases the camera" {
     let s = [0u8; 512]
     let ui = [0u8; 4096]
     let hit = [0.0f32; 3]
     init_camera(mut s)
     assert bg_touch_down(mut s, mut ui, 6, 10.0, 10.0) == 0
-    assert bg_touch_move(mut s, mut ui, 6, 15.0, 10.0) == 1
+    assert bg_touch_move(mut s, mut ui, 6, 21.0, 10.0) == 0
+    assert bg_touch_move(mut s, mut ui, 6, 22.0, 10.0) == 1
     bg_touch_cancel(mut s, mut ui, 6)
     assert bg_pointer_up(mut s, 10.0, 10.0, mut hit) == 0
     assert bg_touch_down(mut s, mut ui, 6, 10.0, 10.0) == 0

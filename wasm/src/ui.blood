@@ -4,6 +4,7 @@ const UI_BYTES: u64 = 4096
 const TOUCH_END: u64 = 128
 const PINCHING: u64 = 128
 const PINCH_DIST: u64 = 132
+const TOUCH_PAN_SQ: f32 = 144.0
 
 priv fn touch_slot(ui: [u8], id: i32) -> u64 {
     for i in 0..8 {
@@ -59,7 +60,7 @@ fn touch_move(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32) -> u32 {
     if at == TOUCH_END { return 0 }
     set(mut ui, at + 8, x)
     set(mut ui, at + 12, y)
-    if word(ui, PINCHING) == 0 { return pointer_move(mut state, x, y) }
+    if word(ui, PINCHING) == 0 { return pointer_move_threshold(mut state, x, y, TOUCH_PAN_SQ) }
     let pair = touch_pair(ui)
     if pair.1 == TOUCH_END { return 0 }
     let prev = get(ui, PINCH_DIST)
@@ -90,7 +91,9 @@ fn touch_cancel(mut state: [u8], mut ui: [u8], id: i32) {
 
 fn touch_up(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32, mut hit: [f32]) -> u32 {
     if touch_slot(ui, id) == TOUCH_END { return 0 }
-    let action = if word(ui, PINCHING) == 0 { pointer_up(mut state, x, y, mut hit) } else { 0u32 }
+    let action = if word(ui, PINCHING) == 0 {
+        pointer_up_threshold(mut state, x, y, TOUCH_PAN_SQ, mut hit)
+    } else { 0u32 }
     touch_cancel(mut state, mut ui, id)
     action
 }
