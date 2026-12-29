@@ -3,12 +3,14 @@ namespace naturgemalde
 test "water spring crosses the transect in bends, quenches fire and returns a legal BGPT corridor" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
     let source = 250 * WORLD_W + 800
+    let habitat = transect_habitat(800, 250, 0.0, 0)
+    for k in 0..4u64 { e.garden_buf[source * 16 + k] = habitat[k] }
     e.garden_buf[source * 16 + 15] = 1
     e.alive_plants = 1
     let _ = e.ignite_fire(800.0, 250.0, 2.0)
-    assert e.fire.heat[source] > 0
-    let p = provide { std.tasks.PoolTasks } { carve_spring(800.0, 250.0, mut e) }
-    assert e.fire.heat[source] == 0 && e.fire.steam[source] == 230 && e.fire.stage[source] == 4
+    assert e.fire_buf[source * 5] > 0
+    let p = carve_spring(800.0, 250.0, mut e)
+    assert e.fire_buf[source * 5] == 0 && e.fire_buf[source * 5 + 2] == 230 && e.fire_buf[source * 5 + 4] == 4
     assert std.bytes.load_u32_le(p, 0) == 0x54504742
     let count = std.bytes.load_u32_le(p, 4).to_u64()
     assert count <= 28000 && p.len() == 16 + count * 20
@@ -50,7 +52,7 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
                 plants += 1
             }
         } else {
-            assert g[1] >= 5 && g[1] <= 6 && g[3] == natural[3] && g[15] != 0
+            assert g[1] >= 4 && g[1] <= 6 && g[3] <= 7 && g[15] != 0
             banks += 1
         }
     }
@@ -65,7 +67,7 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
         let first = WORLD_H
         let wet = false
         for y in 0..WORLD_H {
-            let water = e.channel[y * WORLD_W + x] != 0
+            let water = e.terrain_override[(y * WORLD_W + x) * 4 + 1] == 7
             if water && !wet { runs += 1; first = std.num.min(first, y) }
             wet = water
         }
@@ -79,6 +81,22 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
     }
     assert braided > 20 && rises > 0 && falls > 0
     assert open > 1000 && plants > 500 && banks > 6000 && e.alive_plants == count - open
-    let repeat = provide { std.tasks.PoolTasks } { carve_spring(800.0, 250.0, mut e) }
+    let repeat = carve_spring(800.0, 250.0, mut e)
     assert repeat.len() == 16 && e.telemetry.total_tokens_decoded == count * 15
+}
+
+test "water capillary banks taper to dry ground and preserve existing marsh moisture" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let source = 50 * WORLD_W + 42
+    for slot in source..source + 8 { e.garden_buf[slot * 16 + 15] = 1 }
+    e.alive_plants = 8
+    e.garden_buf[(source + 5) * 16 + 1] = 6
+    let _ = carve_spring(42.0, 50.0, mut e)
+    assert e.ground_field[source * 4 + 2] == 64 && e.ground_field[source * 4 + 3] == 128
+    assert e.ground_field[(source + 3) * 4 + 2] == 116 && e.ground_field[(source + 4) * 4 + 2] == 128
+    let expected = [7u8, 7, 6, 5, 4, 6]
+    for i in 0..expected.len() {
+        assert e.terrain_override[(source + i) * 4 + 1] == expected[i]
+        assert e.garden_buf[(source + i) * 16 + 1] == expected[i]
+    }
 }

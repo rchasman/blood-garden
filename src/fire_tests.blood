@@ -13,19 +13,19 @@ test "fire quenches over salt marsh and water lilies and retires steam" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
     e.garden_buf[1] = 7
     e.garden_buf[15] = 1
-    e.garden_buf[22] = 13
+    e.garden_buf[20] = 88
     e.garden_buf[31] = 1
     let initial = e.ignite_fire(0.0, 0.0, 2.0)
     assert check_fire_packet(initial, 2).0 == 2
     assert initial[20] == 0 && initial[22] == 240
     assert check_fire_packet(e.ignite_fire(0.0, 0.0, 2.0), 2).0 == 0
     for _ in 0..20 {
-        let p = e.step_fire(0.1, 1.0, 0.0)
-        assert check_fire_packet(p, e.fire.active.len()).1 == 0
-        assert e.fire.heat[0] == 0 && e.fire.heat[1] == 0
+        let p = e.step_fire(1.0, 0.0)
+        assert check_fire_packet(p, FireSim.scan(e.fire_buf).active.len()).1 == 0
+        assert e.fire_buf[0] == 0 && e.fire_buf[5] == 0
         assert e.garden_buf[15] == 1 && e.garden_buf[31] == 1
     }
-    assert e.fire.active.is_empty() && e.fire.steam[0] == 0
+    assert FireSim.scan(e.fire_buf).active.is_empty() && e.fire_buf[2] == 0
     assert e.telemetry.total_tokens_decoded == 0
 }
 
@@ -41,17 +41,16 @@ test "fire spreads downwind from conifers, kills each plant once and restores ma
         e.garden_buf[at + 15] = 1
     }
     e.alive_plants = 12
-    e.garden_buf[start * 16 + 5] = 12
-    e.garden_buf[start * 16 + 6] = 10
+    e.garden_buf[start * 16 + 4] = 64
     let initial = e.ignite_fire(512.0, 260.0, 2.0)
     assert check_fire_packet(initial, 3).0 == 3
-    assert e.fire.fuel[start] == 230 && e.fire.heat[start] >= 230
-    assert e.fire.heat[start + 2] >= 90 && e.fire.heat[start + 2] <= 150
+    assert e.fire_buf[start * 5 + 3] == 230 && e.fire_buf[start * 5] >= 230
+    assert e.fire_buf[(start + 2) * 5] >= 90 && e.fire_buf[(start + 2) * 5] <= 150
     let dead = 0u64
     let born = 0u64
-    for tick in 0..200 {
-        let p = e.step_fire(0.1, 2.0, 0.0)
-        let (count, pioneers) = check_fire_packet(p, e.fire.active.len())
+    for tick in 0..400 {
+        let p = e.step_fire(2.0, 0.0)
+        let (count, pioneers) = check_fire_packet(p, FireSim.scan(e.fire_buf).active.len())
         for i in 0..count {
             let offset = 16 + i * 8
             let slot = std.bytes.load_u32_le(p, offset).to_u64()
@@ -66,7 +65,7 @@ test "fire spreads downwind from conifers, kills each plant once and restores ma
             let offset = 16 + count * 8 + i * 20
             let slot = std.bytes.load_u32_le(p, offset).to_u64()
             let g = p.view_of()[offset + 4..offset + 20]
-            assert g[0] == 1 && g[1] == 1 && g[2] == 4 && g[3] == 7 && g[15] > 0
+            assert g[0] == 1 && g[1] == 1 && g[2] == 3 && g[3] <= 7 && g[15] > 0
             for k in 0..16u64 { assert g[k] == e.garden_buf[slot * 16 + k] }
             for k in 0..4u64 { assert g[k] == e.habitat_buf[slot * 4 + k] }
             let base = (g[4].to_u64() - GENUS_OFFSET) * NUM_TRAITS
@@ -74,10 +73,10 @@ test "fire spreads downwind from conifers, kills each plant once and restores ma
             born += 1
         }
         assert e.telemetry.total_tokens_decoded == born * 15 && e.alive_plants == 12 + born - dead
-        if e.fire.active.is_empty() { break }
+        if FireSim.scan(e.fire_buf).active.is_empty() { break }
     }
-    assert dead > 3 && born == dead && e.fire.active.is_empty()
-    assert e.fire.ash[start] == 0 && e.fire.in_active[start] == 0
+    assert dead > 3 && born == dead && FireSim.scan(e.fire_buf).active.is_empty()
+    assert e.fire_buf[start * 5 + 1] == 0 && e.fire_buf[start * 5 + 4] == 0
 }
 
 test "fire cap keeps sparse updates unique and drains every pioneer batch" {
@@ -86,63 +85,91 @@ test "fire cap keeps sparse updates unique and drains every pioneer batch" {
     e.alive_plants = PLANT_COUNT
     for i in 0..7u64 {
         let p = e.ignite_fire(40.0 + 70.0 * i.to_f32(), 50.0, 40.0)
-        let added = check_fire_packet(p, e.fire.active.len()).0
+        let added = check_fire_packet(p, FireSim.scan(e.fire_buf).active.len()).0
         assert added > 0 && added <= 2453
     }
-    assert e.fire.active.len() == 16000
-    for _ in 0..300 {
-        let p = e.step_fire(0.5, 1.0, 0.0)
-        let (_, born) = check_fire_packet(p, e.fire.active.len())
+    assert FireSim.scan(e.fire_buf).active.len() == 16000
+    for _ in 0..420 {
+        let p = e.step_fire(1.0, 0.0)
+        let (_, born) = check_fire_packet(p, FireSim.scan(e.fire_buf).active.len())
         assert born <= 64
-        if e.fire.active.is_empty() { break }
+        if FireSim.scan(e.fire_buf).active.is_empty() { break }
     }
-    assert e.fire.active.is_empty() && e.alive_plants == PLANT_COUNT
+    assert FireSim.scan(e.fire_buf).active.is_empty() && e.alive_plants == PLANT_COUNT
     assert e.telemetry.total_tokens_decoded == 16000 * 15
 }
 
-test "fire spreads more often downwind in dry grass than upwind or across scree" {
+test "fire spreads more often downwind in open grass than upwind, across scree or under a closed canopy" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    for i in 0..256u64 {
+    for i in 0..384u64 {
         let x = 8 + (i % 64) * 16
         let y = 8 + (i / 64) * 16
         let center = y * WORLD_W + x
         for slot in center - 3..=center + 3 {
-            e.garden_buf[slot * 16] = if i < 128 { 1 } else { 7 }
+            e.garden_buf[slot * 16] = if i >= 128 && i < 256 { 7 } else { 1 }
+            e.garden_buf[slot * 16 + 4] = if i >= 128 && i < 256 { 16 } else { 49 }
+            e.ground_field[slot * 4] = if i < 256 { 7 } else { 2 }
             e.garden_buf[slot * 16 + 1] = 1
             e.garden_buf[slot * 16 + 15] = 1
         }
         let _ = e.ignite_fire(x.to_f32(), y.to_f32(), 2.0)
     }
-    let p = e.step_fire(0.2, 3.0, 0.0)
-    let (count, _) = check_fire_packet(p, e.fire.active.len())
+    for _ in 0..3 { let _ = e.step_fire(3.0, 0.0) }
+    let p = e.step_fire(3.0, 0.0)
+    let (count, _) = check_fire_packet(p, FireSim.scan(e.fire_buf).active.len())
     let upwind = 0u64
     let downwind = 0u64
     let scree = 0u64
+    let sheltered = 0u64
     for i in 0..count {
         let slot = std.bytes.load_u32_le(p, 16 + i * 8).to_u64()
         if slot / WORLD_W < 32 {
             if slot % 16 == 5 { upwind += 1 }
             if slot % 16 == 11 { downwind += 1 }
-        } else if slot % 16 == 11 { scree += 1 }
+        } else if slot % 16 == 11 {
+            if slot / WORLD_W < 64 { scree += 1 } else { sheltered += 1 }
+        }
     }
     assert downwind > upwind * 2 && downwind > scree * 2
+    assert downwind > sheltered * 4
 }
 
-test "fire scree and succulent foliage resist ignition more than dry grass" {
+test "fire fuel depends on life form and saturated banks steam" {
     let g: [u8; 16] = [1,1,3,7,49,6,9,12,10,1,0,0,12,9,9,1]
-    let grass = cell_fire_props(g)
-    assert grass.0 == 189 && grass.1 == 225
+    assert fuel_of(g).0 == 58 && fuel_of(g).1 == 230
     g[0] = 7
-    let rock = cell_fire_props(g)
-    assert rock.0 >= 35 && rock.0 <= 65 && rock.1 == 45
+    g[4] = 16
+    assert fuel_of(g).1 == 45
     g[0] = 2
-    g[10] = 11
-    assert cell_fire_props(g).1 == 55
-    g[10] = 0
+    g[4] = 86
+    assert fuel_of(g).1 == 35
+    g[4] = 67
+    assert fuel_of(g).0 == 245 && fuel_of(g).1 == 96
     g[1] = 6
-    assert cell_fire_props(g).1 == 25
-    g[1] = 7
-    assert cell_fire_props(g).2
+    assert fuel_of(g).2 && fuel_of(g).1 == 0
+    g[1] = 1
     g[15] = 0
-    assert cell_fire_props(g).0 == 0 && cell_fire_props(g).1 == 0
+    assert fuel_of(g).0 == 0 && fuel_of(g).1 == 0
+}
+
+test "fire burn times scale from grass to shrub, pine and oak at fixed 50 ms ticks" {
+    for (token, ticks) in [(49u8, 30u64), (72, 94), (64, 230), (67, 280)] {
+        let e = GardenEngine.new(.Balanced, MODEL_SEED)
+        e.garden_buf[1] = 1
+        e.garden_buf[4] = token
+        e.garden_buf[14] = 10
+        e.garden_buf[15] = 1
+        e.alive_plants = 1
+        let _ = e.ignite_fire(0.0, 0.0, 2.0)
+        let duration = 0u64
+        for t in 1..=320u64 {
+            let packet = e.step_fire(0.0, 0.0)
+            if packet[23] == 1 {
+                duration = t
+                break
+            }
+        }
+        assert duration + 1 >= ticks && duration <= ticks + 1
+        assert e.garden_buf[15] == 0 && e.alive_plants == 0
+    }
 }

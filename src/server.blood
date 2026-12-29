@@ -6,6 +6,7 @@ pub struct EvolveQuery {
     canopy_shade: u64 = 0
     mode: SelectionMode = .Balanced
     retrain: bool = false
+    seed: Option<u32> = .None
 }
 
 pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) -> Option<EvolveQuery> {
@@ -20,6 +21,11 @@ pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) ->
             "canopy" => {
                 let shade = std.num.parse_u64(pair.1) ?? { return .None }
                 result.canopy_shade = std.num.min(shade, 4u64)
+            },
+            "seed" => {
+                let value = std.num.parse_f64(pair.1) ?? { return .None }
+                if !value.to_f32().is_finite() { return .None }
+                result.seed = .Some(value.trunc().rem_euclid(4294967296.0).to_u32())
             },
             "mode" => { result.mode = parse_selection_mode(pair.1) },
             "retrain" => {
@@ -60,7 +66,74 @@ priv fn fire_request(mut e: GardenEngine, ignite: bool, query: str) -> Option<Ve
     }
     let .Some(seconds) = dt else { return .None }
     if seconds <= 0.0 { return .None }
-    .Some(e.step_fire(seconds, wind_x, wind_y))
+    .Some(e.step_fire(wind_x, wind_y))
+}
+
+priv fn eco_request(mut e: GardenEngine, query: str) -> Option<std.bytes.Bytes> {
+    let tick: Option<u32> = .None
+    let wx = 0.0f32
+    let wy = 0.0f32
+    let la = 0u32
+    let lx = 0.0f32
+    let ly = 0.0f32
+    for pair in http.Form.parse(query) {
+        let value = std.num.parse_f64(pair.1) ?? { return .None }
+        let v = value.to_f32()
+        if !v.is_finite() { return .None }
+        match pair.0 {
+            "tick" => {
+                if value < 0.0 || value > 4294967295.0 || value != value.floor() { return .None }
+                tick = .Some(value.to_u32())
+            },
+            "wx" => { wx = v },
+            "wy" => { wy = v },
+            "la" => {
+                if value != 0.0 && value != 1.0 { return .None }
+                la = value.to_u32()
+            },
+            "lx" => { lx = v },
+            "ly" => { ly = v },
+            _ => {},
+        }
+    }
+    let .Some(t) = tick else { return .None }
+    let patch = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
+    let stats = Vec.filled<u32>(5, 0)
+    let size = eco_step(t, wx, wy, la, lx, ly, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
+        mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
+        mut e.garden_buf, mut e.alive_plants, mut patch, mut stats)
+    patch.truncate(size.to_u64())
+    for i in 0..stats[0].to_u64() {
+        e.update_habitat(std.bytes.load_u32_le(patch, 16 + i * 20).to_u64())
+    }
+    e.telemetry.train_ms = 0.0
+    e.telemetry.total_tokens_decoded += stats[4].to_u64()
+    let ground = e.ground_dirty || t % 10 == 0
+    let w = std.json.Writer.with_capacity(if ground { 9000000 } else { 600000 })
+    w.begin_object()
+    w.field("patch", patch)
+    w.field("stats", stats)
+    w.field("fauna", e.fauna_buf)
+    w.field("seeds", e.seeds_buf)
+    if ground { w.field("ground", e.ground_field) }
+    w.end_object()
+    e.ground_dirty = false
+    .Some(w.finish_bytes())
+}
+
+priv fn lineage_request(e: GardenEngine, query: str) -> Option<str> {
+    for pair in http.Form.parse(query) {
+        if pair.0 != "slot" { continue }
+        let slot = std.num.parse_u64(pair.1) ?? { return .None }
+        if slot >= PLANT_COUNT { return .None }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field("parentage", e.parentage_buf[slot])
+        w.field("ground", std.bytes.load_u32_le(e.ground_field, slot * 4))
+        w.end_object()
+        return .Some(w.finish())
+    }
+    .None
 }
 
 priv fn parse_step_query(query: str) -> Option<(u64, bool)> {
@@ -177,8 +250,8 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     http.end_response(mut tx, move body)
 }
 
-priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false, breed: bool = false) {
-    write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head, "", breed)
+priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false) {
+    write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head)
 }
 
 struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
@@ -186,7 +259,7 @@ struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
 @derive(Copy)
 struct Brush { x: f32, y: f32, radius: f32 }
 
-priv fn parse_brush(query: str, breed: bool) -> Option<Brush> {
+priv fn parse_brush(query: str) -> Option<Brush> {
     let x: Option<f32> = .None
     let y: Option<f32> = .None
     let radius: Option<f32> = .None
@@ -203,9 +276,8 @@ priv fn parse_brush(query: str, breed: bool) -> Option<Brush> {
     }
     let .Some(cx) = x else { return .None }
     let .Some(cy) = y else { return .None }
-    if breed && radius.is_none() { return .None }
     if cx < 0.0 || cx >= WORLD_W.to_f32() || cy < 0.0 || cy >= WORLD_H.to_f32() { return .None }
-    .Some(Brush { x: cx, y: cy, radius: radius ?? 0.0 })
+    .Some(Brush { x: cx, y: cy, radius: radius ?? 36.0 })
 }
 
 priv fn close_handler(move state: std.sync.Mutex<GardenHandler>) {
@@ -239,32 +311,49 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     let fire = path == "/api/fire/ignite" || path == "/api/fire/step"
     let breed = path == "/api/breed"
     let brush = breed || path == "/api/spring"
-    let mutation = fire || brush || path == "/api/evolve" || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
-    let allow = if mutation { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
+    let post_only = fire || brush || path == "/api/eco/step" || path == "/api/lineage" || path == "/api/evolve"
+        || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
+    let status = path == "/api/status"
+    let allow = if status { "GET, HEAD, POST, OPTIONS" } else if post_only { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
     if req.head.method == .Options {
         write_reply(mut tx, 204, "", b"", date, close, .None, false, allow)
         return
     }
     let head = req.head.method == .Head
-    let allowed = if mutation { req.head.method == .Post } else { req.head.method == .Get || head }
+    let allowed = if req.head.method == .Post { post_only || status } else { !post_only && (req.head.method == .Get || head) }
     if !allowed {
         write_reply(mut tx, 405, "text/plain", b"", date, close, .None, head, allow)
         return
     }
-    if mutation {
+    if post_only {
+        if h.engine.generation == 0 && path != "/api/grow/start" && path != "/api/evolve" {
+            write_reply(mut tx, 400, "text/plain", "Start or evolve the garden first", date, close, .None)
+            return
+        }
         let query = http.query_text(rx, req.head)
+        if path == "/api/eco/step" {
+            let .Some(data) = eco_request(mut h.engine, query) else {
+                write_reply(mut tx, 400, "text/plain", "Invalid ecosystem controls", date, close, .None)
+                return
+            }
+            write_reply(mut tx, 200, "application/json", data, date, close, .Some(h.engine))
+            return
+        }
+        if path == "/api/lineage" {
+            let .Some(data) = lineage_request(h.engine, query) else {
+                write_reply(mut tx, 400, "text/plain", "Invalid slot", date, close, .None)
+                return
+            }
+            write_reply(mut tx, 200, "application/json", data, date, close, .Some(h.engine))
+            return
+        }
         if brush {
-            let .Some(b) = parse_brush(query, breed) else {
+            let .Some(b) = parse_brush(query) else {
                 write_reply(mut tx, 400, "text/plain", "Invalid brush controls", date, close, .None)
                 return
             }
-            if breed {
-                h.engine.breed(b.x, b.y, b.radius)
-                write_garden(h.engine, date, close, mut tx, false, true)
-                return
-            }
-            let packet = carve_spring(b.x, b.y, mut h.engine)
-            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine))
+            let packet = if breed { h.engine.breed(b.x, b.y, b.radius) } else { carve_spring(b.x, b.y, mut h.engine) }
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine), false, "", breed)
             return
         }
         if fire {
@@ -293,7 +382,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
                 return
             }
             if path == "/api/grow/start" {
-                h.engine.grow_start(q.climate_shift_c, q.canopy_shade, q.mode)
+                h.engine.grow_start(q.climate_shift_c, q.canopy_shade, q.mode, q.seed)
             } else {
                 h.engine.evolve(q.climate_shift_c, q.canopy_shade, q.mode, q.retrain)
             }
@@ -303,7 +392,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
     match path {
         "/api/flora" => write_reply(mut tx, 200, "application/json", h.engine.flora_json, date, close, .None, head),
-        "/api/status" => write_reply(mut tx, 200, "application/json", h.engine.status_json(), date, close, .None, head),
+        "/api/status" => write_reply(mut tx, 200, "application/json", h.engine.status_json(), date, close, .Some(h.engine), head),
         "/api/habitat.bin" => write_reply(mut tx, 200, "application/octet-stream", h.engine.habitat_buf,
                                          date, close, .Some(h.engine), head),
         "/api/garden.bin" => write_garden(h.engine, date, close, mut tx, head),

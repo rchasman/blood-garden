@@ -23,9 +23,9 @@ fn run_cli(args: [str]) -> u8
         std.sys.Stdio.eprintln("Port must be an integer from 1 to 65535.")
         return 2
     }
-    let engine = if bench { GardenEngine.boot_with_samples(20000) } else { GardenEngine.boot() }
-    print_benchmark(engine.telemetry)?
     if bench {
+        let engine = GardenEngine.benchmark()
+        print_benchmark(engine.telemetry)?
         if engine.telemetry.unmasked_legal_pct >= 95.0 && engine.telemetry.masked_legal_pct == 100.0 {
             std.sys.Stdio.write_out("Gate 1: PASS\n")?
             return 0
@@ -33,7 +33,8 @@ fn run_cli(args: [str]) -> u8
         std.sys.Stdio.eprintln("Gate 1: FAIL (requires >=95% unmasked and 100% masked legality)")
         return 1
     }
-    serve_garden(move engine, port.to_u16())?
+    std.sys.Stdio.write_out("blood-garden | ${std.tasks.Tasks.width()} workers\n")?
+    serve_garden(GardenEngine.new(.Balanced, 42), port.to_u16())?
     0
 }
 

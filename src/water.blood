@@ -1,7 +1,6 @@
 namespace naturgemalde
 
 const SPRING_LIMIT: u64 = 28000
-const OPEN_WATER: u8 = 2
 // Iris, Salicornia, Nymphaea, Typha, Eriophorum, Nelumbo.
 const AQUATIC: [u64; 6] = [30, 45, 72, 73, 74, 104]
 
@@ -14,8 +13,8 @@ fn terrain_height(x: f32, y: f32) -> f32 {
 struct Corridor { slots: Vec<u32>, bands: Vec<u8> }
 
 // Resolve overlaps before changing terrain, so the flow only joins older channels.
-priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8]) {
-    let outer = r + 6.5
+priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8], vx: f32, vy: f32, mut ground: [u8]) {
+    let outer = r + 4.5
     let x0 = (x - outer).max(0.0).to_u64()
     let y0 = (y - outer).max(0.0).to_u64()
     let x1 = (x + outer + 1.0).min(WORLD_W.to_f32()).to_u64()
@@ -23,22 +22,28 @@ priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8]) {
     for row in y0..y1 {
         for col in x0..x1 {
             let slot = row * WORLD_W + col
-            if channel[slot] != 0 { continue }
+            if channel[slot * 4 + 1] == 7 { continue }
             let dx = col.to_f32() - x
             let dy = row.to_f32() - y
             let d = (dx * dx + dy * dy).sqrt()
             if d > outer { continue }
-            let band = if d <= r * 0.72 { 4u8 } else if d <= r { 3u8 } else if d <= r + 3.0 { 2u8 } else { 1u8 }
+            let band = if d <= r { 7u8 } else if d <= r + 1.0 { 6u8 } else if d <= r + 2.5 { 5u8 } else { 4u8 }
             if c.bands[slot] == 0 {
                 if c.slots.len() == SPRING_LIMIT { return }
                 c.slots.push(slot.to_u32())
             }
-            c.bands[slot] = std.num.max(c.bands[slot], band)
+            if band <= c.bands[slot] { continue }
+            c.bands[slot] = band
+            if band >= 5 {
+                let scale = if band == 7 { 64.0f32 } else { (band - 4).to_f32() * 12.0 }
+                ground[slot * 4 + 2] = (128.0 + (vx * scale).round().clamp(-127.0, 127.0)).to_u8()
+                ground[slot * 4 + 3] = (128.0 + (vy * scale).round().clamp(-127.0, 127.0)).to_u8()
+            }
         }
     }
 }
 
-priv fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
+fn trace_spring(cx: f32, cy: f32, channel: [u8], mut ground: [u8]) -> Corridor {
     let c = Corridor { slots: Vec.with_capacity<u32>(SPRING_LIMIT), bands: Vec.filled<u8>(PLANT_COUNT, 0) }
     let x = cx.clamp(0.0, WORLD_W.to_f32() - 1.0)
     let y = cy.clamp(0.0, WORLD_H.to_f32() - 1.0)
@@ -50,7 +55,7 @@ priv fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
     let side = 1.0f32
     for step in 0..1200u64 {
         let slot = y.round().to_u64() * WORLD_W + x.round().to_u64()
-        if channel[slot] != 0 || c.slots.len() == SPRING_LIMIT { break }
+        if channel[slot * 4 + 1] == 7 || c.slots.len() == SPRING_LIMIT { break }
         let gx = (terrain_height(x - 1.0, y) - terrain_height(x + 1.0, y)) * 0.5
         let gy = (terrain_height(x, y - 1.0) - terrain_height(x, y + 1.0)) * 0.5
         let slope = (gx * gx + gy * gy).sqrt()
@@ -58,8 +63,8 @@ priv fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
         let bend = phase.sin() * 0.35
         let flat = 1.0 - std.f32.smoothstep(1.1, 2.55, slope)
         let flow = std.f32.smoothstep(0.0, (cx - 24.0).max(1.0), cx - x)
-        let radius = 1.2 + flow * (2.6 + 1.5 * flat * phase.cos().abs())
-        c.mark(x, y, radius, channel)
+        let radius = 1.2 + 2.6 * flow + flat * (1.4 + 0.9 * phase.cos().abs())
+        c.mark(x, y, radius, channel, vx, vy, mut ground)
         if x <= 24.0 { break }
         // A side arm diverges on a flat reach and converges as the bar narrows.
         if fork_age == 0 && forks < 2 && x < 570.0 - forks.to_f32() * 290.0 && x > 135.0 && flat > 0.38 {
@@ -71,8 +76,9 @@ priv fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
             let spread = (fork_age.to_f32() * std.f32.PI / 110.0).sin()
             let arm_y = (y + side * spread * spread * 16.0).clamp(0.0, WORLD_H.to_f32() - 1.0)
             let arm_slot = arm_y.round().to_u64() * WORLD_W + x.round().to_u64()
-            if channel[arm_slot] != 0 { fork_age = 0 } else {
-                c.mark(x, arm_y, radius * 0.6, channel)
+            if channel[arm_slot * 4 + 1] == 7 { fork_age = 0 } else {
+                let arm_vy = vy + side * (fork_age.to_f32() * std.f32.TAU / 110.0).sin() * (16.0 * std.f32.PI / 110.0)
+                c.mark(x, arm_y, radius * 0.6, channel, vx, arm_vy, mut ground)
                 fork_age = (fork_age + 1) % 110
             }
         }
@@ -88,67 +94,62 @@ priv fn trace_spring(cx: f32, cy: f32, channel: [u8]) -> Corridor {
     c
 }
 
-priv fn spring_chunk(e: GardenEngine, slots: [u32], mut chunk: [u8]) {
-    let decoder = Decoder.new(e.layout, e.weights)
-    for i in 0..chunk.len() / 16 {
-        let slot = slots[i].to_u64()
-        let habitat = slot_habitat(e.terrain_override, slot)
-        let rng = Rng.new(flora_hash(slot % WORLD_W, slot / WORLD_W, e.telemetry.total_tokens_decoded))
-        let u = rng.uniform().to_f32()
-        let legal = decoder.generate_plant(habitat, e.masks, INV_TEMP, u, mut rng, true,
-            std.num.max(e.generation, 1u8), mut chunk[i * 16..i * 16 + 16], if e.channel[slot] == 0 { .None } else { .Some(AQUATIC[..]) })
-        assert legal
-        if e.channel[slot] == OPEN_WATER { chunk[i * 16 + 15] = 0 }
-    }
+fn is_open_water(x: u64, y: u64) -> bool {
+    flora_hash(x, y, MODEL_SEED) % 100 < 78
 }
 
-pub fn carve_spring(cx: f32, cy: f32, mut engine: GardenEngine) -> Vec<u8> needs { std.tasks.Tasks } {
-    let c = trace_spring(cx, cy, engine.channel)
-    let count = c.slots.len()
-    for id in c.slots {
-        let slot = id.to_u64()
+pub fn carve_spring(cx: f32, cy: f32, mut e: GardenEngine) -> Vec<u8> {
+    let start = std.perf.now_ns()
+    let corridor = trace_spring(cx, cy, e.terrain_override, mut e.ground_field)
+    let count = corridor.slots.len()
+    let packet = Vec.filled<u8>(16 + count * 20, 0)
+    let decoder = Decoder.new(e.layout, e.weights)
+    let species = flora_species()
+    for i in 0..count {
+        let slot = corridor.slots[i].to_u64()
         let x = slot % WORLD_W
         let y = slot / WORLD_W
-        let habitat = effective_habitat(x, y, engine.telemetry.climate_shift_c, engine.telemetry.canopy_shade, engine.terrain_override)
-        let band = c.bands[slot]
-        if band >= 3 {
-            habitat[1] = 7
+        let at = slot * 16
+        let habitat = effective_habitat(x, y, 0.0, 0, e.terrain_override)
+        if e.garden_buf[at + 15] != 0 {
+            if e.alive_plants > 0 { e.alive_plants -= 1 }
+            if e.terrain_override[slot * 4] == 255 {
+                for k in 0..3u64 { habitat[k] = e.garden_buf[at + k] }
+            }
+        }
+        habitat[1] = std.num.max(corridor.bands[slot], std.num.max(habitat[1], e.garden_buf[at + 1]))
+        if habitat[1] >= 6 { quench(mut e.fire_buf, slot) }
+        if habitat[1] == 7 {
             habitat[3] = 6
-            engine.channel[slot] = if band == 4 && flora_hash(x, y, MODEL_SEED) % 100 < 78 { OPEN_WATER } else { 1 }
-            engine.fire.quench(slot)
-        } else if band == 2 {
-            habitat[1] = 6
+            e.ground_field[slot * 4 + 1] -= std.num.min(e.ground_field[slot * 4 + 1], 12u8)
         } else {
-            habitat[1] = std.num.max(habitat[1], 5u8)
+            habitat[3] = light_for(e.garden_buf, slot, 0)
         }
-        for k in 0..4u64 { engine.terrain_override[slot * 4 + k] = habitat[k] }
-    }
-    let records = Vec.filled<u8>(count * 16, 0)
-    let start = std.perf.now_ns()
-    if count > 512 {
-        let size = (count + 17) / 18
-        std.tasks.par_for_chunks_mut(mut records, size * 16) { idx, mut chunk =>
-            spring_chunk(engine, c.slots.view_of()[idx * size..], mut chunk)
+        for k in 0..4u64 { e.terrain_override[slot * 4 + k] = habitat[k] }
+        let rng = Rng.new(flora_hash(x, y, e.generation.to_u64()))
+        let u = rng.uniform().to_f32()
+        let pool = if habitat[1] == 7 { succession_genera(species, habitat, true) } else {
+            site_genera(species, habitat, [0, if canopy_site(e.garden_buf, slot) { 3 } else { 2 }])
         }
-    } else if count > 0 {
-        spring_chunk(engine, c.slots, mut records)
+        let legal = decoder.generate_plant(habitat, e.masks, INV_TEMP, u, mut rng, true,
+            std.num.max(e.generation, 1u8), mut e.garden_buf.slice_mut(at, at + 16), .Some(pool[..]))
+        assert legal
+        if habitat[1] == 7 && is_open_water(x, y) { e.garden_buf[at + 15] = 0 }
+        if e.garden_buf[at + 15] != 0 { e.alive_plants += 1 }
+        if e.fire_buf[slot * 5 + 4] == 2 {
+            e.fire_buf[slot * 5 + 4] = 3
+            e.fire_buf[slot * 5] = 0
+        }
+        e.parentage_buf[slot] = 0
+        e.pollen_buf[slot * 2] = 0
+        e.pollen_buf[slot * 2 + 1] = 0
+        e.update_habitat(slot)
+        patch_record(mut packet, i, slot, e.garden_buf)
     }
-    engine.record_decode(start, count * 15)
-    let packet = std.bytes.Bytes.with_capacity(16 + count * 20)
-    packet.push_str("BGPT")
-    packet.push_u32_le(count.to_u32())
-    packet.push_u32_le((count * 15).to_u32())
-    packet.push_u32_le(1)
-    for i in 0..count {
-        let g = records.view_of()[i * 16..i * 16 + 16]
-        let slot = c.slots[i].to_u64()
-        if engine.garden_buf[slot * 16 + 15] != 0 { engine.alive_plants -= 1 }
-        if g[15] != 0 { engine.alive_plants += 1 }
-        for k in 0..16u64 { engine.garden_buf[slot * 16 + k] = g[k] }
-        for k in 0..4u64 { engine.habitat_buf[slot * 4 + k] = g[k] }
-        if engine.fire.stage[slot] == 2 { engine.fire.stage[slot] = 3; engine.fire.heat[slot] = 0 }
-        packet.push_u32_le(c.slots[i])
-        packet.push_bytes(g)
-    }
-    std.bytes.Bytes.into_vec(move packet)
+    for id in corridor.slots { refresh_canopy(e.garden_buf, id.to_u64(), mut e.ground_field) }
+    let _ = patch_header(mut packet, count)
+    e.ground_dirty = true
+    e.telemetry.train_ms = 0.0
+    e.record_decode(start, count * 15)
+    packet
 }
