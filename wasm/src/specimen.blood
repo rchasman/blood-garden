@@ -750,6 +750,10 @@ priv fn valid_genome(g: [u8]) -> bool {
 
 @export("bg_format_tape_line")
 pub fn bg_format_tape_line(genome16: [u8], mut out_utf8: [u8]) -> u32 {
+    format_tape_line(genome16, mut out_utf8)
+}
+
+fn format_tape_line(genome16: [u8], mut out_utf8: [u8]) -> u32 {
     if !valid_genome(genome16) { return 0 }
     let taxon = genus(genome16[4])
     let id = closest_species(genome16)

@@ -368,3 +368,126 @@ test "all genus tape glyphs are distinct and printable in fifteen-symbol genomes
         assert count == 15
     }
 }
+
+test "pinch doubles pitch, closes the plate once and suppresses both releases" {
+    let s = [0u8; 512]
+    let ui = [255u8; 4096]
+    let hit = [0.0f32; 3]
+    let frame = [0u8; 304]
+    let p = [0.0f32; 4]
+    let events = [0.0f32; 25]
+    assert bg_ui_state_size() == 4096
+    bg_ui_init(mut ui)
+    for b in ui { assert b == 0 }
+    init_camera(mut s)
+    bg_select_slot(mut s, 100, 0)
+    bg_set_tool(mut s, 1)
+    assert bg_touch_down(mut s, mut ui, -2, 540.0, 360.0) == 0
+    assert bg_touch_down(mut s, mut ui, 0, 640.0, 360.0) == 1
+    assert bg_touch_move(mut s, mut ui, 0, 690.0, 360.0) == 2
+    assert bg_touch_move(mut s, mut ui, 0, 740.0, 360.0) == 2
+    assert bg_touch_move(mut s, mut ui, 0, 740.0, 360.0) == 0
+    assert bg_touch_up(mut s, mut ui, 0, 740.0, 360.0, mut hit) == 0
+    assert bg_touch_up(mut s, mut ui, -2, 540.0, 360.0, mut hit) == 0
+    for i in 0..5 {
+        let _ = bg_tick(mut s, 0.25, i.to_f32(), mut frame, mut p, mut events)
+        assert events[0] == 0.0 && word(frame, 44) == 0
+    }
+    assert word(frame, 40) == 0xffffffff && (get(frame, 8) - 2.8125).abs() < 0.0001
+    for tool in 0..4 {
+        bg_set_tool(mut s, tool.to_u32())
+        assert bg_touch_down(mut s, mut ui, 9, 640.0, 360.0) == 0
+        assert bg_touch_up(mut s, mut ui, 9, 640.0, 360.0, mut hit) == tool.to_u32() + 1
+    }
+}
+
+test "single touch pans and cancellation releases the camera" {
+    let s = [0u8; 512]
+    let ui = [0u8; 4096]
+    let hit = [0.0f32; 3]
+    init_camera(mut s)
+    assert bg_touch_down(mut s, mut ui, 6, 10.0, 10.0) == 0
+    assert bg_touch_move(mut s, mut ui, 6, 15.0, 10.0) == 1
+    bg_touch_cancel(mut s, mut ui, 6)
+    assert bg_pointer_up(mut s, 10.0, 10.0, mut hit) == 0
+    assert bg_touch_down(mut s, mut ui, 6, 10.0, 10.0) == 0
+    assert bg_touch_up(mut s, mut ui, 6, 10.0, 10.0, mut hit) == 1
+}
+
+test "visibility pick uses squared distance from the absolute pixel and row order for ties" {
+    let patch = [0u32; 25]
+    assert bg_pick_nearest(patch, 5, 5, 100, 40, 102, 42) == 0
+    patch[2] = 31
+    patch[16] = 0xf0000001
+    patch[18] = 2
+    assert bg_pick_nearest(patch, 5, 5, 100, 40, 102, 42) == 0xf0000001
+    patch[12] = 66
+    assert bg_pick_nearest(patch, 5, 5, 100, 40, 102, 42) == 66
+    assert bg_pick_nearest(patch, 5, 5, 100, 40, 104, 44) == 2
+}
+
+test "rate rolls off the peak and loss resets independently" {
+    let ui = [0u8; 4096]
+    let out = [0u8; 512]
+    let n = bg_record_rate(mut ui, 100.0, mut out)
+    expect_tape(out, n, "63,1")
+    n = bg_record_rate(mut ui, 50.0, mut out)
+    expect_tape(out, n, "60.3,1 63,8")
+    n = bg_record_loss(mut ui, 4.0, 0, mut out)
+    expect_tape(out, n, "1,2")
+    n = bg_record_loss(mut ui, 2.0, 0, mut out)
+    expect_tape(out, n, "1,2 11.89,22")
+    for i in 0..23 { n = bg_record_rate(mut ui, 50.0, mut out) }
+    let rates = std.text.from_utf8_slice(out[..n.to_u64()])?
+    assert rates.starts_with("1,1 ") && rates.ends_with(" 63,1") && rates.split(" ").len() == 24
+    for i in 0..16 { n = bg_record_loss(mut ui, 1.0, 0, mut out) }
+    let losses = std.text.from_utf8_slice(out[..n.to_u64()])?
+    assert losses.starts_with("1,2 ") && losses.ends_with(" 99,2") && losses.split(" ").len() == 16
+    n = bg_record_loss(mut ui, 3.0, 1, mut out)
+    expect_tape(out, n, "1,2")
+}
+
+test "tape advances past bare soil and scans a new offset after a miss" {
+    let ui = [0u8; 4096]
+    let out = [0u8; 96]
+    let garden = [0u8; 768]
+    let g: [u8; 16] = [2,4,5,6,16,1,4,8,0,4,13,1,9,8,7,255]
+    for i in 0..16 { garden[47 * 16 + i] = g[i] }
+    assert bg_sample_tape(garden, mut ui, mut out) == 0
+    let n = bg_sample_tape(garden, mut ui, mut out)
+    expect_tape(out, n, "2456A14804d1987 · Leucanthemum vulgare")
+    garden[767] = 0
+    assert bg_sample_tape(garden, mut ui, mut out) == 0
+    assert bg_sample_tape(garden[..15], mut ui, mut out) == 0
+}
+
+test "Grow steps terminate and action and flight queues drain in arrival order" {
+    let steps: [u32; 10] = [0, 200, 500, 1000, 2000, 4000, 7000, 11000, 15000, 20000]
+    for i in 0..10 { assert bg_grow_step(i.to_u32()) == steps[i] }
+    assert bg_grow_step(10) == 0xffffffff && bg_grow_step(0xffffffff) == 0xffffffff
+    let ui = [0u8; 4096]
+    let a = [0u32; 4]
+    let f = [0u32; 3]
+    bg_queue_action(mut ui, 1, 13, -1.0, 515.0)
+    bg_queue_action(mut ui, 2, 0, 1024.0, -8.0)
+    bg_queue_flight(mut ui, 10, 4, 21, 42)
+    bg_queue_flight(mut ui, 7, 9, 11, 22)
+    bg_queue_flight(mut ui, 10, 8, 15, 32)
+    assert bg_pop_action(mut ui, mut a) == 1
+    assert a[0] == 1 && a[1] == 13 && a[2] == 0 && a[3] == 511
+    assert bg_pop_action(mut ui, mut a) == 1
+    assert a[0] == 2 && a[1] == 0 && a[2] == 1023 && a[3] == 0
+    assert bg_pop_action(mut ui, mut a) == 0
+    assert bg_pop_flight(mut ui, 6, mut f) == 0
+    assert bg_pop_flight(mut ui, 7, mut f) == 1
+    assert f[0] == 11 && f[1] == 22 && f[2] == 9
+    assert bg_pop_flight(mut ui, 10, mut f) == 1
+    assert f[0] == 21 && f[1] == 42 && f[2] == 4
+    assert bg_pop_flight(mut ui, 11, mut f) == 1
+    assert f[0] == 15 && f[1] == 32 && f[2] == 8
+    assert bg_pop_flight(mut ui, 11, mut f) == 0
+    bg_queue_action(mut ui, 4, 23, 0.0, 0.0)
+    bg_queue_flight(mut ui, 12, 3, 4, 5)
+    bg_clear_queues(mut ui)
+    assert bg_pop_action(mut ui, mut a) == 0 && bg_pop_flight(mut ui, 12, mut f) == 0
+}

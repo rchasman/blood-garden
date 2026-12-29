@@ -1,0 +1,226 @@
+namespace blood_client
+
+const UI_BYTES: u64 = 4096
+const TOUCH_END: u64 = 128
+const PINCHING: u64 = 128
+const PINCH_DIST: u64 = 132
+
+priv fn touch_slot(ui: [u8], id: i32) -> u64 {
+    for i in 0..8 {
+        let at = i * 16
+        if word(ui, at) != 0 && word(ui, at + 4) == id.to_u32() { return at }
+    }
+    TOUCH_END
+}
+
+priv fn touch_pair(ui: [u8]) -> (u64, u64) {
+    let first = TOUCH_END
+    for i in 0..8 {
+        let at = i * 16
+        if word(ui, at) == 0 { continue }
+        if first != TOUCH_END { return (first, at) }
+        first = at
+    }
+    (first, TOUCH_END)
+}
+
+priv fn distance(ui: [u8], a: u64, b: u64) -> f32 {
+    let dx = get(ui, a + 8) - get(ui, b + 8)
+    let dy = get(ui, a + 12) - get(ui, b + 12)
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn touch_down(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32) -> u32 {
+    if touch_slot(ui, id) != TOUCH_END { return 0 }
+    for i in 0..8 {
+        let at = i * 16
+        if word(ui, at) != 0 { continue }
+        put(mut ui, at, 1)
+        put(mut ui, at + 4, id.to_u32())
+        set(mut ui, at + 8, x)
+        set(mut ui, at + 12, y)
+        let pair = touch_pair(ui)
+        if pair.1 == TOUCH_END {
+            pointer_down(mut state, x, y)
+            return 0
+        }
+        put(mut state, DRAG, 0)
+        let dist = distance(ui, pair.0, pair.1)
+        set(mut ui, PINCH_DIST, dist)
+        if word(ui, PINCHING) != 0 { return 0 }
+        put(mut ui, PINCHING, 1)
+        return 1
+    }
+    0
+}
+
+fn touch_move(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32) -> u32 {
+    let at = touch_slot(ui, id)
+    if at == TOUCH_END { return 0 }
+    set(mut ui, at + 8, x)
+    set(mut ui, at + 12, y)
+    if word(ui, PINCHING) == 0 { return pointer_move(mut state, x, y) }
+    let pair = touch_pair(ui)
+    if pair.1 == TOUCH_END { return 0 }
+    let prev = get(ui, PINCH_DIST)
+    let dist = distance(ui, pair.0, pair.1)
+    set(mut ui, PINCH_DIST, dist)
+    if dist > 4.0 && prev > 4.0 {
+        let mx = (get(ui, pair.0 + 8) + get(ui, pair.1 + 8)) * 0.5
+        let my = (get(ui, pair.0 + 12) + get(ui, pair.1 + 12)) * 0.5
+        let delta = -260.0 * (dist / prev).log2()
+        wheel(mut state, delta, 0, mx, my)
+        if delta != 0.0 { return 2 }
+    }
+    0
+}
+
+fn touch_cancel(mut state: [u8], mut ui: [u8], id: i32) {
+    let at = touch_slot(ui, id)
+    if at == TOUCH_END { return }
+    put(mut ui, at, 0)
+    let pair = touch_pair(ui)
+    if pair.0 == TOUCH_END {
+        put(mut state, DRAG, 0)
+        put(mut ui, PINCHING, 0)
+    }
+    let dist = if pair.1 == TOUCH_END { 0.0f32 } else { distance(ui, pair.0, pair.1) }
+    set(mut ui, PINCH_DIST, dist)
+}
+
+fn touch_up(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32, mut hit: [f32]) -> u32 {
+    if touch_slot(ui, id) == TOUCH_END { return 0 }
+    let action = if word(ui, PINCHING) == 0 { pointer_up(mut state, x, y, mut hit) } else { 0u32 }
+    touch_cancel(mut state, mut ui, id)
+    action
+}
+
+fn pick_nearest(patch: [u32], w: u32, h: u32, x0: u32, y0: u32, u: u32, v: u32) -> u32 {
+    let key = 0u32
+    let best = 0i64
+    let width = w.to_u64()
+    if width * h.to_u64() > patch.len() { return 0 }
+    for i in 0..(width * h.to_u64()) {
+        if patch[i] == 0 { continue }
+        let dx = x0.to_i64() + (i % width).to_i64() - u.to_i64()
+        let dy = y0.to_i64() + (i / width).to_i64() - v.to_i64()
+        let d = dx * dx + dy * dy
+        if key == 0 || d < best {
+            best = d
+            key = patch[i]
+        }
+    }
+    key
+}
+
+const TAPE_CURSOR: u64 = 136
+
+fn sample_tape(genomes: [u8], mut ui: [u8], mut out: [u8]) -> u32 {
+    let count = genomes.len() / 16
+    if count == 0 { return 0 }
+    let start = word(ui, TAPE_CURSOR).to_u64() % count
+    let samples = std.num.min(count, 24u64)
+    for i in 0..samples {
+        let slot = (start + i * count / samples) % count
+        let at = slot * 16
+        if genomes[at + 15] == 0 { continue }
+        let n = format_tape_line(genomes[at..at + 16], mut out)
+        if n != 0 {
+            put(mut ui, TAPE_CURSOR, ((slot + 1) % count).to_u32())
+            return n
+        }
+    }
+    put(mut ui, TAPE_CURSOR, ((start + 1) % count).to_u32())
+    0
+}
+
+// Each ring starts with the oldest index and count, then fixed-width records.
+@derive(Copy)
+struct Ring { base: u64, capacity: u64, stride: u64 }
+
+priv fn ring_at(ui: [u8], ring: Ring, index: u64) -> u64 {
+    let slot = (word(ui, ring.base).to_u64() + index) % ring.capacity
+    ring.base + 8 + slot * ring.stride
+}
+
+priv fn ring_count(ui: [u8], ring: Ring) -> u64 { word(ui, ring.base + 4).to_u64() }
+
+priv fn advance(mut ui: [u8], ring: Ring) {
+    let next = (word(ui, ring.base).to_u64() + 1) % ring.capacity
+    put(mut ui, ring.base, next.to_u32())
+}
+
+priv fn append_slot(mut ui: [u8], ring: Ring) -> u64 {
+    let count = ring_count(ui, ring)
+    let at = ring_at(ui, ring, count)
+    if count == ring.capacity { advance(mut ui, ring) } else {
+        put(mut ui, ring.base + 4, (count + 1).to_u32())
+    }
+    at
+}
+
+priv fn coordinate(mut points: str, value: f32) {
+    let scaled = (value * 100.0 + 0.5).to_u64()
+    std.text.push_u64(mut points, scaled / 100)
+    if scaled % 100 == 0 { return }
+    points.push(".")
+    std.text.push_u64(mut points, scaled / 10 % 10)
+    if scaled % 10 != 0 { std.text.push_u64(mut points, scaled % 10) }
+}
+
+const RATES: Ring = Ring { base: 144, capacity: 24, stride: 4 }
+const LOSSES: Ring = Ring { base: 248, capacity: 16, stride: 4 }
+const GROW_STEPS: [u32; 10] = [0, 200, 500, 1000, 2000, 4000, 7000, 11000, 15000, 20000]
+
+fn record_sample(mut ui: [u8], ring: Ring, sample: f32, mut out: [u8]) -> u32 {
+    let at = append_slot(mut ui, ring)
+    set(mut ui, at, sample)
+    let count = ring_count(ui, ring)
+    let high = sample
+    let low = sample
+    for i in 0..count {
+        let value = get(ui, ring_at(ui, ring, i))
+        high = std.num.max(high, value)
+        low = std.num.min(low, value)
+    }
+    let points = ""
+    let span = if high == low { 1.0f32 } else { high - low }
+    let intervals = std.num.max(GROW_STEPS.len(), count) - 1
+    for i in 0..count {
+        if i != 0 { points.push(" ") }
+        let value = get(ui, ring_at(ui, ring, i))
+        if ring.base == RATES.base {
+            coordinate(mut points, 63.0 - (count - 1 - i).to_f32() * 62.0 / 23.0)
+            points.push(",")
+            coordinate(mut points, 15.0 - 14.0 * (value / high))
+        } else {
+            coordinate(mut points, 1.0 + 98.0 * i.to_f32() / intervals.to_f32())
+            points.push(",")
+            coordinate(mut points, 2.0 + 20.0 * ((high - value) / span))
+        }
+    }
+    write_utf8(points, mut out)
+}
+
+const ACTIONS: Ring = Ring { base: 320, capacity: 128, stride: 16 }
+const FLIGHTS: Ring = Ring { base: 2376, capacity: 106, stride: 16 }
+
+fn enqueue(mut ui: [u8], ring: Ring, record: [u32; 4]) {
+    let at = append_slot(mut ui, ring)
+    for i in 0..4 { put(mut ui, at + i * 4, record[i]) }
+}
+
+fn remove_record(mut ui: [u8], ring: Ring, index: u64) {
+    // A later flight can be due before the oldest. Preserve the order of the others.
+    for i in 0..index {
+        let src = ring_at(ui, ring, index - i - 1)
+        let dest = ring_at(ui, ring, index - i)
+        for k in 0..4 {
+            let value = word(ui, src + k * 4)
+            put(mut ui, dest + k * 4, value)
+        }
+    }
+    let count = ring_count(ui, ring)
+    advance(mut ui, ring)
+    put(mut ui, ring.base + 4, (count - 1).to_u32())
+}

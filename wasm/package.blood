@@ -23,6 +23,22 @@ Package {
         "bg_parse_patch",
         "bg_format_specimen",
         "bg_format_specimen_lineage",
-        "bg_format_tape_line"
+        "bg_format_tape_line",
+        "bg_ui_state_size",
+        "bg_ui_init",
+        "bg_touch_down",
+        "bg_touch_move",
+        "bg_touch_up",
+        "bg_touch_cancel",
+        "bg_pick_nearest",
+        "bg_record_rate",
+        "bg_record_loss",
+        "bg_sample_tape",
+        "bg_grow_step",
+        "bg_queue_action",
+        "bg_pop_action",
+        "bg_queue_flight",
+        "bg_pop_flight",
+        "bg_clear_queues"
     ] }
 }

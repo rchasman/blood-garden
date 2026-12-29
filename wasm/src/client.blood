@@ -114,3 +114,97 @@ pub fn bg_tick(mut state: [u8], dt: f32, now_s: f32, mut frame_out: [u8],
                mut placement_out: [f32], mut event_out: [f32]) -> u32 {
     step_frame(mut state, dt, now_s, mut frame_out, mut placement_out, mut event_out)
 }
+
+@export("bg_ui_state_size")
+pub fn bg_ui_state_size() -> u32 { UI_BYTES.to_u32() }
+
+@export("bg_ui_init")
+pub fn bg_ui_init(mut ui: [u8]) { for i in 0..UI_BYTES { ui[i] = 0 } }
+
+@export("bg_touch_down")
+pub fn bg_touch_down(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32) -> u32 {
+    touch_down(mut state, mut ui, id, x, y)
+}
+
+@export("bg_touch_move")
+pub fn bg_touch_move(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32) -> u32 {
+    touch_move(mut state, mut ui, id, x, y)
+}
+
+@export("bg_touch_up")
+pub fn bg_touch_up(mut state: [u8], mut ui: [u8], id: i32, x: f32, y: f32, mut hit_out: [f32]) -> u32 {
+    touch_up(mut state, mut ui, id, x, y, mut hit_out)
+}
+
+@export("bg_touch_cancel")
+pub fn bg_touch_cancel(mut state: [u8], mut ui: [u8], id: i32) {
+    touch_cancel(mut state, mut ui, id)
+}
+
+@export("bg_pick_nearest")
+pub fn bg_pick_nearest(patch: [u32], w: u32, h: u32, x0: u32, y0: u32, u: u32, v: u32) -> u32 {
+    pick_nearest(patch, w, h, x0, y0, u, v)
+}
+
+@export("bg_record_rate")
+pub fn bg_record_rate(mut ui: [u8], rate: f32, mut points_out: [u8]) -> u32 {
+    if rate <= 0.0 { return 0 }
+    record_sample(mut ui, RATES, rate, mut points_out)
+}
+
+@export("bg_record_loss")
+pub fn bg_record_loss(mut ui: [u8], loss: f32, reset: u32, mut points_out: [u8]) -> u32 {
+    if reset != 0 { put(mut ui, LOSSES.base + 4, 0) }
+    record_sample(mut ui, LOSSES, loss, mut points_out)
+}
+
+@export("bg_sample_tape")
+pub fn bg_sample_tape(genomes: [u8], mut ui: [u8], mut line_out: [u8]) -> u32 {
+    sample_tape(genomes, mut ui, mut line_out)
+}
+
+@export("bg_grow_step")
+pub fn bg_grow_step(index: u32) -> u32 {
+    if index.to_u64() >= GROW_STEPS.len() { return NONE }
+    GROW_STEPS[index.to_u64()]
+}
+
+@export("bg_queue_action")
+pub fn bg_queue_action(mut ui: [u8], kind: u32, param: u32, x: f32, y: f32) {
+    let col = std.num.clamp(x, 0.0f32, 1023.0f32).to_u32()
+    let row = std.num.clamp(y, 0.0f32, 511.0f32).to_u32()
+    enqueue(mut ui, ACTIONS, [kind, param, col, row])
+}
+
+@export("bg_pop_action")
+pub fn bg_pop_action(mut ui: [u8], mut out4: [u32]) -> u32 {
+    if ring_count(ui, ACTIONS) == 0 || out4.len() < 4 { return 0 }
+    let at = ring_at(ui, ACTIONS, 0)
+    for i in 0..4 { out4[i] = word(ui, at + i * 4) }
+    remove_record(mut ui, ACTIONS, 0)
+    1
+}
+
+@export("bg_queue_flight")
+pub fn bg_queue_flight(mut ui: [u8], impact_tick: u32, radius: u32, x: u32, y: u32) {
+    enqueue(mut ui, FLIGHTS, [impact_tick, x, y, radius])
+}
+
+@export("bg_pop_flight")
+pub fn bg_pop_flight(mut ui: [u8], current_tick: u32, mut out3: [u32]) -> u32 {
+    if out3.len() < 3 { return 0 }
+    for i in 0..ring_count(ui, FLIGHTS) {
+        let at = ring_at(ui, FLIGHTS, i)
+        if word(ui, at) > current_tick { continue }
+        for k in 0..3 { out3[k] = word(ui, at + 4 + k * 4) }
+        remove_record(mut ui, FLIGHTS, i)
+        return 1
+    }
+    0
+}
+
+@export("bg_clear_queues")
+pub fn bg_clear_queues(mut ui: [u8]) {
+    put(mut ui, ACTIONS.base + 4, 0)
+    put(mut ui, FLIGHTS.base + 4, 0)
+}
