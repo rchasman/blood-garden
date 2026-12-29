@@ -19,12 +19,13 @@ fn rampInk(ramp: u32, tone: f32, threshold: f32) -> u32 {
     let step = min(3u, u32(shade) + select(0u, 1u, fract(shade) > threshold));
     return inks.ramps[ramp][step];
 }
+fn drawSide() -> f32 { return select(treeSide(), 2., frame.rung == 0u); }
 fn canCast() -> bool { return drawSide()>=6. && !studio(); }
 fn winner(p: vec2i) -> u32 {
     if any(p<vec2i(0)) || any(p>=screen) { return 0u; }
     return atomicLoad(&visibility[p.y*screen.x+p.x]);
 }
-fn rootY(slot: u32) -> f32 { return f32(views[slot].origin.y + rootAnchor().y); }
+fn rootY(slot: u32) -> f32 { return f32(views[slot].origin.y + rootAnchorFor(isCanopy(activeGenomes[slot])).y); }
 fn castShadow(foot: vec2f, h0: f32, skip: u32, toLight: vec2f, jitter: f32) -> f32 {
     let step = drawSide()/9.;
     for (var i=0; i<9; i++) {
@@ -265,7 +266,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         return MAT[overviewMat(guild(g),w)][u32(d.y!=0)];
     }
     let seed = hash(slot + 1u);
-    let grain = stipple(d - rootAnchor(), seed);
+    let grain = stipple(d - rootAnchorFor(isCanopy(g)), seed);
     if usedRung != 0u && hit.ink == 0u { return revealPaper(p, litGround(p, light, stipple(worldPx(p),0u))); }
     let neighbour = frame.plateSlot >= 0 && !focused(slot);
     let bloom = unpack2x16unorm(v.pose.z).y;
@@ -377,8 +378,10 @@ fn fireInk(p: vec2i, key: u32, base: u32, grain: f32) -> u32 {
         let scorch = fireState[slot] & 255u;
         if scorch>20u && (views[slot].tile & WOODY)!=0u {
             let heat = smoothstep(20.,210.,f32(scorch));
-            let dna = plantDNA(activeGenomes[slot],slot);
-            let cluster = valueNoise((vec2f(p-views[slot].origin)/drawSide())*13.+f32(dna & 63u));
+            let g = activeGenomes[slot];
+            let dna = plantDNA(g,slot);
+            let offset = p-views[slot].origin-rootAnchorFor(isCanopy(g))+rootAnchorFor(true);
+            let cluster = valueNoise((vec2f(offset)/drawSide())*13.+f32(dna & 63u));
             if heat>0.78*cluster+0.16*grain {
                 ink = select(6u,0u,grain>0.48);
                 if cluster+0.12*grain>heat*0.83 { ink = select(18u,15u,grain<0.28); }

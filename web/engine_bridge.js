@@ -28,17 +28,27 @@ export async function createWasmEngine() {
     throw error;
   }
 
-  async function route(url) {
+  const foreground = [], growth = [];
+  let running = false, springVersion = 0;
+  async function route(url, growing) {
     let result = await sim('route', { url });
     if (result.decode) {
+      if (growing) await drainTools();
       const start = performance.now();
-      const chunks = await Promise.all(decoders.map(call => call('decode', result.decode)));
+      let version, chunks;
+      do {
+        version = springVersion;
+        chunks = await Promise.all(decoders.map(call => call('decode', result.decode)));
+        // The sim is idle during decode. Never settle slices from before a new channel.
+        if (growing) await drainTools();
+      } while (version !== springVersion);
       const decodeMs = performance.now() - start;
       const buffers = chunks.map(chunk => chunk.buffer);
       result = await sim('settle', { buffers, decodeMs, enforce: result.decode.enforce }, buffers);
     }
     if (result.overrides) {
       await Promise.all(decoders.map(call => call('set_static', { overrides: result.overrides })));
+      springVersion++;
     }
     const headers = new Headers(result.headers.trimEnd().split('\n').map(line => {
       const colon = line.indexOf(':');
@@ -49,20 +59,37 @@ export async function createWasmEngine() {
     return { data: result.data, headers };
   }
 
-  let pending = Promise.resolve();
+  async function drainTools() {
+    // A new session must initialize before its tools can change the world.
+    while (foreground[0]?.interactive) await foreground.shift().run();
+  }
+  async function drain() {
+    while (foreground.length || growth.length) {
+      const next = foreground.shift() ?? growth.shift();
+      await next.run();
+    }
+    running = false;
+  }
   function post(url, signal) {
-    const task = pending.then(() => {
-      signal?.throwIfAborted();
-      return route(url);
-    });
-    // Abort the caller immediately, but drain in-flight worker replies before dispatching again.
-    pending = task.then(() => {}, () => {});
-    if (!signal) return task;
+    const path = url.split('?')[0];
+    const interactive = ['/api/spring', '/api/fire/ignite', '/api/fire/step'].includes(path);
+    const growing = path === '/api/grow/step';
+    const queue = growing ? growth : foreground;
     return new Promise((resolve, reject) => {
       const abort = () => reject(signal.reason);
-      if (signal.aborted) return abort();
-      signal.addEventListener('abort', abort, { once: true });
-      task.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+      if (signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      async function run() {
+        try {
+          if (!signal?.aborted) resolve(await route(url, growing));
+        } catch (error) { reject(error); }
+        finally { signal?.removeEventListener('abort', abort); }
+      }
+      queue.push({ interactive, run });
+      if (!running) {
+        running = true;
+        queueMicrotask(drain);
+      }
     });
   }
   function destroy() {

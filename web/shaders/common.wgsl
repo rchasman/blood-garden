@@ -14,7 +14,8 @@ struct View { origin: vec2i, tile: u32, growth: f32, pose: vec4u }
 struct Jobs {
     visibleCount: atomic<u32>, missCount: atomic<u32>, recruitedTotal: atomic<u32>,
     left: atomic<u32>, top: atomic<u32>, right: atomic<u32>, bottom: atomic<u32>,
-    visible: array<u32, 524288>, misses: array<u32, 524288>,
+    canopyCount: atomic<u32>,
+    visible: array<u32, 524288>, misses: array<u32, 524288>, canopy: array<u32, 65536>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read_write> activeGenomes: array<vec4u>;
@@ -57,11 +58,14 @@ fn openness(g: vec4u, slot: u32) -> f32 {
 const TAG_BASE = array<u32, 7>(0u, 0u, 524288u, 655360u, 688128u, 696320u, 698368u);
 fn bakeRung() -> u32 { return max(1u, frame.rung); }
 fn plateSide(v: View) -> u32 { return 2u << (v.tile >> 24u); }
-fn drawSide() -> f32 { return select(4.8 * frame.pitch, 2., frame.rung == 0u); }
-fn drawBox() -> i32 { return 2 * i32(ceil(0.5 * drawSide() - 0.001)); }
-fn rootAnchor() -> vec2i {
-    let box = drawBox();
-    let rootPad = select(i32(round(drawSide()*3./128.)),1,frame.rung==0u);
+fn smallSide() -> f32 { return 1.9 * frame.pitch; }
+fn treeSide() -> f32 { return 4.8 * frame.pitch; }
+fn smallBox() -> i32 { return 2 * i32(ceil(0.5 * smallSide() - 0.001)); }
+fn treeBox() -> i32 { return 2 * i32(ceil(0.5 * treeSide() - 0.001)); }
+fn rootAnchorFor(tree: bool) -> vec2i {
+    if frame.rung == 0u { return vec2i(1); }
+    let box = select(smallBox(),treeBox(),tree);
+    let rootPad = i32(round(select(smallSide(),treeSide(),tree)*3./128.));
     return vec2i(box/2,box-rootPad);
 }
 const TREE = 1u;
@@ -241,17 +245,14 @@ fn calyxInk(bx: f32, by: f32, open: f32) -> u32 {
     }
     return 0u;
 }
-fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist: f32) -> u32 {
-    let dx = delta.x/max(0.05,scale*flare)-0.14*twist*delta.y/max(1.,scale*24.);
-    return loadPlate(v,apex+vec2f(dx,delta.y/scale));
-}
 // xy is the plate position, z the texel footprint of one screen pixel.
 fn sourceAt(slot: u32, v: View, d: vec2i) -> vec3f {
     let s = f32(plateSide(v));
-    let side = frame.pitch * plantScale(activeGenomes[slot]);
+    let g = activeGenomes[slot];
+    let side = frame.pitch * plantScale(g);
     let k = s/side;
     let root = vec2f(0.5,125./128.)*s;
-    return vec3f(root+(vec2f(d-rootAnchor())+0.5)*k,k);
+    return vec3f(root+(vec2f(d-rootAnchorFor(isCanopy(g)))+0.5)*k,k);
 }
 
 // Compare at the same UNORM16 precision as the packed wither clock.

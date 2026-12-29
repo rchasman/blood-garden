@@ -10,7 +10,7 @@ const message = (text, duration) => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=8');
+  const response = await fetch('/blood_client.wasm?v=9');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -112,13 +112,17 @@ async function boot() {
   // Bind the completed upload atomically. Partial and cancelled rows stay invisible.
   const checkpoints = [buffer('pendingGenomes', COUNT * 16), buffer('stagedGenomes', COUNT * 16)];
   let published = 0;
-  const jobs = buffer('Jobs', 28 + COUNT * 8);
+  const jobs = buffer('Jobs', 32 + COUNT * 8 + 65536 * 4);
   const tags = buffer('Atlas tags', 698880 * 8);
-  const prepared = buffer('Prepared dispatches', 24);
-  const indirect = buffer('Dispatches', 36, B.COPY_DST | B.INDIRECT);
+  const prepared = buffer('Prepared dispatches', 48);
+  const indirect = buffer('Dispatches', prepared.size, B.COPY_DST | B.INDIRECT);
   const atlas = texture('Material plates', [4096, 2048, 6], 'r32uint', '2d-array');
   const visibility = buffer('Visibility', WIDTH * HEIGHT * 4);
   const fire = buffer('fireState', COUNT * 4);
+  const patchCapacity = 28000;
+  const patchSlotsGpu = buffer('patchSlots', patchCapacity * 4);
+  const patchGenomesGpu = buffer('patchGenomes', patchCapacity * 16);
+  const scatterMeta = buffer('scatterMeta', 16, uniform);
   const groundField = buffer('groundField', COUNT * 4);
   const faunaGpu = buffer('fauna', 4096 * 32), seedsGpu = buffer('seeds', 4096 * 32);
   const ecoUniform = buffer('ecoUniform', 16, uniform);
@@ -134,7 +138,8 @@ async function boot() {
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
     buffer('Views', COUNT * 32), jobs, tags, prepared, atlas, atlas, visibility,
-    noise, inks, resolved, fire, buffer('springState', (COUNT + 1) * 8), groundField];
+    noise, inks, resolved, fire, buffer('springState', (COUNT + 1) * 8), groundField,
+    patchSlotsGpu, patchGenomesGpu, scatterMeta, ...checkpoints];
   const write = (target, ptr, size, offset = 0) =>
     device.queue.writeBuffer(target, offset, wasm.memory.buffer, ptr, size);
   write(inks, paletteRgba, 512);
@@ -160,6 +165,8 @@ async function boot() {
     compute(5, modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
     compute(6, modules.splat_vis, 'splatOverview', [0,4,5,10]),
     compute(7, modules.splat_vis, 'splatTiles', [0,1,4,5,9,10]),
+    compute('canopy', modules.splat_vis, 'splatCanopy', [0,1,4,5,9,10]),
+    compute('scatter', modules.splat_vis, 'scatterPatch', [1,17,18,19,20,21]),
     compute(8, modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,16]),
     compute(9, modules.fauna_seeds, 'faunaSeeds', [0,1,2,3,4], faunaGroup),
   ]);
@@ -196,18 +203,13 @@ async function boot() {
     const encoder = device.createCommandEncoder();
     const n = wasm.bg_gpu_plan_frame(...state, frameOut, frameLen, cmdOut, 64);
     const commands = words(cmdOut, n * 4);
-    let overviewArgs;
     for (let i = 0; i < commands.length; i += 4) {
       const [op, a, b, c] = commands.subarray(i, i + 4);
       switch (op) {
-        case 1: encoder.clearBuffer(jobs, a, b); break;
+        case 1: encoder.clearBuffer(jobs, 0, 32); break;
         case 2: encoder.clearBuffer(visibility); break;
         case 3: case 4: case 5: case 6: case 7: case 8: case 9: {
-          // prepareDispatch writes only bake and tiles. Overview uses the full-grid dimensions.
-          if (op === 3) overviewArgs = cmdOut + (i + 1) * 4;
-          if (op === 5) encoder.copyBufferToBuffer(prepared, 0, indirect, a, 12);
-          if (op === 6) write(indirect, overviewArgs, 12, a);
-          if (op === 7) encoder.copyBufferToBuffer(prepared, 12, indirect, a, 12);
+          if (op === 5) encoder.copyBufferToBuffer(prepared, 0, indirect, 0, prepared.size);
           const { pipeline, groups, label } = passes[op];
           const pass = encoder.beginComputePass({ label });
           pass.setPipeline(pipeline);
@@ -216,6 +218,11 @@ async function boot() {
           if (op === 3) pass.dispatchWorkgroups(a / 2, b, c);
           else if (op >= 5 && op <= 7) pass.dispatchWorkgroupsIndirect(indirect, a);
           else pass.dispatchWorkgroups(a, b, c);
+          if (op === 7) {
+            pass.setPipeline(passes.canopy.pipeline);
+            pass.setBindGroup(0, passes.canopy.groups[0]);
+            pass.dispatchWorkgroupsIndirect(indirect, 36);
+          }
           pass.end();
           break;
         }
@@ -327,7 +334,7 @@ async function boot() {
     fade = setTimeout(() => $('tape').classList.remove('live'), 1400);
   }
 
-  let stream, debounce, upload, wave;
+  let stream, debounce, upload, wave, prefetched;
   let session = new AbortController(), pending = Promise.resolve();
   let living = false, available = true, ready = false, burning = false;
   let seeded = false;
@@ -356,7 +363,7 @@ async function boot() {
     stream?.abort();
     upload?.reject(stream.signal.reason);
     wave?.reject(stream.signal.reason);
-    upload = wave = null;
+    upload = wave = prefetched = null;
     wasm.bg_set_uploading(...state, 0);
     pace();
     $('turbo').setAttribute('aria-pressed', 'false');
@@ -448,7 +455,13 @@ async function boot() {
           break;
         }
         const url = `/api/grow/step?steps=${next - id}&final=${Number(next === total)}`;
-        [current] = await Promise.all([post(url, signal), display]);
+        const nextGarden = post(url, signal).then(garden => {
+          signal.throwIfAborted();
+          prefetched = garden.data;
+          return garden;
+        });
+        [current] = await Promise.all([nextGarden, display]);
+        prefetched = null;
       }
       signal.throwIfAborted();
       ready = true;
@@ -467,14 +480,38 @@ async function boot() {
   function uploadFire(min, max) {
     if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
   }
+  // Keep not-yet-uploaded rows and the checkpoint waiting behind a wave in sync with the GPU.
+  function patchSource(data, count) {
+    const dst = new Uint32Array(data), slots = words(patchSlots, count), src = words(patchGenomes, count * 4);
+    for (let i = 0; i < count; i++) {
+      const at = slots[i] * 4;
+      dst[at] = src[i * 4];
+      dst[at + 1] = src[i * 4 + 1];
+      dst[at + 2] = src[i * 4 + 2];
+      dst[at + 3] = src[i * 4 + 3];
+    }
+  }
   function publishPatch(count, headers, mode) {
+    if (count > patchCapacity) throw new Error('Garden patch exceeds GPU capacity');
     if (mode !== undefined && wasm.bg_apply_patch_flags(patchSlots, count, count, mode, fireState, COUNT, dirtyOut, 2)) {
       uploadFire(...words(dirtyOut, 2));
     }
-    for (const [i, slot] of words(patchSlots, count).entries()) {
-      write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
+    if (count) {
+      if (upload) patchSource(upload.data, count);
+      if (prefetched) patchSource(prefetched, count);
+      write(patchSlotsGpu, patchSlots, count * 4);
+      write(patchGenomesGpu, patchGenomes, count * 16);
+      device.queue.writeBuffer(scatterMeta, 0, new Uint32Array([count, Number(mode === 1), published, Number(!!upload)]));
+      const encoder = device.createCommandEncoder();
+      const { label, pipeline, groups } = passes.scatter;
+      const pass = encoder.beginComputePass({ label });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, groups[0]);
+      pass.dispatchWorkgroups(Math.ceil(count / 64));
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      tape(patchGenomes, count * 16);
     }
-    if (count) tape(patchGenomes, count * 16);
     updateReadings(headers);
   }
   async function fireUpdate(url, signal) {
@@ -499,11 +536,7 @@ async function boot() {
   }
   async function spring(x, y, signal) {
     const { data, headers } = await post(`/api/spring?x=${x}&y=${y}`, signal);
-    const count = parsePatch(data);
-    // Remove old plants immediately. Generation zero stays bare; banks recruit at growth zero.
-    const empty = new Uint32Array(4);
-    for (const slot of words(patchSlots, count)) device.queue.writeBuffer(active, slot * 16, empty);
-    publishPatch(count, headers, 1);
+    publishPatch(parsePatch(data), headers, 1);
   }
   function breed(x, y, radius) {
     closePlate();
@@ -515,6 +548,16 @@ async function boot() {
     });
   }
 
+  async function replaceGarden(url, signal) {
+    // Serialize the response, but let tools run while the new checkpoint uploads.
+    const { display } = await enqueue(async () => {
+      const garden = await post(url, signal);
+      signal.throwIfAborted();
+      clearFire();
+      return { display: queueGenomes(garden, signal) };
+    }, signal);
+    await display;
+  }
   function applyEvent(kind, param, x, y) {
     if (kind === 1) {
       // Quantize the 0.26 s orb flight to the same clock for live and replayed throws.
@@ -531,11 +574,7 @@ async function boot() {
       modes[param].checked = true;
       conditions.set('mode', modes[param].value);
     }
-    return runStream(signal => enqueue(async () => {
-      const garden = await post(`/api/evolve?${conditions}&retrain=${Number(kind === 5)}`, signal);
-      clearFire();
-      await queueGenomes(garden, signal);
-    }, signal));
+    return runStream(signal => replaceGarden(`/api/evolve?${conditions}&retrain=${Number(kind === 5)}`, signal));
   }
   async function ecosystem(signal) {
     const f = floats(frameOut, frameLen / 4), pitch = f[2];
@@ -555,20 +594,11 @@ async function boot() {
     lastEcoTime = performance.now();
     living = true;
   }
-  async function dispatchEvents(signal) {
-    while (wasm.bg_pop_action(...earlyActions, queueOut, 4) ||
-           (ready && wasm.bg_pop_action(...uiState, queueOut, 4))) {
+  async function simulate(signal, flags) {
+    while (ready && wasm.bg_pop_action(...uiState, queueOut, 4)) {
       await applyEvent(...words(queueOut, 4));
       signal.throwIfAborted();
     }
-    while (wasm.bg_pop_flight(...uiState, words(clockOut, 1)[0], queueOut, 3)) {
-      await ignite(...words(queueOut, 3));
-      signal.throwIfAborted();
-    }
-  }
-  async function simulate(signal, flags) {
-    await dispatchEvents(signal);
-    signal.throwIfAborted();
     if (!shouldRun()) return;
     await enqueue(async () => {
       if ((flags & 2) && burning) await fireUpdate(`/api/fire/step?dt=0.05&windX=${1.1*wind()}&windY=${0.18*wind()}`, signal);
@@ -576,9 +606,12 @@ async function boot() {
     }, signal);
   }
   function advance(time) {
-    if ((!seeded && !ready) || simBusy) return;
+    if (!seeded) return;
     const flags = wasm.bg_sim_clock(...uiState, time, 0, clockOut, 2);
-    if (!flags) return;
+    // Tool input follows the frame clock, independent of uploads and turnover waves.
+    while (wasm.bg_pop_action(...earlyActions, queueOut, 4)) applyEvent(...words(queueOut, 4));
+    while (wasm.bg_pop_flight(...uiState, words(clockOut, 1)[0], queueOut, 3)) ignite(...words(queueOut, 3));
+    if (!flags || simBusy) return;
     simBusy = true;
     const { signal } = session;
     simulate(signal, flags).catch(error => {
@@ -634,7 +667,7 @@ async function boot() {
     } else if (action >= 2 && action <= 4) {
       const [x, y, radius] = floats(hitOut, 3);
       // Spring and Fireball can bypass Breed and changes that restart training.
-      const queue = !ready && action !== 4 ? earlyActions : uiState;
+      const queue = action === 4 ? uiState : earlyActions;
       wasm.bg_queue_action(...queue, action - 1, action === 3 ? 0 : Math.round(radius), x, y);
     }
   }
@@ -681,11 +714,7 @@ async function boot() {
     if ($('turbo').ariaPressed === 'true') return cancel();
     runStream(async signal => {
       $('turbo').ariaPressed = 'true';
-      while (!signal.aborted) await enqueue(async () => {
-        const garden = await post('/api/burst', signal);
-        clearFire();
-        await queueGenomes(garden, signal);
-      }, signal);
+      while (!signal.aborted) await replaceGarden('/api/burst', signal);
     });
   };
   ecology.onchange = ({ target }) => {

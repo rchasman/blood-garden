@@ -115,9 +115,11 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     if old==0u || (snap && changed) { springState[slot] = vec2f(0.); }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     let center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);
-    let origin = center - rootAnchor();
+    let tree = isCanopy(g);
+    let origin = center - rootAnchorFor(tree);
+    let box = select(select(smallBox(),treeBox(),tree),2,frame.rung==0u);
     let pad = vec2i(select(16,0,frame.rung==0u),0);
-    if (any(origin >= screen + pad) || any(origin + vec2i(drawBox()) <= -pad)) { return; }
+    if (any(origin >= screen + pad) || any(origin + vec2i(box) <= -pad)) { return; }
     let wither = select(0.,state.age/lifecycle(g).z,(state.flags & 2u)!=0u);
     if frame.rung==0u && wither>0.72 && wither>=0.72+0.26*dna01(plantDNA(g,slot),91u) { return; }
     let want = bakeRung();
@@ -156,7 +158,6 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     let g01 = select(state.growth,1.,focused(slot));
-    let tree = isCanopy(g);
     let woody = tree || isShrub(g);
     let tile = tileIndex(usedRung,cell) | select(0u,WOODY,woody) | (select(usedRung,0u,frame.rung==0u) << 24u);
     var apex = vec2f(0.);
@@ -179,18 +180,27 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
                      pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));
     views[slot] = View(origin,tile,g01,pose);
-    jobs.visible[atomicAdd(&jobs.visibleCount,1u)] = slot;
+    if tree && frame.rung != 0u {
+        jobs.canopy[atomicAdd(&jobs.canopyCount,1u)] = slot;
+    } else {
+        jobs.visible[atomicAdd(&jobs.visibleCount,1u)] = slot;
+    }
+}
+
+fn tileDispatch(offset: u32, count: u32, box: u32) {
+    dispatches[offset] = 256u;
+    dispatches[offset+1u] = (count * box * box + 16383u) / 16384u;
+    dispatches[offset+2u] = 1u;
 }
 
 @compute @workgroup_size(1)
 fn prepareDispatch() {
     springState[CURSOR] = frame.pointer*vec2f(screen);
-    let bakeSide = 2u << bakeRung();
-    let box = u32(drawBox());
-    dispatches[0] = 256u;
-    dispatches[1] = (min(atomicLoad(&jobs.missCount),frame.bakeCap) * bakeSide * bakeSide + 16383u) / 16384u;
-    dispatches[2] = 1u;
-    dispatches[3] = 256u;
-    dispatches[4] = (atomicLoad(&jobs.visibleCount) * box * box + 16383u) / 16384u;
+    let visible = atomicLoad(&jobs.visibleCount);
+    tileDispatch(0u,min(atomicLoad(&jobs.missCount),frame.bakeCap),2u << bakeRung());
+    dispatches[3] = (visible + 63u) / 64u;
+    dispatches[4] = 1u;
     dispatches[5] = 1u;
+    tileDispatch(6u,visible,u32(smallBox()));
+    tileDispatch(9u,atomicLoad(&jobs.canopyCount),u32(treeBox()));
 }

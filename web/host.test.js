@@ -262,6 +262,38 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   destroy();
 }, 30000);
 
+test('early Spring takes priority over growth and keeps the channel open through later checkpoints', async () => {
+  const { createWasmEngine } = await import('./engine_bridge.js');
+  const { post, destroy } = await createWasmEngine();
+  try {
+    const initial = post('/api/grow/start?mode=wetland_surge&seed=1051');
+    const channel = [];
+    function checkChannel(garden) {
+      const records = new Uint8Array(garden.data);
+      expect(channel.find(slot => records[slot * 16 + 1] !== 7 || records[slot * 16 + 15] !== 0)).toBeUndefined();
+    }
+    for (const [steps, x, y] of [[200,512,256], [300,790,410]]) {
+      const growth = post(`/api/grow/step?steps=${steps}&final=0`);
+      // Queue the first Spring alongside growth and the second after dispatch.
+      if (steps === 300) await Promise.resolve();
+      const spring = post(`/api/spring?x=${x}&y=${y}`);
+      const first = await Promise.race([growth, spring]);
+      const soil = new Uint8Array((await initial).data);
+      const patch = new DataView(first.data);
+      expect(patch.getUint32(0, true)).toBe(0x54504742);
+      if (steps === 200) expect(first.headers.get('X-Step')).toBe('0');
+      const before = channel.length;
+      for (let i = 0; i < patch.getUint32(4, true); i++) {
+        const at = 16 + 20 * i, slot = patch.getUint32(at, true);
+        if (soil[slot * 16 + 1] < 6 && patch.getUint8(at + 5) === 7 && patch.getUint8(at + 19) === 0) channel.push(slot);
+      }
+      expect(channel.length - before).toBeGreaterThan(100);
+      checkChannel(await growth);
+    }
+    checkChannel(await post('/api/grow/step?steps=500&final=1'));
+  } finally { destroy(); }
+}, 30000);
+
 async function shaderSources() {
   const names = ['common', 'cull_recruit', 'bake_atlas', 'splat_vis', 'resolve_dither', 'fauna_seeds', 'blit'];
   return Object.fromEntries(await Promise.all(names.map(async name =>
@@ -352,9 +384,9 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     ];
     const stripBytes = 1280*64*4;
     const cells = 1024*32;
-    const buffers = [buf(304,B.UNIFORM),buf(2048),buf(cells*16),buf(2048),buf(4096),buf(28+524288*8),
-      buf(698880*8),null,atlas,atlas,buf(screenBytes),buf(16384,B.UNIFORM),buf(640,B.UNIFORM),
-      buf(sampleBytes),buf(512),buf(524289*8),buf(524288*4)];
+    const buffers = [buf(304,B.UNIFORM),buf(2048),buf(cells*16),buf(2048),buf(4096),buf(32+524288*8+65536*4),
+      buf(698880*8),buf(48,B.STORAGE|B.INDIRECT),atlas,atlas,buf(screenBytes),buf(16384,B.UNIFORM),buf(640,B.UNIFORM),
+      buf(sampleBytes),buf(512),buf(524289*8),buf(524288*4),buf(28000*4),buf(28000*16),buf(16,B.UNIFORM),buf(2048),buf(2048)];
     const frame = new Uint32Array(76);
     const f = new Float32Array(frame.buffer);
     f[2] = 1;
@@ -377,17 +409,20 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
         ({ binding, resource: buffers[binding] === atlas ? atlas : { buffer: buffers[binding] } })) });
       return (x,y=1,z=1) => {
         const encoder = device.createCommandEncoder();
+        if (entryPoint === 'cullRecruit') encoder.clearBuffer(buffers[5],0,32);
         const compute = encoder.beginComputePass();
         compute.setPipeline(pipeline);
         compute.setBindGroup(0, group);
-        compute.dispatchWorkgroups(x,y,z);
+        if (entryPoint.startsWith('splat')) compute.dispatchWorkgroupsIndirect(buffers[7],x);
+        else compute.dispatchWorkgroups(x,y,z);
         compute.end();
         device.queue.submit([encoder.finish()]);
       };
     }
     const landscapeBytes = plants.length*16*16*4;
     const sceneBytes = (scenes.length*3+overviewSteps.length*2+2)*screenBytes;
-    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+habitats.length*stripBytes+112*4,
+    const patchBytes = 6*buffers[1].size;
+    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+habitats.length*stripBytes+112*4+patchBytes+32,
       usage: B.MAP_READ | B.COPY_DST });
     let offset = 0;
     function capture(index, size = buffers[index].size) {
@@ -419,6 +454,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
         resolved[id.z*16384u+id.y*128u+id.x] = (hit.ink & 0xffffffu) | (material << 24u);
       }`, 'sample', [1,4,9,13]);
     cull(1);
+    const jobs = capture(5,32);
     bake(256,plants.length);
     sample(16,16,plants.length*wilts.length);
     const platesAtSteps = capture(13);
@@ -435,16 +471,17 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     const arrange = pass(`@compute @workgroup_size(${plants.length})
       fn arrange(@builtin(global_invocation_id) id: vec3u) {
         let centre = vec2i(80+160*i32(id.x%8u),140+175*i32(id.x/8u));
-        views[id.x].origin = centre-rootAnchor();
+        views[id.x].origin = centre-rootAnchorFor(isCanopy(activeGenomes[id.x]));
         views[id.x].pose.w = pack2x16unorm(vec2f(frame.waveAge,0.82));
         views[id.x].pose.z = pack2x16unorm(vec2f(1.));
-      }`, 'arrange', [0,4]);
+      }`, 'arrange', [0,1,4]);
+    const prepare = pass(sources.cull_recruit,'prepareDispatch',[0,5,7,15]);
     const splat = pass(sources.splat_vis,'splatTiles',[0,1,4,5,9,10]);
+    const canopy = pass(sources.splat_vis,'splatCanopy',[0,1,4,5,9,10]);
     const resolve = pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,16]);
     const screens = scenes.map(scene => {
       if (scene === 'fire') {
         write(14,new Uint32Array(woody.length).fill(230));
-        write(5,new Uint32Array(2));
         f[2] = 1;
         write(0,frame);
         cull(1);
@@ -454,7 +491,9 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       write(0,frame);
       write(10,new Uint32Array(screenBytes/4));
       arrange(1);
-      splat(256,Math.ceil(plants.length*110*110/16384));
+      prepare(1);
+      splat(24);
+      canopy(36);
       const before = capture(10);
       resolve(160,90);
       return { before, after: capture(10), ink: capture(13,screenBytes) };
@@ -506,7 +545,6 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     frame[8] = 3;
     frame[68] = 2;
     write(0,frame);
-    write(5,new Uint32Array(2));
     cull(1);
     bake(256,1);
     const landscape = pass(`@compute @workgroup_size(8,8)
@@ -527,10 +565,10 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
         state[4*i+3] = 259;
       }
       write(3,state);
-      write(5,new Uint32Array(2));
       write(10,new Uint32Array(screenBytes/4));
       cull(1);
-      overview(1);
+      prepare(1);
+      overview(12);
       resolve(160,90);
       return { visible: capture(10), ink: capture(13,screenBytes) };
     });
@@ -555,11 +593,38 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       resolve(160,8);
       return capture(13,stripBytes);
     });
+    const scatter = pass(sources.splat_vis,'scatterPatch',[1,17,18,19,20,21]);
+    const scattered = (clear, published, uploading) => {
+      write(19,new Uint32Array([2,clear,published,uploading]));
+      scatter(1);
+      return [capture(1),capture(20),capture(21)];
+    };
+    write(1,new Uint32Array(512).fill(1));
+    write(17,new Uint32Array([127,3,4]));
+    write(18,new Uint32Array([2,3,4,5,6,7,8,9,10,11,12,13]));
+    const breed = scattered(0,1,0);
+    write(18,new Uint32Array([14,15,16,17,18,19,20,21]));
+    const spring = scattered(1,0,1);
     await stage.mapAsync(GPUMapMode.READ);
     const readback = stage.getMappedRange().slice(0);
     stage.destroy();
     const validation = await device.popErrorScope();
     assert.equal(validation,null,validation?.message);
+    assert.equal(jobs()[0],plants.length-trees.length,'non-canopy splats');
+    assert.equal(jobs()[7],trees.length,'canopy splats');
+    const patched = new Uint32Array(512);
+    patched.set([2,3,4,5],127*4);
+    patched.set([6,7,8,9],3*4);
+    const active = new Uint32Array(512).fill(1);
+    assert.deepEqual(breed[0](),active);
+    assert.deepEqual(breed[1](),new Uint32Array(512));
+    assert.deepEqual(breed[2](),patched);
+    patched.set([14,15,16,17],127*4);
+    patched.set([18,19,20,21],3*4);
+    active.fill(0,127*4).fill(0,3*4,4*4);
+    assert.deepEqual(spring[0](),active);
+    assert.deepEqual(spring[1](),patched);
+    assert.deepEqual(spring[2](),patched);
     for (const [i, read] of floors.entries()) {
       const { name, groundInk } = habitats[i];
       const inks = new Set(read());
