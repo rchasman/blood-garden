@@ -10,7 +10,7 @@ const message = (text, duration) => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=7');
+  const response = await fetch('/blood_client.wasm?v=8');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -86,6 +86,8 @@ async function boot() {
   const eventLen = 25, eventOut = alloc(eventLen * 4);
   const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
   const fireState = alloc(COUNT * 4), patchSlots = alloc(COUNT * 4), patchGenomes = alloc(COUNT * 16);
+  const cmdOut = alloc(64 * 4), dirtyOut = alloc(8), clockOut = alloc(8);
+  const chunkOut = alloc(8), waveOut = alloc(8), readingsOut = alloc(256);
   const patchSummary = alloc(12), tapeOut = alloc(96);
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
@@ -107,7 +109,8 @@ async function boot() {
   let published = 0;
   const jobs = buffer('Jobs', 28 + COUNT * 8);
   const tags = buffer('Atlas tags', 698880 * 8);
-  const indirect = buffer('Dispatches', 24, B.STORAGE | B.INDIRECT);
+  const prepared = buffer('Prepared dispatches', 24);
+  const indirect = buffer('Dispatches', 36, B.COPY_DST | B.INDIRECT);
   const atlas = texture('Material plates', [4096, 2048, 6], 'r32uint', '2d-array');
   const visibility = buffer('Visibility', WIDTH * HEIGHT * 4);
   const fire = buffer('fireState', COUNT * 4);
@@ -115,7 +118,8 @@ async function boot() {
   const faunaGpu = buffer('fauna', 4096 * 32), seedsGpu = buffer('seeds', 4096 * 32);
   const ecoUniform = buffer('ecoUniform', 16, uniform);
   const ecoFrame = new Float32Array(4);
-  const defaultGround = new Uint32Array(COUNT).fill(0x80808007);
+  const defaultGroundPtr = alloc(COUNT * 4);
+  wasm.bg_fill_default_ground(defaultGroundPtr, COUNT);
   const noise = buffer('Stipple', 4096 * 4, uniform);
   const inks = buffer('Inks', 640, uniform);
   const resolved = buffer('Virtual canvas', WIDTH * HEIGHT * 4);
@@ -124,7 +128,7 @@ async function boot() {
   // Binding numbers mirror common.wgsl. Each auto layout sees just the
   // resources statically referenced by that particular entry point.
   const bindings = [frame, active, checkpoints[0], buffer('plantState', COUNT * 16),
-    buffer('Views', COUNT * 32), jobs, tags, indirect, atlas, atlas, visibility,
+    buffer('Views', COUNT * 32), jobs, tags, prepared, atlas, atlas, visibility,
     noise, inks, resolved, fire, buffer('springState', (COUNT + 1) * 8), groundField];
   const write = (target, ptr, size, offset = 0) =>
     device.queue.writeBuffer(target, offset, wasm.memory.buffer, ptr, size);
@@ -133,7 +137,7 @@ async function boot() {
   write(noise, noiseOut, 16384);
 
   const passes = {};
-  async function compute(module, entryPoint, indices, resources = bindings) {
+  async function compute(op, module, entryPoint, indices, resources = bindings) {
     const pipeline = await device.createComputePipelineAsync({ label: entryPoint, layout: 'auto',
       compute: { module, entryPoint } });
     const bind = checkpoint => device.createBindGroup({ label: entryPoint, layout: pipeline.getBindGroupLayout(0),
@@ -142,17 +146,17 @@ async function boot() {
         return { binding, resource: b === atlas ? b : { buffer: b } };
       }) });
     const groups = resources === bindings && indices.includes(2) ? checkpoints.map(bind) : [bind()];
-    passes[entryPoint] = { pipeline, groups };
+    passes[op] = { pipeline, groups, label: entryPoint };
   }
   device.pushErrorScope('validation');
   await Promise.all([
-    compute(modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15]),
-    compute(modules.cull_recruit, 'prepareDispatch', [0,5,7,15]),
-    compute(modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
-    compute(modules.splat_vis, 'splatOverview', [0,4,5,10]),
-    compute(modules.splat_vis, 'splatTiles', [0,1,4,5,9,10]),
-    compute(modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,16]),
-    compute(modules.fauna_seeds, 'faunaSeeds', [0,1,2,3,4], faunaGroup),
+    compute(3, modules.cull_recruit, 'cullRecruit', [0,1,2,3,4,5,6,14,15]),
+    compute(4, modules.cull_recruit, 'prepareDispatch', [0,5,7,15]),
+    compute(5, modules.bake_atlas, 'bakeAtlas', [0,1,4,5,8]),
+    compute(6, modules.splat_vis, 'splatOverview', [0,4,5,10]),
+    compute(7, modules.splat_vis, 'splatTiles', [0,1,4,5,9,10]),
+    compute(8, modules.resolve_dither, 'resolveDither', [0,1,2,4,5,9,10,11,12,13,14,16]),
+    compute(9, modules.fauna_seeds, 'faunaSeeds', [0,1,2,3,4], faunaGroup),
   ]);
   const blit = await device.createRenderPipelineAsync({ layout: 'auto',
     vertex: { module: modules.blit, entryPoint: 'vertexMain' },
@@ -185,32 +189,44 @@ async function boot() {
     write(frame, frameOut, frameLen);
     write(placement, placementOut, 16);
     const encoder = device.createCommandEncoder();
-    encoder.clearBuffer(jobs, 0, 8);
-    encoder.clearBuffer(jobs, 12, 16); // Selected bounds, after the cumulative recruit counter.
-    function run(label, x, y = 1) {
-      const { pipeline, groups } = passes[label];
-      const pass = encoder.beginComputePass({ label });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, groups[published] ?? groups[0]);
-      if (x === 'indirect') pass.dispatchWorkgroupsIndirect(indirect, y);
-      else pass.dispatchWorkgroups(x, y);
-      pass.end();
+    const n = wasm.bg_gpu_plan_frame(...state, frameOut, frameLen, cmdOut, 64);
+    const commands = words(cmdOut, n * 4);
+    let overviewArgs;
+    for (let i = 0; i < commands.length; i += 4) {
+      const [op, a, b, c] = commands.subarray(i, i + 4);
+      switch (op) {
+        case 1: encoder.clearBuffer(jobs, a, b); break;
+        case 2: encoder.clearBuffer(visibility); break;
+        case 3: case 4: case 5: case 6: case 7: case 8: case 9: {
+          // prepareDispatch writes only bake and tiles. Overview uses the full-grid dimensions.
+          if (op === 3) overviewArgs = cmdOut + (i + 1) * 4;
+          if (op === 5) encoder.copyBufferToBuffer(prepared, 0, indirect, a, 12);
+          if (op === 6) write(indirect, overviewArgs, 12, a);
+          if (op === 7) encoder.copyBufferToBuffer(prepared, 12, indirect, a, 12);
+          const { pipeline, groups, label } = passes[op];
+          const pass = encoder.beginComputePass({ label });
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, groups[published] ?? groups[0]);
+          // The cull shader has twice as many lanes per group as the plan's overview grid.
+          if (op === 3) pass.dispatchWorkgroups(a / 2, b, c);
+          else if (op >= 5 && op <= 7) pass.dispatchWorkgroupsIndirect(indirect, a);
+          else pass.dispatchWorkgroups(a, b, c);
+          pass.end();
+          break;
+        }
+        case 10: {
+          const pass = encoder.beginRenderPass({ colorAttachments: [{
+            view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
+          }] });
+          pass.setPipeline(blit);
+          pass.setBindGroup(0, blitGroup);
+          pass.draw(a);
+          pass.end();
+          break;
+        }
+        default: throw new Error(`Invalid GPU command ${op}`);
+      }
     }
-    run('cullRecruit', COUNT / 128);
-    run('prepareDispatch', 1);
-    run('bakeAtlas', 'indirect', 0);
-    encoder.clearBuffer(visibility);
-    if (words(frameOut + 32, 1)[0]) run('splatTiles', 'indirect', 12);
-    else run('splatOverview', COUNT / 64);
-    run('resolveDither', WIDTH / 8, HEIGHT / 8);
-    run('faunaSeeds', 64);
-    const pass = encoder.beginRenderPass({ colorAttachments: [{
-      view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
-    }] });
-    pass.setPipeline(blit);
-    pass.setBindGroup(0, blitGroup);
-    pass.draw(3);
-    pass.end();
     device.queue.submit([encoder.finish()]);
   }
 
@@ -277,17 +293,25 @@ async function boot() {
   const total = wasm.bg_grow_step(9);
   const decoder = new TextDecoder();
   const plot = (id, length) => $(id).querySelector('polyline').setAttribute('points', decoder.decode(bytes(svgOut, length)));
-  const formatCount = n => Number(n).toLocaleString('en-US');
-  const millions = n => (Number(n) / 1e6).toFixed(1);
   let fade;
-  function readings(headers) {
-    if (headers.has('X-Epoch')) epoch = Number(headers.get('X-Epoch'));
-    if (headers.has('X-Alive-Plants')) $('alive').textContent = `${formatCount(headers.get('X-Alive-Plants'))} alive`;
-    if (headers.has('X-Total-Tokens')) $('tokens').textContent = `${millions(headers.get('X-Total-Tokens'))}M tok`;
-    const rate = Number(headers.get('X-Tok-Per-Sec'));
-    if (!Number.isFinite(rate) || rate <= 0) return;
-    $('speed').textContent = `${millions(rate)}M tok/s`;
-    plot('scope', wasm.bg_record_rate(...uiState, rate, svgOut, 512));
+  function updateReadings(headers, id) {
+    const number = key => Number(headers?.get(key) ?? 0);
+    const rate = number('X-Tok-Per-Sec'), loss = number('X-Loss');
+    const length = wasm.bg_format_readings(rate, number('X-Total-Tokens'), number('X-Alive-Plants'),
+      number('X-Step'), total, loss, climate.valueAsNumber, readingsOut, 256);
+    const [speed, tokens, alive, step, temperature] = decoder.decode(bytes(readingsOut, length)).split('\0');
+    $('temperature').value = temperature;
+    if (!headers) return;
+    if (headers.has('X-Epoch')) epoch = number('X-Epoch');
+    if (headers.has('X-Alive-Plants')) $('alive').textContent = alive;
+    if (headers.has('X-Total-Tokens')) $('tokens').textContent = tokens;
+    if (speed) {
+      $('speed').textContent = speed;
+      plot('scope', wasm.bg_record_rate(...uiState, rate, svgOut, 512));
+    }
+    if (id === undefined) return;
+    $('step').textContent = step;
+    plot('sparkline', wasm.bg_record_loss(...uiState, loss, Number(id === 0), svgOut, 512));
   }
   function tape(ptr, size) {
     const length = wasm.bg_sample_tape(ptr, size, ...uiState, tapeOut, 96);
@@ -297,23 +321,12 @@ async function boot() {
     clearTimeout(fade);
     fade = setTimeout(() => $('tape').classList.remove('live'), 1400);
   }
-  function telemetry(headers, id) {
-    const growing = id !== undefined;
-    const step = Number(headers.get('X-Step'));
-    readings(headers);
-    $('training').hidden = !growing;
-    if (!growing) return;
-    const loss = Number(headers.get('X-Loss'));
-    $('step').textContent = `step ${formatCount(step)} / ${formatCount(total)} · loss ${loss.toFixed(2)}`;
-    plot('sparkline', wasm.bg_record_loss(...uiState, loss, Number(id === 0), svgOut, 512));
-  }
 
   let stream, debounce, upload, wave;
   let session = new AbortController(), pending = Promise.resolve();
   let living = false, available = true, ready = false, burning = false;
-  let ecoTick = 0, halfTick = false, simDue = 0, simBusy = false;
+  let simBusy = false;
   const wind = () => Number($('wind').ariaPressed === 'true');
-  let seed = 42;
   // Keep sparse writes in server order, including across a staged checkpoint swap.
   function enqueue(work, signal = session.signal) {
     const task = pending.then(() => {
@@ -365,13 +378,15 @@ async function boot() {
   }
   function stageChunk() {
     const { data, headers, id, offset } = upload;
-    const chunk = 256 * 1024;
+    const done = wasm.bg_chunk_step(offset, data.byteLength, chunkOut, 2);
+    const [chunk, next] = words(chunkOut, 2);
     device.queue.writeBuffer(checkpoints[1 - published], offset, data, offset, chunk);
-    upload.offset += chunk;
-    if (upload.offset !== data.byteLength) return;
+    upload.offset = next;
+    if (!done) return;
     published ^= 1;
     wasm.bg_set_uploading(...state, 0);
-    telemetry(headers, id);
+    $('training').hidden = id === undefined;
+    updateReadings(headers, id);
     const sample = bytes(tapeScanBuf, 24 * 16);
     for (let i = 0; i < 24; i++) {
       sample.set(new Uint8Array(data, Math.floor(i * COUNT / 24) * 16, 16), i * 16);
@@ -380,8 +395,8 @@ async function boot() {
     if (id === undefined) upload.resolve();
     else {
       message(id === 0 ? 'Step 0 · Bare soil' : '');
-      const [span, share] = new Map([[0, [0.65, 1]], [wasm.bg_grow_step(1), [2.2, 1]], [total, [3.4, 1]]]).get(id) ?? [1.5, 0.35];
-      wasm.bg_play_wave(...state, id, span, share);
+      wasm.bg_wave_params(id, waveOut, 2);
+      wasm.bg_play_wave(...state, id, ...floats(waveOut, 2));
       wave = { resolve: upload.resolve, reject: upload.reject };
     }
     upload = null;
@@ -397,17 +412,16 @@ async function boot() {
   function grow() {
     stopSession();
     session = new AbortController();
-    living = halfTick = false;
-    ecoTick = simDue = 0;
+    living = false;
+    wasm.bg_sim_clock(...uiState, 0, 1, clockOut, 2);
     wasm.bg_clear_queues(...uiState);
-    seed = (seed + 1009) >>> 0;
     $('turbo').disabled = true;
     climate.value = 0;
-    temperature();
+    updateReadings();
     modes[0].checked = true;
     conditions.set('mode', modes[0].value);
     conditions.set('climate', climate.value);
-    device.queue.writeBuffer(groundField, 0, defaultGround);
+    write(groundField, defaultGroundPtr, COUNT * 4);
     const empty = new Uint8Array(faunaGpu.size);
     device.queue.writeBuffer(faunaGpu, 0, empty);
     device.queue.writeBuffer(seedsGpu, 0, empty);
@@ -415,7 +429,7 @@ async function boot() {
       clearFire();
       closePlate();
       message('Preparing bare soil…');
-      let current = await post(`/api/grow/start?${conditions}&seed=${seed}`, signal);
+      let current = await post(`/api/grow/start?${conditions}`, signal);
       for (let i = 0; ; i++) {
         const id = wasm.bg_grow_step(i), next = wasm.bg_grow_step(i + 1) >>> 0;
         const display = queueGenomes(current, signal, id);
@@ -440,12 +454,18 @@ async function boot() {
     return [packetScratch, data.byteLength];
   }
   const records = [patchSlots, COUNT, patchGenomes, COUNT * 16];
-  function publishPatch(count, headers) {
+  function uploadFire(min, max) {
+    if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
+  }
+  function publishPatch(count, headers, mode) {
+    if (mode !== undefined && wasm.bg_apply_patch_flags(patchSlots, count, count, mode, fireState, COUNT, dirtyOut, 2)) {
+      uploadFire(...words(dirtyOut, 2));
+    }
     for (const [i, slot] of words(patchSlots, count).entries()) {
       write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
     }
     if (count) tape(patchGenomes, count * 16);
-    readings(headers);
+    updateReadings(headers);
   }
   async function fireUpdate(url, signal) {
     const { data, headers } = await post(url, signal);
@@ -453,7 +473,7 @@ async function boot() {
       throw new Error('Invalid fire packet');
     }
     const [, count, remaining, min, max] = words(fireSummary, 5);
-    if (min <= max) write(fire, fireState + min * 4, (max - min + 1) * 4, min * 4);
+    uploadFire(min, max);
     publishPatch(count, headers);
     wasm.bg_set_burning(...state, remaining);
     burning = remaining > 0;
@@ -471,43 +491,24 @@ async function boot() {
     const { data, headers } = await post(`/api/spring?x=${x}&y=${y}`, signal);
     const count = parsePatch(data);
     // Remove old plants immediately. Generation zero stays bare; banks recruit at growth zero.
-    const empty = new Uint32Array(4), fireWords = words(fireState, COUNT);
-    for (const slot of words(patchSlots, count)) {
-      device.queue.writeBuffer(active, slot * 16, empty);
-      if (!fireWords[slot]) continue;
-      fireWords[slot] = 0;
-      write(fire, fireState + slot * 4, 4, slot * 4);
-    }
-    publishPatch(count, headers);
-  }
-  function landPatch(count, headers) {
-    const fireWords = words(fireState, COUNT);
-    for (const slot of words(patchSlots, count)) {
-      // Clear the death bit on cooling ash and mark local replacements for senescence.
-      fireWords[slot] = (fireWords[slot] & ~0x01000000) | 0x02000000;
-      write(fire, fireState + slot * 4, 4, slot * 4);
-      // Cull consumes the GPU copy. A later ash-range upload must not replay this landing.
-      fireWords[slot] &= ~0x02000000;
-    }
-    publishPatch(count, headers);
+    const empty = new Uint32Array(4);
+    for (const slot of words(patchSlots, count)) device.queue.writeBuffer(active, slot * 16, empty);
+    publishPatch(count, headers, 1);
   }
   function breed(x, y, radius) {
     closePlate();
     return enqueue(async signal => {
       const { data, headers } = await post(`/api/breed?x=${x}&y=${y}&radius=${radius}`, signal);
       const focus = headers.get('X-Breed-Focus') || 'local flora';
-      landPatch(parsePatch(data), headers);
+      publishPatch(parsePatch(data), headers, 0);
       message(`Bred local patch from ${focus}`, 2200);
     });
   }
 
-  function temperature() {
-    $('temperature').value = `${climate.valueAsNumber > 0 ? '+' : ''}${climate.value} °C`;
-  }
   function applyEvent(kind, param, x, y) {
     if (kind === 1) {
       // Quantize the 0.26 s orb flight to the same clock for live and replayed throws.
-      wasm.bg_queue_flight(...uiState, ecoTick + 3, param || 6, x, y);
+      wasm.bg_queue_flight(...uiState, words(clockOut, 1)[0] + 3, param || 6, x, y);
       return;
     }
     if (kind === 2) return enqueue(signal => spring(x, y, signal));
@@ -515,7 +516,7 @@ async function boot() {
     if (kind === 4) {
       climate.value = (param - 10) / 10;
       conditions.set('climate', climate.value);
-      temperature();
+      updateReadings();
     } else {
       modes[param].checked = true;
       conditions.set('mode', modes[param].value);
@@ -532,12 +533,12 @@ async function boot() {
     const vw = WIDTH / pitch, vh = HEIGHT / pitch;
     const lx = cx + (f[16] - 0.5) * vw, ly = cy + (f[17] - 0.5) * vh;
     const la = words(frameOut + 48, 1)[0], w = wind();
-    const result = await post(`/api/eco/step?tick=${ecoTick}&wx=${1.1*w}&wy=${0.18*w}&la=${la}&lx=${lx}&ly=${ly}`, signal);
+    const result = await post(`/api/eco/step?tick=${words(clockOut, 1)[0]}&wx=${1.1*w}&wy=${0.18*w}&la=${la}&lx=${lx}&ly=${ly}`, signal);
     if (!result) { available = false; return; }
     const { patch, fauna, seeds, ground, stats } = result.data;
     const count = parsePatch(patch);
     if (count !== stats[0]) throw new Error('Incomplete ecosystem patch');
-    landPatch(count, result.headers);
+    publishPatch(count, result.headers, 0);
     if (ground) device.queue.writeBuffer(groundField, 0, ground);
     device.queue.writeBuffer(faunaGpu, 0, fauna);
     device.queue.writeBuffer(seedsGpu, 0, seeds);
@@ -549,28 +550,27 @@ async function boot() {
       await applyEvent(...words(queueOut, 4));
       signal.throwIfAborted();
     }
-    while (wasm.bg_pop_flight(...uiState, ecoTick, queueOut, 3)) {
+    while (wasm.bg_pop_flight(...uiState, words(clockOut, 1)[0], queueOut, 3)) {
       await ignite(...words(queueOut, 3));
       signal.throwIfAborted();
     }
   }
-  async function simulate(signal) {
-    if (!halfTick) await dispatchEvents(signal);
+  async function simulate(signal, flags) {
+    if (flags & 1) await dispatchEvents(signal);
     signal.throwIfAborted();
     if (!shouldRun()) return;
-    halfTick = !halfTick;
-    if (!halfTick) ecoTick++;
     await enqueue(async () => {
-      if (burning) await fireUpdate(`/api/fire/step?dt=0.05&windX=${1.1*wind()}&windY=${0.18*wind()}`, signal);
-      if (!halfTick && available) await ecosystem(signal);
+      if ((flags & 2) && burning) await fireUpdate(`/api/fire/step?dt=0.05&windX=${1.1*wind()}&windY=${0.18*wind()}`, signal);
+      if ((flags & 4) && available) await ecosystem(signal);
     }, signal);
   }
   function advance(time) {
-    if (!ready || simBusy || time < simDue) return;
+    if (!ready || simBusy) return;
+    const flags = wasm.bg_sim_clock(...uiState, time, 0, clockOut, 2);
+    if (!flags) return;
     simBusy = true;
-    simDue = (time - simDue > 100 ? time : simDue) + 50;
     const { signal } = session;
-    simulate(signal).catch(error => {
+    simulate(signal, flags).catch(error => {
       if (!signal.aborted) {
         ready = false;
         message(`${error.message}. Select Grow to retry.`);
@@ -680,7 +680,7 @@ async function boot() {
     if (target.name === 'pace' && !wave) pace();
   };
   climate.oninput = () => {
-    temperature();
+    updateReadings();
     clearTimeout(debounce);
     const param = (climate.valueAsNumber + 1) * 10;
     debounce = setTimeout(() => wasm.bg_queue_action(...uiState, 4, Math.round(param), 0, 0), 220);
@@ -689,25 +689,25 @@ async function boot() {
   $('grow').disabled = $('ecology-toggle').disabled = false;
   window.addEventListener('keydown', event => {
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-    const key = event.key.toLowerCase();
-    if (/^[1-4]$/.test(key)) return selectTool(Number(key) - 1);
-    if (key === 'r') $('grow').click();
-    else if (key === 'h') { pick++; document.body.classList.toggle('expanded'); }
-    else if (key === 'escape') {
-      if (!plate.hidden) closePlate();
-      else if (!ecology.hidden) field(false);
-      else if (!about.hidden) explain(false);
-      else { pick++; document.body.classList.remove('expanded'); }
-    } else if (key === '0') {
-      closePlate();
-      field(false);
-      explain(false);
-      wasm.bg_reset_view(...state);
-    } else if (key === 'enter' && event.target === canvas) {
-      const x = canvas.clientWidth / 2, y = canvas.clientHeight / 2;
-      wasm.bg_pointer_down(...state, x, y);
-      release(wasm.bg_pointer_up(...state, x, y, hitOut, 3));
-    } else return;
+    const code = event.key.length === 1 ? event.key.toLowerCase().charCodeAt(0) : { Escape: 27, Enter: 13 }[event.key];
+    const command = wasm.bg_key_command(code, event.target === canvas, !plate.hidden, !ecology.hidden, !about.hidden);
+    switch (command) {
+      case 1: case 2: case 3: case 4: return selectTool(command - 1);
+      case 5: $('grow').click(); break;
+      case 6: pick++; document.body.classList.toggle('expanded'); break;
+      case 7: closePlate(); break;
+      case 8: field(false); break;
+      case 9: explain(false); break;
+      case 10: pick++; document.body.classList.remove('expanded'); break;
+      case 11: closePlate(); field(false); explain(false); wasm.bg_reset_view(...state); break;
+      case 12: {
+        const x = canvas.clientWidth / 2, y = canvas.clientHeight / 2;
+        wasm.bg_pointer_down(...state, x, y);
+        release(wasm.bg_pointer_up(...state, x, y, hitOut, 3));
+        break;
+      }
+      default: return;
+    }
     canvas.focus({ preventScroll: true });
   });
 
@@ -721,7 +721,6 @@ async function boot() {
   }
   function resumeLoop() {
     if (!shouldRun() || request) return;
-    simDue = performance.now();
     previous = undefined;
     request = requestAnimationFrame(tick);
   }

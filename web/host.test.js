@@ -11,7 +11,8 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   for (const name of ['state_size', 'frame_size', 'init', 'set_viewport', 'tick', 'wheel', 'pointer_down',
     'pointer_move', 'pointer_up', 'set_tool', 'set_wind', 'set_turnover', 'set_uploading',
     'set_burning', 'play_wave', 'select_slot', 'reset_view', 'parse_fire', 'parse_patch',
-    'format_tape_line', 'format_specimen', 'format_specimen_lineage']) {
+    'format_tape_line', 'format_specimen', 'format_specimen_lineage', 'gpu_plan_frame', 'fill_default_ground',
+    'apply_patch_flags', 'wave_params', 'chunk_step', 'sim_clock', 'key_command', 'format_readings']) {
     expect(typeof wasm[`bg_${name}`]).toBe('function');
   }
   wasm.__wasm_call_ctors?.();
@@ -159,7 +160,9 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   const { module, instance } = await WebAssembly.instantiate(await asset('blood_engine.wasm').arrayBuffer());
   expect(WebAssembly.Module.imports(module)).toEqual([]);
   for (const name of ['constants', 'init_masks', 'init_weights', 'gen_corpus', 'breed_corpus', 'breed_patch', 'train_steps',
-    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'fire_ignite', 'fire_step']) {
+    'decode_chunk', 'unmasked_legality', 'clear_sim', 'spring_flow', 'init_world', 'eco_step', 'fire_ignite', 'fire_step',
+    'bridge_init', 'bridge_slice', 'bridge_route', 'bridge_record_decode', 'bridge_record_train',
+    'bridge_record_patch', 'bridge_after_fire', 'bridge_headers']) {
     expect(typeof instance.exports[`eng_${name}`]).toBe('function');
   }
   expect(instance.exports.eng_breed_patch.length).toBe(27);
@@ -167,6 +170,9 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   expect(instance.exports.eng_eco_step.length).toBe(31);
   const { createWasmEngine } = await import('./engine_bridge.js');
   const { post, destroy } = await createWasmEngine();
+  const status = await post('/api/status');
+  expect(status.headers.get('X-Total-Steps')).toBe('20000');
+  expect(status.headers.get('X-Epoch')).toBe('0');
   const startUrl = '/api/grow/start?mode=wetland_surge&seed=1051';
   const start = post(startUrl);
   const controller = new AbortController();

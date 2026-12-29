@@ -1,6 +1,3 @@
-const SLOTS = 524288, STEPS = 20000, DRIFT = 0xc0a57a1;
-const MODES = ['balanced', 'pollinator_loss', 'alpine_radiation', 'wetland_surge', 'meadow_fire'];
-
 function endpoint() {
   const worker = new Worker(new URL('./engine_worker.js', import.meta.url), { type: 'module' });
   // A rejected Promise.all can leave other slices in flight. Finish each before reusing its worker.
@@ -22,153 +19,34 @@ function endpoint() {
 export async function createWasmEngine() {
   const n = Math.min(6, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
   const sim = endpoint();
-  const decoders = Array.from({ length: n }, (_, i) => {
-    const startSlot = Math.floor(i * SLOTS / n);
-    return { call: endpoint(), startSlot, count: Math.floor((i + 1) * SLOTS / n) - startSlot };
-  });
-  const [{ masks }] = await Promise.all([sim('init', { role: 'sim' }),
-    ...decoders.map(({ call, count }) => call('init', { role: 'decode', maxCount: count }))]);
-  await Promise.all(decoders.map(({ call }) => call('set_static', { masks })));
-  let weights, step = 0, seed = 42, mode = 0, climateC = 0;
-  let epoch = 0, generation = 0, alive = 0, totalTokens = 0;
-  let loss = 4.64, trainMs = 0, decodeMs = 0, tokPerSec = 0, masked = 0, unmasked = 0;
+  const decoders = Array.from({ length: n }, endpoint);
+  try {
+    const { slices, masks } = await sim('init', { role: 'sim', workerCount: n });
+    await Promise.all(decoders.map((call, i) => call('init', { role: 'decode', masks, ...slices[i] })));
+  } catch (error) {
+    destroy();
+    throw error;
+  }
 
-  function reply(data, extra) {
-    return { data, headers: new Headers({
-      'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
-      'X-Epoch': epoch, 'X-Step': step, 'X-Total-Steps': STEPS, 'X-Loss': loss,
-      'X-Train-Ms': trainMs, 'X-Decode-Ms': decodeMs, 'X-Tok-Per-Sec': tokPerSec,
-      'X-Total-Tokens': totalTokens, 'X-Alive-Plants': alive, 'X-Params': weights.length,
-      'X-Climate-Shift-C': climateC, 'X-Selection-Mode': MODES[mode],
-      'X-Unmasked-Legal-Pct': unmasked, 'X-Masked-Legal-Pct': masked, ...extra,
-    }) };
-  }
-  function record(tokens, elapsed) {
-    totalTokens += tokens;
-    decodeMs = elapsed;
-    tokPerSec = tokens / (elapsed / 1000);
-  }
-  async function decodeAll({ weights, overridesChanged, enforceMasks = 1, bareIfIllegal = 0,
-    driftSeed = DRIFT }) {
-    generation = epoch % 255 + 1;
-    const start = performance.now();
-    const chunks = await Promise.all(decoders.map(({ call, startSlot, count }) => call('decode', {
-      weights, overrides: overridesChanged, startSlot, count, climateC, generation,
-      driftSeed, enforceMasks, bareIfIllegal,
-    })));
-    const decodeElapsed = performance.now() - start;
-    const garden = new Uint8Array(SLOTS * 16);
-    for (const chunk of chunks) garden.set(new Uint8Array(chunk.buffer), chunk.startSlot * 16);
-    const settled = await sim('set_garden', {
-      buffer: garden.buffer, seed, generation, driftSeed, enforceMasks,
-    }, [garden.buffer]);
-    alive = settled.alive;
-    record(SLOTS * 15, decodeElapsed);
-    epoch++;
-    masked = enforceMasks * 100;
-    unmasked = settled.legality;
-    return reply(settled.buffer);
-  }
-  async function train(steps) {
-    const numSteps = Math.min(steps, STEPS - step);
-    if (!numSteps) return;
-    ({ weights, loss, trainMs } = await sim('train_steps', { startStep: step, numSteps, totalSteps: STEPS }));
-    step += numSteps;
-  }
   async function route(url) {
-    const { pathname, searchParams: query } = new URL(url, import.meta.url);
-    function number(key, fallback) {
-      const raw = query.get(key) ?? fallback;
-      const value = Number(raw);
-      if (raw === '' || !Number.isFinite(Math.fround(value))) throw new Error(`Invalid ${key}`);
-      return value;
+    let result = await sim('route', { url });
+    if (result.decode) {
+      const start = performance.now();
+      const chunks = await Promise.all(decoders.map(call => call('decode', result.decode)));
+      const decodeMs = performance.now() - start;
+      const buffers = chunks.map(chunk => chunk.buffer);
+      result = await sim('settle', { buffers, decodeMs, enforce: result.decode.enforce }, buffers);
     }
-    function point() {
-      const cx = number('x'), cy = number('y');
-      if (pathname !== '/api/fire/ignite' && (cx < 0 || cy < 0 || cx >= 1024 || cy >= 512)) {
-        throw new Error('Brush outside the garden');
-      }
-      return { cx, cy };
+    if (result.overrides) {
+      await Promise.all(decoders.map(call => call('set_static', { overrides: result.overrides })));
     }
-    trainMs = 0;
-    if (pathname === '/api/grow/start' || pathname === '/api/evolve') {
-      const grow = pathname === '/api/grow/start';
-      const nextMode = Math.max(0, MODES.indexOf(query.get('mode') ?? MODES[mode]));
-      const climate = number('climate', climateC);
-      const retrain = number('retrain', 0);
-      if (![0, 1].includes(retrain)) throw new Error('Invalid garden controls');
-      climateC = Math.max(-1, Math.min(4, climate));
-      if (grow || !weights || retrain || mode !== nextMode) {
-        if (grow) {
-          seed = number('seed', seed + 1009) >>> 0;
-          epoch = 0;
-        } else if (retrain) seed += 1009;
-        mode = nextMode;
-        const initial = await sim('grow_start', { seed, mode, preserveTerrain: !grow });
-        ({ weights, loss } = initial);
-        step = 0;
-        if (!grow) await train(STEPS);
-        return decodeAll({ weights, overridesChanged: initial.overrides,
-          enforceMasks: Number(!grow), bareIfIllegal: Number(grow) });
-      }
-      return decodeAll({ weights });
-    }
-    if (!weights) throw new Error('Select Grow first');
-    if (pathname === '/api/grow/step') {
-      const steps = number('steps'), final = number('final', 0);
-      if (!Number.isInteger(steps) || steps < 0 || ![0, 1].includes(final)) throw new Error('Invalid growth step');
-      await train(steps);
-      return decodeAll({ weights, enforceMasks: final, bareIfIllegal: 1 - final });
-    }
-    if (pathname === '/api/burst') return decodeAll({ weights, driftSeed: DRIFT + epoch + 1 });
-    if (pathname === '/api/eco/step') {
-      const tick = number('tick'), lantern = number('la', 0);
-      if (!Number.isInteger(tick) || tick < 0 || tick > 0xffffffff || ![0, 1].includes(lantern)) throw new Error('Invalid ecosystem tick');
-      const result = await sim('eco_step', { tick, generation, lantern, windX: number('wx', 0), windY: number('wy', 0),
-        lx: number('lx', 0), ly: number('ly', 0) });
-      if (result.stats.length !== 5 || !(result.fauna instanceof Float32Array) || !(result.seeds instanceof Float32Array)) {
-        throw new Error('Invalid ecosystem worker reply');
-      }
-      totalTokens += result.stats[4];
-      return reply(result);
-    }
-    if (pathname === '/api/lineage') {
-      const slot = number('slot');
-      if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) throw new Error('Invalid slot');
-      return reply(await sim('lineage', { slot }));
-    }
-    if (pathname === '/api/breed') {
-      const result = await sim('breed_patch', { ...point(), radius: number('radius', 36),
-        seed: (seed + 1009 * epoch) >>> 0, generation: epoch % 255 + 1 });
-      totalTokens += result.tokens;
-      alive = result.alive;
-      generation = epoch % 255 + 1;
-      epoch++;
-      return { ...reply(result.packet, { 'X-Breed-Focus': result.focus }), ground: result.ground };
-    }
-    if (pathname === '/api/spring') {
-      const result = await sim('spring', { ...point(), generation });
-      totalTokens += result.tokens;
-      alive = result.alive;
-      await Promise.all(decoders.map(({ call }) => call('set_static', { overrides: result.overrides })));
-      return reply(result.packet);
-    }
-    if (pathname === '/api/fire/ignite') {
-      const { packet } = await sim('fire_ignite', { ...point(), radius: number('radius', 6) });
-      return reply(packet);
-    }
-    if (pathname === '/api/fire/step') {
-      const dt = number('dt'), windX = number('windX', 0), windY = number('windY', 0);
-      if (dt <= 0) throw new Error('Invalid fire timestep');
-      const { packet, pioneerTokens } = await sim('fire_step', { dt: 0.05, windX, windY, generation });
-      totalTokens += pioneerTokens;
-      alive += pioneerTokens / 15;
-      const cells = new DataView(packet).getUint32(4, true);
-      const bytes = new Uint8Array(packet);
-      for (let i = 0; i < cells; i++) alive -= bytes[23 + i * 8] & 1;
-      return reply(packet);
-    }
-    throw new Error(`Unknown garden route: ${pathname}`);
+    const headers = new Headers(result.headers.trimEnd().split('\n').map(line => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon), line.slice(colon + 1)];
+    }));
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('Cache-Control', 'no-store');
+    return { data: result.data, headers };
   }
 
   let pending = Promise.resolve();
@@ -189,7 +67,7 @@ export async function createWasmEngine() {
   }
   function destroy() {
     sim.terminate();
-    for (const { call } of decoders) call.terminate();
+    for (const call of decoders) call.terminate();
   }
   return { post, destroy };
 }

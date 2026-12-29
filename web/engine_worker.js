@@ -1,8 +1,8 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const url = new URL('./blood_engine.wasm', import.meta.url);
-  if (url.protocol !== 'file:') url.search = '?v=8';
+  const url = new URL('./blood_engine.wasm?v=9', import.meta.url);
+  if (url.protocol === 'file:') url.search = '';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
   try {
@@ -12,7 +12,7 @@ async function loadEngine() {
   }
 }
 
-function allocate(wasm, role, maxCount) {
+function allocate(wasm, { role, startSlot, count, workerCount }) {
   wasm.__wasm_call_ctors?.();
   function alloc(length, Type = Uint8Array) {
     const ptr = wasm.blood_alloc(length * Type.BYTES_PER_ELEMENT, 16) >>> 0;
@@ -25,22 +25,21 @@ function allocate(wasm, role, maxCount) {
   const rules = () => new Uint16Array(wasm.memory.buffer, ...masks);
   const overrides = alloc(SLOTS * 4);
   if (role === 'decode') {
-    const outChunk = alloc(maxCount * 16);
+    const outChunk = alloc(count * 16);
     return {
-      init: () => ({}),
+      init(data) { rules().set(data.masks); return {}; },
       set_static(data) {
-        if (data.masks) rules().set(data.masks);
-        if (data.overrides) bytes(overrides).set(data.overrides);
+        bytes(overrides).set(data.overrides);
         return {};
       },
       decode(data) {
-        const { startSlot, count, climateC, generation, driftSeed, enforceMasks, bareIfIllegal } = data;
+        const { climate, generation, drift, enforce } = data;
         model().set(data.weights);
         if (data.overrides) bytes(overrides).set(data.overrides);
         wasm.eng_decode_chunk(...weights, ...masks, ...overrides, startSlot, count,
-          climateC, 0, generation, driftSeed, enforceMasks, bareIfIllegal, ...outChunk);
+          climate, 0, generation, drift, enforce, 1 - enforce, ...outChunk);
         const buffer = bytes(outChunk).slice(0, count * 16).buffer;
-        return { buffer, startSlot };
+        return { buffer };
       },
     };
   }
@@ -66,84 +65,119 @@ function allocate(wasm, role, maxCount) {
     for (let i = 15; i < records.length; i += 16) if (records[i]) alive++;
     return alive;
   }
-  function train({ startStep, numSteps, totalSteps }) {
-    const start = performance.now();
-    const loss = wasm.eng_train_steps(...corpus, DOCS, startStep, numSteps, totalSteps, ...weights, ...adamM, ...adamV);
-    return { trainMs: performance.now() - start, weights: model().slice(), loss };
+  const br = alloc(256), ints = alloc(8, Uint32Array), params = alloc(8, Float32Array);
+  const urlIn = alloc(4096), headerOut = alloc(512), slice = alloc(2, Uint32Array);
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  // Bridge state offsets in engine-wasm/src/bridge.blood, refreshed after memory growth.
+  const word = offset => words([br[0] + offset, 1])[0];
+  const seed = () => word(12), generation = () => word(16), alive = () => word(24), drift = () => word(64);
+  function reply(data, focusLength = 0) {
+    const length = wasm.eng_bridge_headers(...br, focusOut[0], focusLength, ...headerOut);
+    if (!length) throw new Error('Invalid Blood headers');
+    return { data, headers: decoder.decode(bytes([headerOut[0], length])) };
   }
+  function train(start, steps, total) {
+    if (!steps) return;
+    const now = performance.now();
+    const loss = wasm.eng_train_steps(...corpus, DOCS, start, steps, total, ...weights, ...adamM, ...adamV);
+    wasm.eng_bridge_record_train(...br, loss, performance.now() - now, start + steps);
+  }
+  function decode(enforce, reset) {
+    const climate = new Float32Array(wasm.memory.buffer, br[0] + 32, 1)[0];
+    return { decode: { weights: model().slice(), overrides: reset ? bytes(overrides).slice() : undefined,
+      climate, generation: generation(), drift: drift(), enforce } };
+  }
+  function afterFire(size, tokens) {
+    wasm.eng_bridge_after_fire(...br, packetOut[0], size, tokens);
+    return reply(packet(size));
+  }
+  function route({ url }) {
+    const input = encoder.encode(url);
+    if (input.length > urlIn[1]) throw new Error('Garden URL too long');
+    bytes(urlIn).set(input);
+    const id = wasm.eng_bridge_route(...br, urlIn[0], input.length, ...ints, ...params);
+    const [a, b, c, d] = words(ints), [x, y, z, w] = floats(params);
+    switch (id) {
+      case 1: return reply(null);
+      case 2: case 4: {
+        if (id === 4 && !b) return decode(1, false);
+        if (id === 2) { clear(); bytes(groundField).fill(0); }
+        wasm.eng_init_weights(seed(), ...weights, ...adamM, ...adamV);
+        wasm.eng_gen_corpus(seed(), DOCS, a, ...corpus);
+        if (id === 4) train(0, d, d);
+        return decode(Number(id === 4), true);
+      }
+      case 3:
+        train(a, b, c);
+        return decode(d, false);
+      case 5: return decode(1, false);
+      case 6: {
+        const size = wasm.eng_eco_step(a, x, y, b, z, w, c, ...weights, ...masks, ...overrides, ...groundField,
+          ...fireBuf, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, ...garden, ...ecoPatch, ...ecoStats);
+        const ground = groundDirty || a % 10 === 0 ? bytes(groundField).slice() : undefined;
+        groundDirty = false;
+        const stats = [...words(ecoStats)];
+        wasm.eng_bridge_record_patch(...br, stats[4], alive());
+        return reply({ patch: bytes(ecoPatch).slice(0, size), fauna: floats(faunaBuf), seeds: floats(seedsBuf), ground, stats });
+      }
+      case 7: return reply({ parentage: words(parentageBuf)[a], ground: words([groundField[0], SLOTS])[a] });
+      case 8: {
+        const length = wasm.eng_breed_corpus(...garden, x, y, z, a, localDocs, ...localCorpus, ...focusOut);
+        wasm.eng_init_weights(a, ...localWeights, ...localM, ...localV);
+        wasm.eng_train_steps(...localCorpus, localDocs, 0, localSteps, localSteps, ...localWeights, ...localM, ...localV);
+        const size = wasm.eng_breed_patch(x, y, z, b, a, ...localWeights, ...masks, ...overrides,
+          ...groundField, ...fireBuf, ...pollenBuf, ...parentageBuf, ...seedsBuf, ...garden, ...packetOut, ecoStats[0], 3);
+        const [, tokens, living] = words(ecoStats);
+        wasm.eng_bridge_record_patch(...br, tokens, living);
+        groundDirty = true;
+        return reply(packet(size), length);
+      }
+      case 9: {
+        const size = wasm.eng_spring_flow(x, y, a, ...weights, ...masks, ...overrides, ...groundField,
+          ...fireBuf, ...garden, ...packetOut, ecoStats[0], 2);
+        const [count, tokens] = words(ecoStats), patch = words([packetOut[0], size / 4]);
+        const parents = words(parentageBuf), pollen = words(pollenBuf);
+        for (let i = 0; i < count; i++) {
+          const slot = patch[4 + 5 * i];
+          parents[slot] = 0;
+          pollen.fill(0, slot * 2, slot * 2 + 2);
+        }
+        groundDirty = true;
+        wasm.eng_bridge_record_patch(...br, tokens, aliveCount());
+        return { ...reply(packet(size)), overrides: bytes(overrides).slice() };
+      }
+      case 10: return afterFire(wasm.eng_fire_ignite(x, y, z, ...fireBuf, ...garden, ...packetOut), 0);
+      case 11: {
+        const size = wasm.eng_fire_step(x, y, z, a, ...weights, ...masks, ...overrides, ...groundField,
+          ...fireBuf, ...garden, ...packetOut, ...tokensOut);
+        return afterFire(size, words(tokensOut)[0]);
+      }
+      default: throw new Error('Invalid garden request');
+    }
+  }
+  wasm.eng_bridge_init(...br, workerCount);
+  const slices = Array.from({ length: workerCount }, (_, i) => {
+    wasm.eng_bridge_slice(...br, i, ...slice);
+    const [startSlot, count] = words(slice);
+    return { startSlot, count };
+  });
   return {
     init() {
       wasm.eng_init_masks(...masks);
       clear();
-      return { masks: rules().slice() };
+      return { masks: rules().slice(), slices };
     },
-    grow_start({ seed, mode, preserveTerrain }) {
-      if (!preserveTerrain) {
-        clear();
-        bytes(groundField).fill(0);
-      }
-      wasm.eng_init_weights(seed, ...weights, ...adamM, ...adamV);
-      wasm.eng_gen_corpus(seed, DOCS, mode, ...corpus);
-      return { weights: model().slice(), overrides: bytes(overrides).slice(), loss: 4.64 };
-    },
-    train_steps: train,
-    breed_patch({ cx, cy, radius, generation, seed }) {
-      const length = wasm.eng_breed_corpus(...garden, cx, cy, radius, seed, localDocs, ...localCorpus, ...focusOut) >>> 0;
-      const focus = new TextDecoder().decode(bytes(focusOut).subarray(0, length));
-      wasm.eng_init_weights(seed, ...localWeights, ...localM, ...localV);
-      wasm.eng_train_steps(...localCorpus, localDocs, 0, localSteps, localSteps, ...localWeights, ...localM, ...localV);
-      const size = wasm.eng_breed_patch(cx, cy, radius, generation, seed, ...localWeights, ...masks, ...overrides,
-        ...groundField, ...fireBuf, ...pollenBuf, ...parentageBuf, ...seedsBuf, ...garden, ...packetOut, ecoStats[0], 3);
-      const [, tokens, alive] = words(ecoStats);
-      groundDirty = true;
-      return { packet: packet(size), focus, tokens, alive, ground: bytes(groundField).slice() };
-    },
-    set_garden({ buffer, driftSeed, seed, generation, enforceMasks }) {
-      bytes(garden).set(new Uint8Array(buffer));
-      wasm.eng_settle_canopy(...garden, ...overrides, ...weights, ...masks, generation, seed);
+    route,
+    settle({ buffers, decodeMs, enforce }) {
+      for (const [i, buffer] of buffers.entries()) bytes(garden).set(new Uint8Array(buffer), slices[i].startSlot * 16);
+      wasm.eng_settle_canopy(...garden, ...overrides, ...weights, ...masks, generation(), seed());
       bytes(fireBuf).fill(0);
-      wasm.eng_init_world(...garden, ...groundField, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, seed);
+      wasm.eng_init_world(...garden, ...groundField, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, seed());
       groundDirty = true;
-      const alive = aliveCount();
-      const legality = enforceMasks ? wasm.eng_unmasked_legality(...weights, ...masks, 2000, driftSeed) : alive * 100 / SLOTS;
-      return { buffer: bytes(garden).slice().buffer, legality, alive };
-    },
-    eco_step({ tick, windX, windY, lantern, lx, ly, generation }) {
-      const size = wasm.eng_eco_step(tick, windX, windY, lantern, lx, ly, generation, ...weights, ...masks,
-        ...overrides, ...groundField, ...fireBuf, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf,
-        ...garden, ...ecoPatch, ...ecoStats) >>> 0;
-      const ground = groundDirty || tick % 10 === 0 ? bytes(groundField).slice() : undefined;
-      groundDirty = false;
-      return { patch: bytes(ecoPatch).slice(0, size), fauna: floats(faunaBuf), seeds: floats(seedsBuf),
-        ground, stats: [...words(ecoStats)] };
-    },
-    lineage({ slot }) {
-      const ground = new DataView(wasm.memory.buffer, groundField[0]).getUint32(slot * 4, true);
-      return { parentage: words(parentageBuf)[slot], ground };
-    },
-    spring({ cx, cy, generation }) {
-      const start = performance.now();
-      const size = wasm.eng_spring_flow(cx, cy, generation, ...weights, ...masks,
-        ...overrides, ...groundField, ...fireBuf, ...garden, ...packetOut, ecoStats[0], 2);
-      groundDirty = true;
-      const decodeMs = performance.now() - start;
-      const [count, tokens] = words(ecoStats);
-      const patch = new DataView(wasm.memory.buffer, packetOut[0]);
-      const parents = words(parentageBuf), pollen = words(pollenBuf);
-      for (let i = 0; i < count; i++) {
-        const slot = patch.getUint32(16 + 20 * i, true);
-        parents[slot] = 0;
-        pollen.fill(0, slot * 2, slot * 2 + 2);
-      }
-      return { packet: packet(size), overrides: bytes(overrides).slice(), decodeMs, tokens, alive: aliveCount() };
-    },
-    fire_ignite({ cx, cy, radius }) {
-      return { packet: packet(wasm.eng_fire_ignite(cx, cy, radius, ...fireBuf, ...garden, ...packetOut)) };
-    },
-    fire_step({ dt, windX, windY, generation }) {
-      const size = wasm.eng_fire_step(dt, windX, windY, generation, ...weights, ...masks,
-        ...overrides, ...groundField, ...fireBuf, ...garden, ...packetOut, ...tokensOut);
-      return { packet: packet(size), pioneerTokens: new Uint32Array(wasm.memory.buffer, ...tokensOut)[0] };
+      const living = aliveCount();
+      const legality = enforce ? wasm.eng_unmasked_legality(...weights, ...masks, 2000, drift()) : living * 100 / SLOTS;
+      wasm.eng_bridge_record_decode(...br, SLOTS * 15, decodeMs, living, enforce, legality);
+      return reply(bytes(garden).slice().buffer);
     },
   };
 }
@@ -151,9 +185,9 @@ function allocate(wasm, role, maxCount) {
 let handlers;
 self.onmessage = async ({ data }) => {
   try {
-    if (data.type === 'init') handlers = allocate(await loadEngine(), data.role, data.maxCount);
+    if (data.type === 'init') handlers = allocate(await loadEngine(), data);
     const result = handlers[data.type](data);
-    const transfers = Object.values(result).flatMap(value => {
+    const transfers = [...Object.values(result), ...Object.values(result.data ?? result.decode ?? {})].flatMap(value => {
       if (value instanceof ArrayBuffer) return [value];
       return ArrayBuffer.isView(value) ? [value.buffer] : [];
     });
