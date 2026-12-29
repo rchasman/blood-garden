@@ -410,15 +410,28 @@ fn bareWood(m: u32) -> u32 {
     if (m & BUD_UNDER)!=0u { return green(1u,32u) | (1u << 8u); }
     return green(1u,222u) | (3u << 8u);
 }
-fn duff(q: vec2f, w: f32, seed: u32) -> vec2u {
-    let spread = smoothstep(0.26,0.68,w)*(1.-smoothstep(0.88,1.,w));
+fn duff(q: vec2f, w: f32, kind: u32, seed: u32) -> vec2u {
+    let build = smoothstep(0.22,0.68,w);
+    let fade = 1.-smoothstep(0.86,1.,w);
     let dx = q.x-64.;
     let rise = 125.-q.y;
-    let ridge = 6.+1.2*sin(dx*0.48+f32(seed & 7u))+0.9*sin(dx*1.06);
-    if rise>=0. && rise<spread*ridge-dx*dx*0.005 {
-        return vec2u(green(2u,176u),select(RUST,HUMUS,w>0.70));
-    }
-    return vec2u(0u);
+    if build<=0. || fade<=0. || rise<0. || rise>14. || abs(dx)>56. { return vec2u(0u); }
+    // Individual fallen autumn leaves & conifer needles scattered around the trunk root.
+    let grid = select(vec2f(4.5,3.2),vec2f(3.,2.4),kind==CONIFER);
+    let c = floor(vec2f(q.x+1.5*sin(q.y*0.6),q.y)/grid);
+    let h = hash(seed ^ (u32(c.x)*747796405u) ^ (u32(c.y)*2246822519u));
+    let span = 1.-abs(dx)/56.;
+    let cap = (2.+8.5*span*span)*build*fade;
+    if rise>cap { return vec2u(0u); }
+    let local = fract(vec2f(q.x+1.5*sin(q.y*0.6),q.y)/grid)-0.5;
+    let leaf = dot(local*vec2f(1.8,2.6),local*vec2f(1.8,2.6));
+    let prob = (0.30+0.62*span)*build*fade;
+    if leaf>0.72 || dna01(h,0u)>=prob { return vec2u(0u); }
+    let tone = 115u + u32(dna01(h,1u)*105.);
+    let deciduous = kind==TREE || kind==SHRUB;
+    let gold = deciduous && w<0.56+0.18*dna01(h,2u) && dna01(h,3u)<0.55;
+    let mat = select(select(RUST,HUMUS,w>0.74+0.16*dna01(h,4u)),GOLD,gold);
+    return vec2u(green(2u,tone),mat);
 }
 fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
     let q = woodySource(v,P);
@@ -430,7 +443,7 @@ fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec
             let snag = bareWood(loadPlate(v,q));
             if snag!=0u { return vec2u(snag,select(LIVE,HUMUS,w>0.82 || rise>edge-14.)); }
         }
-        return duff(q,w,seed);
+        return duff(q,w,kind,seed);
     }
     let m = liveWood(v,q);
     if inkOrgan(m)==1u { return vec2u(m,LIVE); }
@@ -448,7 +461,7 @@ fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec
         let leaf = airborne(v,q,w,S,seed,vec2f(0.),false);
         if leaf!=0u { return vec2u(leaf,select(RUST,GOLD,w<0.31 && (kind==TREE || kind==SHRUB))); }
     }
-    return duff(q,w,seed);
+    return duff(q,w,kind,seed);
 }
 fn floater(v: View, P: vec2f, w: f32, seed: u32, bloom: f32) -> vec2u {
     let close = smoothstep(0.04,0.34,w);

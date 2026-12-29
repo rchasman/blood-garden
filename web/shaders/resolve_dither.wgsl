@@ -171,7 +171,8 @@ override TURF: bool = true;
 fn vitalityCell(c: vec2i) -> f32 {
     let q = clamp(c,vec2i(0),vec2i(1023,511));
     let slot = q.y*1024+q.x;
-    return select(0.,1.,(activeGenomes[slot].w >> 24u)!=0u);
+    if (activeGenomes[slot].w >> 24u)==0u { return 0.; }
+    return smoothstep(0.05,0.60,views[slot].growth);
 }
 fn vitality(w: vec2f) -> f32 {
     let warped = groundWarp(w);
@@ -195,10 +196,11 @@ fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light
     }
     let root = vec2f(0.5,0.78)+jitter*vec2f(0.38,0.42);
     let d = fract(w*n)-root;
-    let height = (0.42+0.15*dna01(seed,4u))*(1.-0.26*alpine);
+    let sprout = smoothstep(0.,0.18,density-dna01(seed,1u));
+    let height = (0.42+0.15*dna01(seed,4u))*(1.-0.26*alpine)*mix(0.45,1.,sprout);
     let h = -d.y/height;
     if h<0. || h>1. { return 0u; }
-    let bend = smoothstep(0.15,1.,h)*turfWind((cell+root)/n)*0.20*(1.-alpine);
+    let bend = smoothstep(0.24,1.,h)*turfWind((cell+root)/n)*0.20*(1.-alpine);
     let x = d.x-bend-h*(dna01(seed,5u)-0.5)*0.15;
     let spread = 0.23*h*(1.6-0.6*h);
     let width = max(0.46*n/frame.pitch,0.078-0.042*h);
@@ -211,13 +213,14 @@ fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light
 fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u32 {
     if shoreline>=0.42 || g.elev>=5.8 { return 0u; }
     let alive = vitality(w);
-    if alive<=0. || ashAt(w)>=12. { return 0u; }
+    let ash = ashAt(w);
+    if alive<=0. || ash>=12. { return 0u; }
     let alpine = smoothstep(4.,5.8,g.elev);
-    let bank = g.moist>=4. && shoreline>=0.09 && shoreline<=0.34;
+    let bank = smoothstep(3.5,4.5,g.moist)*smoothstep(0.06,0.14,shoreline);
     let patchNoise = valueNoise(w*0.83+vec2f(4.2,7.6));
     let moss = smoothstep(0.25,0.35,g.cover)>patchNoise;
-    let density = alive*(1.-alpine)*(1.-smoothstep(0.34,0.42,shoreline))
-        *min(1.,0.42+0.46*patchNoise+select(0.,0.16,bank));
+    let density = alive*(1.-smoothstep(2.,12.,ash))*(1.-alpine)*(1.-smoothstep(0.34,0.42,shoreline))
+        *min(1.,0.42+0.46*patchNoise+0.16*bank);
     let detail = smoothstep(5.,8.,frame.pitch);
     if stipple(q,351u)>=detail {
         let dash = vec2i(q.x,(q.y & 63) >> 1u);

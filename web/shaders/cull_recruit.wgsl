@@ -108,7 +108,9 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     }
     plantState[slot] = state;
     let g = activeGenomes[slot];
-    if (g.w >> 24u == 0u) { return; }
+    let hasPlant = (g.w >> 24u) != 0u;
+    views[slot].growth = select(0., select(state.growth, 1., focused(slot)), hasPlant);
+    if (!hasPlant) { return; }
     if old==0u || (snap && changed) { springState[slot] = vec2f(0.); }
     let jitter = (vec2f(vec2u(state.seed, state.seed >> 8u) & vec2u(255u)) / 255. - 0.5) * 0.58;
     let center = screen/2 + vec2i(round((vec2f(cell) + 0.5 + jitter - frame.anchor) * frame.pitch) - frame.cameraPx);

@@ -769,6 +769,7 @@ async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, 
   const cells = 1024*512;
   buffers[1] = buf(cells*16);
   buffers[2] = buf(cells*16);
+  buffers[4] = buf(cells*32);
   buffers[14] = buf(cells*4);
   const resolve = makeResolve();
   const bare = makeResolve({ TURF: 0 });
@@ -811,6 +812,18 @@ async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, 
     assert(soil.includes(1) && !soil.some(turf), `bare meadow at ${pitch}`);
   }
   write(1,Uint32Array.from({ length: cells*4 },(_,i) => i%4 === 3 ? 1 << 24 : 0));
+  const setGrowth = g => {
+    const viewData = new Float32Array(cells*8);
+    for (let i = 0; i < cells; i++) viewData[i*8 + 3] = g;
+    write(4,viewData);
+  };
+  setGrowth(0);
+  assert(!(await strip(12)).some(turf), 'no turf pop-in at growth 0');
+  setGrowth(0.3);
+  const partialCount = (await strip(12)).filter(turf).length;
+  setGrowth(1);
+  const fullCount = (await strip(12)).filter(turf).length;
+  assert(partialCount > 0 && partialCount < fullCount, 'turf grows in smoothly with plant growth');
   for (const pitch of pitches) {
     const ground = await strip(pitch,0,bare);
     const meadow = await strip(pitch);
