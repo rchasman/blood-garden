@@ -303,6 +303,7 @@ async function shaderSources() {
 test('WebGPU compiles the garden shaders', async () => {
   const sources = await shaderSources();
   expect(sources.resolve_dither).toMatch(/@binding\(16\)\s+var<storage, read> groundField: array<u32>/);
+  expect(sources.resolve_dither).not.toContain('plantState');
   // Run Dawn with a null backend so shader validation works on machines without a GPU.
   const compiler = Bun.spawn([process.execPath, '-e', `
     import { create } from 'webgpu@0.6.2';
@@ -334,7 +335,7 @@ test('WebGPU compiles the garden shaders', async () => {
   expect(await compiler.exited).toBe(0);
 }, 30000);
 
-test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, windfall, fire and palette resolve', async () => {
+test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, windfall, fire, groundcover and palette resolve', async () => {
   const runner = Bun.spawn([process.execPath, '-e', `
     import { create, globals } from 'webgpu@0.6.2';
     import assert from 'node:assert/strict';
@@ -342,15 +343,15 @@ test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, win
     globalThis.gpu = create(['backend=metal']);
     const { instance } = await WebAssembly.instantiate(await Bun.file(${JSON.stringify(asset('blood_client.wasm').name)}).arrayBuffer());
     instance.exports.__wasm_call_ctors?.();
-    await (${checkWoodland})(gpu, globals, await Bun.stdin.json(), assert, instance.exports);
+    await (${checkWoodland})(gpu, globals, await Bun.stdin.json(), assert, instance.exports, ${checkTurf});
     delete globalThis.gpu;
   `], { stdin: new Blob([JSON.stringify(await shaderSources())]), stderr: 'inherit' });
   expect(await runner.exited).toBe(0);
 }, 30000);
 
-async function checkWoodland(gpu, globals, sources, assert, wasm) {
+async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
   const { GPUBufferUsage: B, GPUTextureUsage: T, GPUMapMode } = globals;
-  const device = await (await gpu.requestAdapter()).requestDevice();
+  const device = await (await gpu.requestAdapter()).requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
   try {
     device.pushErrorScope('validation');
     const trees = [64,65,66,67,68,69,70,71,113,122,64]; // Last pine grows at elevation 5.
@@ -402,9 +403,9 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     device.queue.writeBuffer(buffers[12],512,wasm.memory.buffer,ramps,128);
     write(0, frame);
     write(2, genomes);
-    function pass(code, entryPoint, indices) {
+    function pass(code, entryPoint, indices, constants = {}) {
       const module = device.createShaderModule({ code: sources.common + '\n' + code });
-      const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } });
+      const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint, constants } });
       const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: indices.map(binding =>
         ({ binding, resource: buffers[binding] === atlas ? atlas : { buffer: buffers[binding] } })) });
       return (x,y=1,z=1) => {
@@ -478,7 +479,8 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     const prepare = pass(sources.cull_recruit,'prepareDispatch',[0,5,7,15]);
     const splat = pass(sources.splat_vis,'splatTiles',[0,1,4,5,9,10]);
     const canopy = pass(sources.splat_vis,'splatCanopy',[0,1,4,5,9,10]);
-    const resolve = pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,16]);
+    const makeResolve = constants => pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,16],constants);
+    const resolve = makeResolve();
     const screens = scenes.map(scene => {
       if (scene === 'fire') {
         write(14,new Uint32Array(woody.length).fill(230));
@@ -758,5 +760,91 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       assert(duration >= lo - 0.001 && duration <= hi + 0.001, `growth ${token}: ${duration}`);
       assert.deepEqual(timed.map(read => !!(read()[i*4+3] & 2)), lifetimes.map(t => t < lifetimes[band]), `senescence ${token}`);
     }
+    await checkTurf({ device, buffers, buf, write, makeResolve, assert, B, GPUMapMode, stripBytes });
   } finally { device.destroy(); }
+}
+
+async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, GPUMapMode, stripBytes }) {
+  device.pushErrorScope('validation');
+  const cells = 1024*512;
+  buffers[1] = buf(cells*16);
+  buffers[2] = buf(cells*16);
+  buffers[14] = buf(cells*4);
+  const resolve = makeResolve();
+  const bare = makeResolve({ TURF: 0 });
+  const error = await device.popErrorScope();
+  assert.equal(error,null,error?.message);
+  const frame = new Uint32Array(76);
+  const f = new Float32Array(frame.buffer);
+  f[4] = 4;
+  f[18] = 512;
+  f[19] = 256;
+  frame[8] = 4;
+  frame[10] = 0xffffffff;
+  const stage = device.createBuffer({ size: stripBytes, usage: B.MAP_READ | B.COPY_DST });
+  async function strip(pitch, wind = 0, draw = resolve) {
+    f[2] = pitch;
+    f[7] = wind;
+    // Centre the sampled rows in the garden even at pitch 1.
+    f[1] = 360;
+    write(0,frame);
+    draw(160,8);
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(buffers[13],0,stage,0,stripBytes);
+    device.queue.submit([encoder.finish()]);
+    await stage.mapAsync(GPUMapMode.READ);
+    const pixels = new Uint32Array(stage.getMappedRange()).slice();
+    stage.unmap();
+    return pixels;
+  }
+  function habitat({ elev = 2, moist = 4, canopy = 7, ash = 0 } = {}) {
+    // Soil 0 and light 1 keep the meadow substrate below ink 2.
+    write(2,new Uint32Array(cells*4).fill(elev | moist << 8 | 1 << 24));
+    write(16,new Uint32Array(cells).fill(canopy | 210 << 8 | 0x80800000));
+    write(14,new Uint32Array(cells).fill(ash << 8));
+  }
+  habitat();
+  const pitches = [1,4,5,6.5,8,12,16,32];
+  const turf = ink => [2,10,11].includes(ink);
+  for (const pitch of pitches) {
+    const soil = await strip(pitch);
+    assert(soil.includes(1) && !soil.some(turf), `bare meadow at ${pitch}`);
+  }
+  write(1,Uint32Array.from({ length: cells*4 },(_,i) => i%4 === 3 ? 1 << 24 : 0));
+  for (const pitch of pitches) {
+    const ground = await strip(pitch,0,bare);
+    const meadow = await strip(pitch);
+    const marks = meadow.filter((ink,i) => ink !== ground[i]);
+    assert(marks.every(turf) && marks.includes(11), `meadow inks at ${pitch}`);
+    assert(marks.length > meadow.length*0.01 && marks.length <= meadow.length*0.28, `coverage at ${pitch}`);
+    assert(marks.filter(ink => ink === 10).length <= marks.length*0.03, `highlights at ${pitch}`);
+  }
+  frame[71] = 63 << 8;
+  const beforeWrap = await strip(4);
+  frame[71] = 0;
+  f[19] += 0.25;
+  const afterWrap = await strip(4);
+  f[19] -= 0.25;
+  assert.deepEqual(beforeWrap.subarray(1280),afterWrap.subarray(0,-1280),'world dashes across camera wrap');
+  const west = await strip(32,-4), east = await strip(32,4);
+  assert(west.includes(10) && west.filter((ink,i) => ink !== east[i]).length > 500, 'swaying meadow tips');
+  const roots = west.filter((ink,i) => turf(ink) && Math.floor(i/1280)%8 === 7);
+  assert(roots.length > 100 && west.every((ink,i) => Math.floor(i/1280)%8 !== 7 || ink === east[i]), 'fixed root rows');
+  habitat({ elev: 5 });
+  const alpine = await strip(32), alpineSoil = await strip(32,0,bare);
+  const sedge = alpine.filter((ink,i) => ink !== alpineSoil[i]);
+  assert(sedge.length > 0 && sedge.length < west.filter(turf).length && sedge.every(ink => ink === 11), 'thin alpine sedge');
+  habitat({ canopy: 1 });
+  const floor = await strip(32,0,bare), woods = await strip(32,4);
+  const moss = woods.filter((ink,i) => ink !== floor[i]);
+  assert(moss.includes(2) && moss.includes(11) && moss.every(ink => ink === 2 || ink === 11), 'moss cushions');
+  assert.deepEqual(woods,await strip(32,-4),'wind-still forest floor');
+  for (const cap of [12,13,14,17,18]) {
+    assert(floor.includes(cap) && floor.every((ink,i) => ink !== cap || woods[i] === cap), `fungi ink ${cap}`);
+  }
+  for (const scene of [{ ash: 20 }, { moist: 7 }, { elev: 7 }]) {
+    habitat(scene);
+    assert.deepEqual(await strip(32),await strip(32,0,bare),JSON.stringify(scene));
+  }
+  stage.destroy();
 }

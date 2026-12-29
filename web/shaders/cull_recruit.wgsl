@@ -13,13 +13,10 @@ fn lifecycle(g: vec4u) -> vec3f {
     }
 }
 fn windAt(g: vec4u, worldX: f32, woody: bool) -> f32 {
-    let K = 6.2831853/1100.;
-    let phase = 1.15*frame.time-K*worldX;
-    let gust = 0.72+0.28*sin(0.37*frame.time-0.35*K*worldX+1.3);
     let kind = token(g,5u);
     let response = select(1.,1.6,!woody && (kind==2u || kind==3u || kind==6u || token(g,7u)==12u));
-    let tremor = max(0.,response-1.2)*0.14*sin(phase*6.1);
-    return frame.windPx*response*(0.25+sin(phase)*gust+tremor);
+    let tremor = max(0.,response-1.2)*0.14*sin(windPhase(worldX)*6.1);
+    return frame.windPx*response*(valleyWind(worldX)+tremor);
 }
 fn brush(slot: u32, center: vec2i) {
     let dtc = clamp(frame.dt,0.,0.05);

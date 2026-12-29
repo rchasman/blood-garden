@@ -95,11 +95,14 @@ fn readGroundCell(c: vec2i) -> GroundCell {
     let flow = (vec2f(f32((gf >> 16u) & 255u), f32(gf >> 24u)) - 128.) / 64.;
     return GroundCell(f32(elev), f32(moist), f32(soil), f32(sun), isWater, cover, nutrients, flow);
 }
-fn sampleGround(w: vec2f) -> GroundCell {
+fn groundWarp(w: vec2f) -> vec2f {
     // Organic multi-scale domain warp breaks 1-cell squares into natural shorelines & scree seams up close.
     let n1 = vec2f(valueNoise(w * 1.15 + vec2f(3.1, 7.4)), valueNoise(w * 1.15 + vec2f(11.7, 2.3))) - 0.5;
     let n2 = vec2f(valueNoise(w * 3.7 + vec2f(19.2, 5.8)), valueNoise(w * 3.7 + vec2f(4.6, 13.9))) - 0.5;
-    let warped = w - 0.5 + n1 * 0.55 + n2 * 0.18;
+    return w - 0.5 + n1 * 0.55 + n2 * 0.18;
+}
+fn sampleGround(w: vec2f) -> GroundCell {
+    let warped = groundWarp(w);
     let c = vec2i(floor(warped));
     let f = smoothstep(vec2f(0.), vec2f(1.), fract(warped));
     let a = readGroundCell(c);
@@ -164,6 +167,71 @@ fn fungiInk(w: vec2f, g: GroundCell, light: Light, grain: f32) -> u32 {
     }
     return 0u;
 }
+override TURF: bool = true;
+fn vitalityCell(c: vec2i) -> f32 {
+    let q = clamp(c,vec2i(0),vec2i(1023,511));
+    let slot = q.y*1024+q.x;
+    return select(0.,1.,(activeGenomes[slot].w >> 24u)!=0u);
+}
+fn vitality(w: vec2f) -> f32 {
+    let warped = groundWarp(w);
+    let c = vec2i(floor(warped));
+    let f = smoothstep(vec2f(0.),vec2f(1.),fract(warped));
+    return mix(mix(vitalityCell(c),vitalityCell(c+vec2i(1,0)),f.x),
+               mix(vitalityCell(c+vec2i(0,1)),vitalityCell(c+vec2i(1,1)),f.x),f.y);
+}
+fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light) -> u32 {
+    let cell = floor(w*n);
+    let seed = hash(u32(cell.x) ^ (u32(cell.y)*747796405u));
+    if dna01(seed,1u)>=density { return 0u; }
+    let jitter = vec2f(dna01(seed,2u),dna01(seed,3u))-0.5;
+    let lamped = light.lamp>0.2;
+    let dim = light.sun<0.55 && !lamped;
+    if moss {
+        let d = (fract(w*n)-0.5-0.38*jitter)*vec2f(3.,4.6);
+        let r = dot(d,d)+0.34*(valueNoise(w*n*5.)-0.5);
+        if r>1. { return 0u; }
+        return select(2u,11u,!dim && r>0.62+0.2*d.y);
+    }
+    let root = vec2f(0.5,0.78)+jitter*vec2f(0.38,0.42);
+    let d = fract(w*n)-root;
+    let height = (0.42+0.15*dna01(seed,4u))*(1.-0.26*alpine);
+    let h = -d.y/height;
+    if h<0. || h>1. { return 0u; }
+    let bend = smoothstep(0.15,1.,h)*turfWind((cell+root)/n)*0.20*(1.-alpine);
+    let x = d.x-bend-h*(dna01(seed,5u)-0.5)*0.15;
+    let spread = 0.23*h*(1.6-0.6*h);
+    let width = max(0.46*n/frame.pitch,0.078-0.042*h);
+    let sideHeight = 0.68+0.14*sign(x)*(dna01(seed,6u)-0.5);
+    if abs(x)>width && (h>sideHeight || abs(abs(x)-spread)>width) { return 0u; }
+    if dim { return 2u; }
+    let gleam = select(0.18,0.32,lamped);
+    return select(11u,10u,alpine==0. && h>0.84 && dna01(seed,7u)<gleam);
+}
+fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u32 {
+    if shoreline>=0.42 || g.elev>=5.8 { return 0u; }
+    let alive = vitality(w);
+    if alive<=0. || ashAt(w)>=12. { return 0u; }
+    let alpine = smoothstep(4.,5.8,g.elev);
+    let bank = g.moist>=4. && shoreline>=0.09 && shoreline<=0.34;
+    let patchNoise = valueNoise(w*0.83+vec2f(4.2,7.6));
+    let moss = smoothstep(0.25,0.35,g.cover)>patchNoise;
+    let density = alive*(1.-alpine)*(1.-smoothstep(0.34,0.42,shoreline))
+        *min(1.,0.42+0.46*patchNoise+select(0.,0.16,bank));
+    let detail = smoothstep(5.,8.,frame.pitch);
+    if stipple(q,351u)>=detail {
+        let dash = vec2i(q.x,(q.y & 63) >> 1u);
+        let paired = stipple(dash,731u)<0.08*density;
+        if !paired && stipple(q,182u)>=0.075*density { return 0u; }
+        let dim = light.sun<0.55 && light.lamp<=0.2;
+        return select(11u,2u,dim || (moss && !paired));
+    }
+    // Dither between adjacent world grids. The finer grid becomes the next coarse grid.
+    let octave = max(0.,log2(frame.pitch/8.));
+    let n = exp2(floor(octave));
+    let fine = stipple(q,927u)<smoothstep(0.,1.,fract(octave));
+    return tuftInk(w,select(n,2.*n,fine),density,moss,alpine,light);
+}
 fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let w = worldAt(p);
     if studio() || !inGarden(w) { return 0u; }
@@ -187,6 +255,10 @@ fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     if frame.pitch >= 4.0 && g.nutrients > 0.54 && g.cover > 0.22 && g.moist >= 3.0 && g.elev < 5.5 && shoreline <= 0.42 {
         let fungus = fungiInk(w, g, light, grain);
         if fungus != 0u { return fungus; }
+    }
+    if TURF {
+        let turf = turfInk(w,worldPx(p),g,shoreline,light);
+        if turf!=0u { return turf; }
     }
     let lit = light.lamp * light.lamp;
     let shade = (0.74 * (1. - light.sun) + 0.34 * g.cover) * (1. - 0.74 * light.lamp);
@@ -267,7 +339,10 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     }
     let seed = hash(slot + 1u);
     let grain = stipple(d - rootAnchorFor(isCanopy(g)), seed);
-    if usedRung != 0u && hit.ink == 0u { return revealPaper(p, litGround(p, light, stipple(worldPx(p),0u))); }
+    if usedRung != 0u && hit.ink == 0u {
+        let paperGrain = stipple(worldPx(p), 0u);
+        return revealPaper(p, litGround(p, illumination(p, 0u, paperGrain), paperGrain));
+    }
     let neighbour = frame.plateSlot >= 0 && !focused(slot);
     let bloom = unpack2x16unorm(v.pose.z).y;
     let m = hit.ink;

@@ -121,6 +121,15 @@ fn pixelJob(id: vec3u, s: u32) -> vec3u {
     let linear = id.y * 2048u + id.x;
     return vec3u(linear % s, (linear / s) % s, linear / (s*s));
 }
+const WIND_K = 6.2831853/1100.;
+fn windPhase(worldX: f32) -> f32 { return 1.15*frame.time-WIND_K*worldX; }
+fn valleyWind(worldX: f32) -> f32 {
+    let gust = 0.72+0.28*sin(0.37*frame.time-0.35*WIND_K*worldX+1.3);
+    return 0.25+sin(windPhase(worldX))*gust;
+}
+fn turfWind(rootW: vec2f) -> f32 {
+    return sign(frame.windPx)*valleyWind(rootW.x)/1.25;
+}
 fn sway(slot: u32, v: View, row: i32) -> i32 {
     if focused(slot) || frame.rung == 0u { return 0; }
     // The upper half of pose.w is zero on an atlas miss, otherwise biased wind.
