@@ -61,7 +61,7 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
 
   const hit = alloc(12);
   const dock = (await asset('index.html').text()).split('id="tools"')[1];
-  const buttons = [...dock.matchAll(/aria-keyshortcuts="(\d)".*?<\/svg>(\w+)<\/button>/g)];
+  const buttons = [...dock.matchAll(/aria-keyshortcuts="(\d)"[^>]*>.*?<span class="label">(\w+)<\/span><\/button>/g)];
   expect(buttons.map(([, key, name]) => [key, name])).toEqual([
     ['1', 'Inspect'], ['2', 'Fireball'], ['3', 'Spring'], ['4', 'Breed'],
   ]);

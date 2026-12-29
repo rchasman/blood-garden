@@ -6,6 +6,8 @@ naturgemalde
 node_modules/
 tmp/
 *.png
+!web/logo.png
+!web/favicon.png
 
 blood-garden
 .vercel/
