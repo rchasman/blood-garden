@@ -81,7 +81,13 @@ async function boot() {
   const words = (ptr, size) => new Uint32Array(wasm.memory.buffer, ptr, size);
   const stateLen = wasm.bg_state_size(), frameLen = wasm.bg_frame_size();
   const state = [alloc(stateLen), stateLen], frameOut = alloc(frameLen), placementOut = alloc(16);
-  const uiState = [alloc(wasm.bg_ui_state_size()), wasm.bg_ui_state_size()];
+  function createUiState() {
+    const size = wasm.bg_ui_state_size();
+    const ui = [alloc(size), size];
+    wasm.bg_ui_init(...ui);
+    return ui;
+  }
+  const uiState = createUiState(), earlyActions = createUiState();
   const pickBuf = alloc(25 * 4), svgOut = alloc(512), tapeScanBuf = alloc(24 * 16), queueOut = alloc(16);
   const eventLen = 25, eventOut = alloc(eventLen * 4);
   const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
@@ -92,7 +98,6 @@ async function boot() {
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
   wasm.bg_init(...state, paletteRgba, 128, ramps, 32, noiseOut, 4096);
-  wasm.bg_ui_init(...uiState);
 
   const modules = await shaders(device);
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -325,6 +330,7 @@ async function boot() {
   let stream, debounce, upload, wave;
   let session = new AbortController(), pending = Promise.resolve();
   let living = false, available = true, ready = false, burning = false;
+  let seeded = false;
   let simBusy = false;
   const wind = () => Number($('wind').ariaPressed === 'true');
   // Keep sparse writes in server order, including across a staged checkpoint swap.
@@ -341,6 +347,7 @@ async function boot() {
   function stopSession() {
     session.abort();
     clearTimeout(debounce);
+    seeded = false;
     ready = false;
     cancel();
   }
@@ -415,6 +422,7 @@ async function boot() {
     living = false;
     wasm.bg_sim_clock(...uiState, 0, 1, clockOut, 2);
     wasm.bg_clear_queues(...uiState);
+    wasm.bg_clear_queues(...earlyActions);
     $('turbo').disabled = true;
     climate.value = 0;
     updateReadings();
@@ -430,6 +438,8 @@ async function boot() {
       closePlate();
       message('Preparing bare soil…');
       let current = await post(`/api/grow/start?${conditions}`, signal);
+      signal.throwIfAborted();
+      seeded = true;
       for (let i = 0; ; i++) {
         const id = wasm.bg_grow_step(i), next = wasm.bg_grow_step(i + 1) >>> 0;
         const display = queueGenomes(current, signal, id);
@@ -546,7 +556,8 @@ async function boot() {
     living = true;
   }
   async function dispatchEvents(signal) {
-    while (wasm.bg_pop_action(...uiState, queueOut, 4)) {
+    while (wasm.bg_pop_action(...earlyActions, queueOut, 4) ||
+           (ready && wasm.bg_pop_action(...uiState, queueOut, 4))) {
       await applyEvent(...words(queueOut, 4));
       signal.throwIfAborted();
     }
@@ -556,23 +567,23 @@ async function boot() {
     }
   }
   async function simulate(signal, flags) {
-    if (flags & 1) await dispatchEvents(signal);
+    await dispatchEvents(signal);
     signal.throwIfAborted();
     if (!shouldRun()) return;
     await enqueue(async () => {
       if ((flags & 2) && burning) await fireUpdate(`/api/fire/step?dt=0.05&windX=${1.1*wind()}&windY=${0.18*wind()}`, signal);
-      if ((flags & 4) && available) await ecosystem(signal);
+      if ((flags & 4) && ready && available) await ecosystem(signal);
     }, signal);
   }
   function advance(time) {
-    if (!ready || simBusy) return;
+    if ((!seeded && !ready) || simBusy) return;
     const flags = wasm.bg_sim_clock(...uiState, time, 0, clockOut, 2);
     if (!flags) return;
     simBusy = true;
     const { signal } = session;
     simulate(signal, flags).catch(error => {
       if (!signal.aborted) {
-        ready = false;
+        stopSession();
         message(`${error.message}. Select Grow to retry.`);
       }
     }).finally(() => { simBusy = false; });
@@ -622,7 +633,9 @@ async function boot() {
       inspect(u, v).catch(error => message(error.message));
     } else if (action >= 2 && action <= 4) {
       const [x, y, radius] = floats(hitOut, 3);
-      wasm.bg_queue_action(...uiState, action - 1, action === 3 ? 0 : Math.round(radius), x, y);
+      // Spring and Fireball can bypass Breed and changes that restart training.
+      const queue = !ready && action !== 4 ? earlyActions : uiState;
+      wasm.bg_queue_action(...queue, action - 1, action === 3 ? 0 : Math.round(radius), x, y);
     }
   }
   canvas.onpointerup = ({ pointerType, pointerId, offsetX, offsetY }) => {
