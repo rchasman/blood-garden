@@ -120,6 +120,63 @@ extends farther east than west. Living trees, burning cells and water stay
 intact. Apply only the returned records. Keep the updated ground, pollen,
 lineage and seeds for the next ecosystem tick. Leave fire and fauna in place.
 
+## Browser bridge
+
+Allocate one 256-byte `br` per garden, separate from worker memory. Pass the same
+buffer to all bridge calls in request order. All slices use the pointer and
+**element count** convention above. URL, focus and header lengths are bytes.
+
+```blood
+eng_bridge_init(mut br: [u8], worker_count: u32)
+eng_bridge_slice(br: [u8], worker_idx: u32, mut out2: [u32])
+eng_bridge_route(mut br: [u8], url_utf8: [u8], mut ints_out: [u32], mut floats_out: [f32]) -> u32
+eng_bridge_record_decode(mut br: [u8], tokens: u32, decode_ms: f32, alive: u32, enforce_masks: u32, unmasked_pct: f32)
+eng_bridge_record_train(mut br: [u8], loss: f32, train_ms: f32, step: u32)
+eng_bridge_record_patch(mut br: [u8], tokens: u32, alive: u32)
+eng_bridge_after_fire(mut br: [u8], packet: [u8], pioneer_tokens: u32)
+eng_bridge_headers(br: [u8], focus_utf8: [u8], mut out_utf8: [u8]) -> u32
+```
+
+Init sets seed 42, balanced selection, masked legality 100%, drift `0xc0a57a1`
+and zero telemetry. Worker `i` starts at `floor(i * 524288 / worker_count)` and
+ends before the next boundary. `out2` receives start and count. An out-of-range
+index returns `[524288, 0]`.
+
+Pass a UTF-8 path with optional query and two arrays of eight elements each.
+Use the return value to select the operation. Zero means invalid input. Ignore
+both arrays on failure. The browser schedule uses 20,000 steps, independent of
+the 32,000-step engine default.
+
+| ID | Path | u32 output | f32 output |
+| ---: | --- | --- | --- |
+| 1 | `/api/status` | | |
+| 2 | `/api/grow/start` | mode, seed, 44000 | climate |
+| 3 | `/api/grow/step` | start step, steps remaining in request, 20000, final, generation | |
+| 4 | `/api/evolve` | mode, train required, seed, 20000, generation | climate |
+| 5 | `/api/burst` | generation, drift seed | |
+| 6 | `/api/eco/step` | tick, la, generation | wx, wy, lx, ly |
+| 7 | `/api/lineage` | slot | |
+| 8 | `/api/breed` | local seed, generation | x, y, radius (default 36) |
+| 9 | `/api/spring` | generation | x, y |
+| 10 | `/api/fire/ignite` | | x, y, radius (default 6) |
+| 11 | `/api/fire/step` | generation | 0.05, windX, windY |
+
+Before the first grow or evolve request, only status, grow start and evolve
+are available. Grow resets the epoch and starts generation 1. Evolve requires training on the
+first decode, on a mode change or with `retrain=1`. Climate clamps to -1 through
+4. Use `record_train` with the completed step after each training batch. Each
+successful route clears the previous training time. `record_decode` advances
+the epoch once per complete garden and records speed, legality and living count.
+Breed advances the epoch during routing. `record_patch` adds tokens and takes
+the **absolute** living count. For ecosystem ticks pass the previous count.
+`after_fire` adds one plant per 15 pioneer tokens and subtracts one per flagged
+cell in a BGFR packet. Ignition permits off-grid centres. Fire step requires a
+positive `dt` and always advances one 0.05-second tick.
+
+`headers` returns the number of bytes of LF-terminated `X-Name: value` lines,
+without a NUL. Supply 512 bytes and pass an empty focus except for breed replies.
+A short destination or invalid focus returns zero. The token counter is u64.
+
 ## Simulation
 
 Use grid coordinates and radii in slots. Moisture 7 in an override identifies a

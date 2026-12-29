@@ -2,6 +2,14 @@ Package {
     name: "blood_engine"
     src: "src"
     ffi: Ffi { symbols: [
+        "eng_bridge_init",
+        "eng_bridge_slice",
+        "eng_bridge_route",
+        "eng_bridge_record_decode",
+        "eng_bridge_record_train",
+        "eng_bridge_record_patch",
+        "eng_bridge_after_fire",
+        "eng_bridge_headers",
         "eng_constants",
         "eng_init_masks",
         "eng_init_weights",
