@@ -214,6 +214,35 @@ fn seedlingInk(P: vec2f, tip: vec2f, growth: f32, sigma: f32, s: u32) -> u32 {
     if length((P-tip)*vec2f(1.25,0.85))<bud { return green(3u,115u); }
     return 0u;
 }
+// Five bowed green sepals peeling backward 115 degrees as the bud opens (ported from flower-maker).
+fn calyxInk(bx: f32, by: f32, open: f32) -> u32 {
+    if open>=0.73 || abs(bx)>1.55 || by< -1.25 || by>1.15 { return 0u; }
+    let reach = 1.-smoothstep(0.54,0.73,open);
+    if reach<=0.01 { return 0u; }
+    let sides = array<f32,5>(0.08,-0.54,0.61,-1.,1.);
+    for (var i=0; i<5; i++) {
+        let side = sides[i];
+        let peel = pow(smoothstep(0.16+f32(4-i)*0.02,0.55,open),1.3);
+        let angle = peel*2.0071286;
+        let len = (1.56-0.13*abs(side)-0.69*peel)*reach;
+        let dx = side*sin(angle)*len;
+        let dy = -cos(angle)*len;
+        let inv = 1./max(0.0001,dx*dx+dy*dy);
+        let h = (bx*dx+(by-0.72)*dy)*inv;
+        if h<=0. || h>=1. { continue; }
+        let bow = 4.*h*(1.-h);
+        let d = ((by-0.72)*dx-bx*dy)*sqrt(inv)-side*bow*(0.22-0.12*peel)*reach;
+        let w = (0.10+0.22*sqrt(h))*(1.-h)*(1.45-0.46*peel)*reach;
+        if abs(d)>w { continue; }
+        let rib = d/max(0.001,w);
+        var tone = 138.+55.*rib+44.*bx-49.*h;
+        if abs(rib)>0.86 { tone += 60.; }
+        if abs(rib)<0.10 { tone -= 60.; }
+        let vein = u32(fract(atan2(dy,dx)/6.2831853)*255.) >> 1u;
+        return (1u << 24u) | (vein << 16u) | (3u << 12u) | u32(clamp(tone,0.,255.));
+    }
+    return 0u;
+}
 fn headSample(v: View, apex: vec2f, delta: vec2f, scale: f32, flare: f32, twist: f32) -> u32 {
     let dx = delta.x/max(0.05,scale*flare)-0.14*twist*delta.y/max(1.,scale*24.);
     return loadPlate(v,apex+vec2f(dx,delta.y/scale));
@@ -246,7 +275,15 @@ fn woodySource(v: View, P: vec2f) -> vec2f {
 }
 fn liveWood(v: View, q: vec2f) -> u32 {
     let m = loadPlate(v,q);
-    if inkOrgan(m)>=4u && v.growth<0.82+0.16*inkGate(m) { return green(2u,128u) | (m & (STEM_UNDER | BUD_UNDER)); }
+    if inkOrgan(m)>=4u {
+        let open = smoothstep(0.72+0.14*inkGate(m),0.98,v.growth);
+        if open<0.22 { return green(3u,116u) | (m & (STEM_UNDER | BUD_UNDER)); }
+        if open<0.999 {
+            let fresh = u32(44.*(1.-open));
+            let tone = select(0u,(m & 255u)-fresh,(m & 255u)>fresh);
+            return (m & ~255u) | tone;
+        }
+    }
     return m;
 }
 fn liveHerb(v: View, P: vec2f, o: f32, sprout: bool) -> u32 {
@@ -254,14 +291,61 @@ fn liveHerb(v: View, P: vec2f, o: f32, sprout: bool) -> u32 {
     let sigma = unpack2x16unorm(v.pose.z).x;
     if sigma>0. {
         let apex = unpack2x16unorm(v.pose.x)*256.;
-        let outer = smoothstep(0.10,0.72,o);
-        let middle = smoothstep(0.25,0.86,o);
-        let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
-        let flare = 0.34+0.66*(0.68*outer+0.32*middle);
-        let head = headSample(v,apex,P-tip,max(0.35,sigma),flare,twist);
-        if (head & HEAD)!=0u {
-            if inkOrgan(head)==1u || (o>0. && inkGate(head)<=o) { return head; }
-            if (head & BUD_UNDER)!=0u { return green(3u,107u); }
+        let delta = P-tip;
+        if o>=0.999 && sigma>=0.999 {
+            let head = loadPlate(v,apex+delta);
+            if (head & HEAD)!=0u { return head; }
+        } else {
+            let outer = smoothstep(0.10,0.72,o);
+            let middle = smoothstep(0.25,0.86,o);
+            let inner = smoothstep(0.42,0.98,o);
+            let twist = 0.65*pow(1.-smoothstep(0.15,0.92,o),2.);
+            let flare = 0.34+0.66*(0.68*outer+0.32*middle);
+            let rad = (0.54+0.46*smoothstep(0.,1.,o))*mix(0.68,1.,sigma);
+            let unit = 26.*rad;
+            let bx = delta.x/max(1.,unit);
+            let by = delta.y/max(1.,unit);
+            let folded = 1.-middle;
+            let wrap = 1.-smoothstep(0.14,0.46,o);
+            let hip = (1.-smoothstep(0.51,0.73,o))*smoothstep(0.28,0.43,o);
+            let vb = (by+0.21*folded)/max(0.4,1.-0.19*folded);
+            let ub = (bx/max(0.25,flare)-0.13*twist*vb)/max(0.32,1.-folded*0.46*clamp(-vb,0.,1.));
+            let head = loadPlate(v,apex+vec2f(ub,vb)*26.);
+            let core = loadPlate(v,apex);
+            let isBloom = (core & HEAD)!=0u || (head & HEAD)!=0u;
+            if isBloom && o<0.73 {
+                let sepal = calyxInk(bx,by,o);
+                if sepal!=0u { return sepal; }
+            }
+            var mark = 0u;
+            if (head & HEAD)!=0u && (inkOrgan(head)==1u || (o>0. && inkGate(head)<=o)) {
+                mark = head;
+            }
+            if mark==0u && isBloom && hip>0.01 {
+                let hr = vec2f(bx/(0.23*hip),(by-0.49)/0.33);
+                if dot(hr,hr)<=1. {
+                    return (1u << 24u) | (32u << 16u) | (3u << 12u) | u32(clamp(137.+210.*bx+42.*by,0.,255.));
+                }
+            }
+            if isBloom && wrap>0.01 && abs(bx)<0.30*wrap && by<0.72 && by> -1.02 {
+                let h = (0.72-by)/1.74;
+                let bw = 0.27*sqrt(max(0.,4.*h*(1.-h)))*wrap;
+                if abs(bx)<bw {
+                    let seam = fract(1.6*bx/max(0.001,bw)+2.2*h);
+                    let ramp = select(inkRamp(head),inkRamp(core),(core & HEAD)!=0u && inkRamp(core)!=0u);
+                    let tone = u32(clamp(86.+132.*seam+36.*h,0.,255.));
+                    mark = (1u << 24u) | HEAD | (94u << 16u) | (4u << 12u) | (ramp << 8u) | tone;
+                }
+            }
+            if mark!=0u {
+                if o<0.999 && inkOrgan(mark)==4u {
+                    let fresh = u32(48.*(1.-inner)*clamp(vb+0.66,0.,1.));
+                    let tone = select(0u,(mark & 255u)-fresh,(mark & 255u)>fresh);
+                    return (mark & ~255u) | tone;
+                }
+                return mark;
+            }
+            if (head & BUD_UNDER)!=0u && o<0.55 { return green(3u,107u); }
         }
     }
     let m = loadPlate(v,P);

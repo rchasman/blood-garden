@@ -160,12 +160,12 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         else {
             let sourceSide = 2u << usedRung;
             apex = stemPoint(g,slot,stemHeight(g,slot),sourceSide);
-            let h = (125.-apex.y)*smoothstep(0.08,0.66,g01);
+            let h = (125.-apex.y)*smoothstep(0.06,0.66,g01);
             tip = stemPoint(g,slot,h,sourceSide);
         }
     }
-    let sigma = smoothstep(0.42,0.74,g01);
-    let bloom = openness(g,slot)*smoothstep(0.64,0.98,g01);
+    let sigma = smoothstep(0.42,0.72,g01);
+    let bloom = openness(g,slot)*smoothstep(0.55,1.0,g01);
     let wind = select(0u,u32(32768.+round(clamp(ambient,-16.,16.)*2047.)),ready);
     let pose = vec4u(pack2x16unorm(apex/256.),pack2x16unorm(tip/256.),
                      pack2x16unorm(vec2f(sigma,bloom)),pack2x16unorm(vec2f(wither,0.)) | (wind << 16u));
