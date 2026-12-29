@@ -616,6 +616,11 @@ fn leafCloud(p: vec2f, radii: vec2f, seed: u32, genus: u32) -> u32 {
     let edge = leaf.x+leaf.y;
     var rim = 0.96+0.32*grain-0.45*edge;
     var shade = 105.+54.*q.y+29.*r2+83.*grain-select(0.,62.,leaf.x<0.1);
+    if genusGuild(genus)==TREE {
+        let lobe = sin(0.47*p.x+grain)*cos(0.43*p.y+f32(seed & 7u));
+        rim += 0.19*lobe;
+        shade = 86.+75.*q.y+28.*q.x+39.*r2+77.*grain-26.*lobe-select(0.,41.,leaf.x<0.1);
+    }
     switch genus {
         case 51u: { rim += 0.25*cos(9.*atan2(q.y,q.x+0.001)+grain); }
         case 52u: { shade += 30.*sin(16.*q.y+4.*q.x*q.x); }
@@ -642,27 +647,82 @@ fn cone(p: vec2f) -> u32 {
     let scale = fract(0.32*(p.y-abs(p.x)));
     return specimenInk(5u,select(3u,2u,scale<0.28),184.+58.*scale+7.*p.x);
 }
-fn spire(p: vec2f, larch: bool, trunk: u32, h: Habit) -> u32 {
+// Project onto the chord, then refine along the quadratic's local tangent.
+// Return distance to the tapered edge and a signed cross-section in [-1,1].
+fn limb(p: vec2f, a: vec2f, ctrl: vec2f, b: vec2f, r0: f32, r1: f32) -> vec2f {
+    if any(p<min(a,min(ctrl,b))-r0) || any(p>max(a,max(ctrl,b))+r0) { return vec2f(1.,0.); }
+    let chord = b-a;
+    let bow = 2.*ctrl-a-b;
+    var t = clamp(dot(p-a,chord)/max(0.001,dot(chord,chord)),0.,1.);
+    let v = chord+(1.-2.*t)*bow;
+    let d = p-a-t*(chord+(1.-t)*bow);
+    t = clamp(t+dot(d,v)/max(0.001,dot(v,v)),0.,1.);
+    let offset = p-a-t*(chord+(1.-t)*bow);
+    let radius = mix(r0,r1,t);
+    let axis = chord+(1.-2.*t)*bow;
+    let across = dot(offset,vec2f(-axis.y,axis.x))*inverseSqrt(max(0.001,dot(axis,axis)));
+    return vec2f(length(offset)-radius,across/radius);
+}
+fn bark(p: vec2f, a: vec2f, ctrl: vec2f, b: vec2f, r0: f32, r1: f32, genus: u32, h: Habit) -> u32 {
+    let section = limb(p,a,ctrl,b,max(h.pen,r0),max(h.pen,r1));
+    if section.x>0. { return 0u; }
+    let axis = b-a;
+    let x = section.y;
+    let light = x*sign(axis.x-axis.y)*select(1.,-1.,(h.dna & 1u)==0u);
+    let roundness = 57.*light+44.*x*x;
+    let furrow = sin(2.8*r0*x+0.8*sin(0.23*p.y+h.phase));
+    var tone = 141.+roundness+36.*furrow;
+    if genus==48u { tone += 26.-93.*smoothstep(29.,83.,-p.y); }
+    if genus==52u { tone = 136.+roundness+6.*furrow; }
+    if genus==54u {
+        let stripe = -0.17*p.y+0.08*x;
+        let scar = fract(stripe)<0.19 && abs(x-1.4*jitter(h.dna,u32(stripe)).x)<0.48;
+        tone = select(47.+0.75*roundness,255.,scar);
+    }
+    let angle = atan2(axis.y,axis.x);
+    return orientedInk(1u,select(3u,1u,genus==54u),tone,u32(fract(angle/TAU)*255.));
+}
+fn bole(p: vec2f, ctrl: vec2f, fork: vec2f, width: f32, neck: f32, genus: u32, h: Habit) -> u32 {
+    bakeGate = 0.08+0.49*clamp(p.y/fork.y,0.,1.);
+    var wood = bark(p,vec2f(0.),ctrl,fork,width,neck,genus,h);
+    if p.y> -24. {
+        for (var i=0u; i<3u; i++) {
+            let u = f32(i)-1.;
+            let j = jitter(h.dna,49u+i);
+            let heel = vec2f(u*width*0.53,-17.+6.*j.x);
+            let knee = vec2f(u*width*0.91,-2.);
+            let foot = vec2f(u*(width+10.)+6.*j.y,0.);
+            let root = bark(p,heel,knee,foot,width*0.49,1.4,genus,h);
+            if root!=0u { wood = root; }
+        }
+    }
+    return wood;
+}
+fn spire(p: vec2f, genus: u32, h: Habit) -> u32 {
+    let larch = genus==50u;
+    let trunk = bole(p,vec2f(0.,-60.),vec2f(0.,-121.),5.5,0.7,genus,h);
     var c = Woodcut(trunk,0u,0u);
     let x = abs(p.x);
     let side = u32(p.x>0.);
-    for (var i=0u; i<9u; i++) {
+    for (var i=0u; i<11u; i++) {
         let j = jitter(h.dna,i*2u+side);
-        let level = f32(i)/8.;
-        let span = (7.+40.*level+5.*j.x)*h.crown;
+        let level = f32(i)*0.1;
+        let span = min(55.,(5.+46.*level+6.*j.x)*h.crown);
         let t = x/span;
-        let y = p.y+114.-82.*level+4.*j.y;
-        if t>1.13 || y< -12. || y>30. { continue; }
-        let bend = select((7.+13.*level)*t*(1.52-0.89*t),3.*t-5.*t*t,larch);
-        let d = y-bend;
+        let y = p.y+115.-80.*level+4.*j.y;
+        if t>1.07 || y< -15. || y>33. { continue; }
+        let sweep = select(6.+13.*level,4.+6.*level,larch);
+        let tip = select(0.56,-0.33,larch)*sweep;
+        let d = y-t*mix(2.*sweep,tip,t);
         bakeGate = 0.5+j.x;
-        if t<=1. && abs(d)<max(h.pen,1.6-t) { c.wood = specimenInk(1u,3u,224.); }
+        let arm = bark(vec2f(x,y),vec2f(0.),vec2f(span*0.5,sweep),vec2f(span,tip),1.5+1.2*level,0.63,genus,h);
+        if arm!=0u && c.wood==0u { c.wood = arm; }
         let tuft = fract(x/5.-0.09*d+j.z)-0.5;
-        let lengthY = (10.+5.*level-5.*t)*(1.-abs(tuft));
+        let lengthY = (8.+8.*level-5.*t)*(1.-abs(tuft));
         let barb = fract(1.7*tuft-0.32*d);
-        if abs(d)<lengthY && !(barb<0.23 && abs(d)>3.) && (!larch || abs(tuft)<0.31) {
+        if abs(d)<lengthY && !(barb<0.23 && abs(d)>3.) && (!larch || abs(tuft)<0.34) {
             let gold = larch && j.y+barb>1.;
-            c.leaves = orientedInk(2u,select(0u,2u,gold),select(164.,68.,larch)+8.*d+61.*barb,select(98u,31u,side==1u));
+            c.leaves = orientedInk(2u,select(0u,2u,gold),select(132.,68.,larch)+9.*d+62.*barb+29.*(1.-t),select(98u,31u,side==1u));
         }
         if i>2u && (i+side)%3u==0u {
             let pod = cone(vec2f(x-0.78*span,d-select(9.,-4.,larch))*select(1.,1.6,larch));
@@ -670,15 +730,6 @@ fn spire(p: vec2f, larch: bool, trunk: u32, h: Habit) -> u32 {
         }
     }
     return overWood(c);
-}
-fn trunkX(t: f32, genus: u32, alpine: bool) -> f32 {
-    switch genus {
-        case 48u: { return select(10.*sin(4.*t),29.*t+6.*sin(8.*t),alpine); }
-        case 49u,50u,52u: { return 0.; }
-        case 51u: { return 5.*sin(7.*t)+2.*sin(13.*t); }
-        case 53u,106u: { return 4.*sin(10.*t); }
-        default: { return 1.5*sin(6.*t); }
-    }
 }
 
 fn needlePlate(q: vec2f, seed: u32) -> u32 {
@@ -735,70 +786,76 @@ fn treeFruit(genus: u32, q: vec2f, seed: u32, h: Habit) -> u32 {
     return 0u;
 }
 fn tree(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
+    if p.y>0. { return 0u; }
+    if genus==49u || genus==50u { return spire(p,genus,h); }
     let pine = genus==48u;
     let alpine = pine && token(g,0u)>=5u;
-    let tiered = genus==49u || genus==50u;
     let birch = genus==54u;
-    let rise = -p.y;
-    var height = 65.;
-    var width = 5.;
-    var radii = vec2f(21.,17.);
+    let habit = jitter(h.dna,64u);
+    var height = 45.;
+    var width = 8.;
+    var radii = vec2f(18.,16.);
+    var bend = 7.*habit.x;
     switch genus {
-        case 48u: { height = select(81.,35.,alpine); width = 3.8; }
-        case 49u,50u: { height = 119.; width = 3.6; }
-        case 51u: { width = 8.4; }
-        case 52u: { height = 83.; radii = vec2f(17.,24.); }
-        case 53u: { width = 7.8; radii = vec2f(22.,21.); }
-        case 54u: { width = 3.6; height = 83.; radii = vec2f(15.,13.); }
-        case 55u: { height = 42.; width = 4.; radii = vec2f(18.,20.); }
-        case 97u: { radii = vec2f(14.,11.); }
-        case 106u: { radii = vec2f(20.,11.); }
+        case 48u: { height = select(68.,32.,alpine); width = 6.8; bend += select(8.,-6.,alpine); }
+        case 51u: { width = 10.; height = 38.; bend += 8.; }
+        case 52u: { height = 52.; radii = vec2f(17.,20.); bend *= 0.36; }
+        case 53u: { width = 9.; radii = vec2f(20.,18.); }
+        case 54u: { width = 5.6; height = 56.; radii = vec2f(15.,14.); }
+        case 55u: { height = 32.; width = 9.; radii = vec2f(17.,19.); }
+        case 97u: { radii = vec2f(15.,13.); }
+        case 106u: { bend += 9.; radii = vec2f(19.,12.); }
         default: {}
     }
-    let t = clamp(rise/height,0.,1.);
-    let flare = max(0.,1.-rise/16.);
-    let dx = p.x-trunkX(t,genus,alpine);
-    let radius = width*(1.-0.74*t+1.54*flare*flare);
-    var c: Woodcut;
-    bakeGate = 0.08+0.49*t;
-    if rise>=0. && rise<=height && abs(dx)<max(h.pen,radius) {
-        let furrow = sin(3.*dx+0.24*rise);
-        let lenticel = fract(0.16*rise)<0.2 && dx*sign(sin(floor(rise*0.16)*5.))> -1.;
-        var tone = 222.+23.*furrow+21.*dx/radius;
-        if genus==52u { tone = 140.+31.*dx/radius; }
-        if genus==55u || genus==97u { tone = 244.+11.*furrow; }
-        if genus==53u || genus==106u { tone -= 63.*max(0.,sin(dx+0.4*rise)); }
-        c.wood = specimenInk(1u,select(3u,2u,pine && furrow<0.48),tone);
-        if birch && !lenticel { c.wood = specimenInk(1u,1u,34.+13.*dx); }
-    }
-    if tiered { return spire(p,genus==50u,c.wood,h); }
-    let limbs = 5u+h.dna%2u;
-    for (var i=0u; i<limbs; i++) {
+    let ctrl = vec2f(bend,-0.5*height);
+    let fork = vec2f(select(10.*habit.y,20.,alpine),-height);
+    let neck = width*0.74;
+    var c = Woodcut(bole(p,ctrl,fork,width,neck,genus,h),0u,0u);
+    if -p.y<height*0.31-4. { return overWood(c); }
+    for (var i=0u; i<5u; i++) {
         let j = jitter(h.dna,70u+i);
-        let u = 2.*f32(i)/f32(limbs-1u)-1.;
-        var a = 0.63+0.32*(1.-abs(u))+0.06*j.x;
-        var tip = vec2f(37.*u+5.*j.x,-101.+29.*u*u+9.*j.z);
+        let u = 0.5*f32(i)-1.;
+        let outer = abs(u);
+        let level = select(1.-0.29*outer,1.-0.67*outer,genus==55u);
+        let start = level*mix(2.*ctrl,fork,level);
+        var tip = vec2f(38.*u+6.*j.x,-105.+33.*u*u+8.*j.z);
+        var bow = vec2f(7.*j.y,8.*outer);
         switch genus {
             case 48u: {
-                tip.y = -104.+12.*u*u+6.*j.z;
-                if alpine { tip = vec2f(34.*u+10.,-51.+15.*u*u-9.*u+7.*j.z); }
+                tip.y = -111.+17.*u*u+5.*j.z;
+                if alpine { tip = vec2f(33.*u+8.,-65.+13.*u*u-7.*u+7.*j.z); }
+                bow = vec2f(9.*u,8.*outer);
             }
-            case 52u: { tip = vec2f(28.*u,-96.+35.*u*u+4.*j.z); }
-            case 54u: { tip = vec2f(31.*u,-106.+28.*u*u+8.*j.z); }
-            case 55u: { a = 0.2+0.26*(1.-abs(u)); tip.y += 7.+11.*j.y; }
-            case 97u: { tip.y += 5.; }
-            case 106u: { tip.y = -91.+8.*u*u+10.*j.z; }
+            case 51u: { bow = vec2f(13.*u+10.*j.y,12.*outer+12.*j.x); }
+            case 52u: { tip.y += 4.; bow = vec2f(-11.*u,-9.*outer); }
+            case 54u: { tip.y -= 4.; bow = vec2f(-5.*u,-13.*outer); }
+            case 55u: { bow = vec2f(17.*u,-5.*outer); }
+            case 106u: { tip.y -= 9.*u*u; }
             default: {}
         }
-        let start = vec2f(trunkX(a,genus,alpine),-a*height);
-        let fork = mix(start,tip,0.52)+vec2f(11.*j.y,8.+4.*j.x);
-        bakeGate = 0.28+0.003*rise;
-        let bough = twig(p,start,fork,max(h.pen,width*0.42)) || twig(p,fork,tip,max(h.pen,width*0.24));
-        if bough && c.wood==0u { c.wood = specimenInk(1u,select(3u,1u,birch),select(222.+26.*j.z,41.,birch)); }
-        for (var k=0u; k<2u; k++) {
-            let seed = h.dna^(i*2u+k);
-            let end = select(tip,tip+vec2f(-17.*u+9.*j.z,select(19.,12.,pine)),k==1u);
-            if k==1u && twig(p,fork,end,max(1.,h.pen)) && c.wood==0u { c.wood = specimenInk(1u,3u,198.); }
+        if pine { tip.y = max(tip.y,-112.); }
+        else {
+            let padding = 1.15*radii*h.crown;
+            tip.x = clamp(tip.x,padding.x-62.,62.-padding.x);
+            tip.y = max(tip.y,padding.y-124.);
+        }
+        let elbow = mix(start,tip,0.58)+vec2f(8.*j.z,5.*j.y);
+        // Split the parent cross-sectional area evenly between the daughters.
+        let collar = neck*inverseSqrt(5.);
+        let joint = collar*0.71;
+        let arm = bark(p,start,mix(start,elbow,0.5)+bow,elbow,collar,joint,genus,h);
+        if arm!=0u && c.wood==0u { c.wood = arm; }
+        let count = select(2u,3u,outer==0.5);
+        let branch = joint*inverseSqrt(f32(count));
+        for (var k=0u; k<count; k++) {
+            let seed = h.dna^(i*3u+k);
+            let sprig = jitter(seed,93u);
+            var end = tip;
+            if k==1u { end += vec2f(-14.*u+10.*sprig.x,select(18.,12.,pine)+6.*sprig.y); }
+            if k==2u { end += vec2f(23.*u,9.+7.*sprig.y); }
+            let arch = mix(elbow,end,0.5)+vec2f(8.*sprig.z-5.*u,select(-6.,-11.,birch)+5.*sprig.x);
+            let twigInk = bark(p,elbow,arch,end,branch,0.56,genus,h);
+            if twigInk!=0u && c.wood==0u { c.wood = twigInk; }
             let q = p-end;
             if abs(q.x)>27. || q.y< -26. || q.y>49. { continue; }
             bakeGate = dna01(seed,3u);
@@ -808,7 +865,7 @@ fn tree(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
                 let v = q.y/drop;
                 let d = q.x-strand*8.-3.*v*v;
                 if abs(strand)<=1. && v>0. && v<1. {
-                    if abs(d)<h.pen { c.wood = specimenInk(1u,3u,193.); }
+                    if abs(d)<h.pen && c.wood==0u { c.wood = specimenInk(1u,1u,116.+45.*d); }
                     if abs(d-2.*sign(sin(q.y*0.57)))+abs(fract(q.y/5.5)-0.5)*5.<2.9 {
                         c.leaves = specimenInk(2u,0u,119.+21.*d);
                     }
@@ -909,7 +966,7 @@ fn bush(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
         let pen = max(h.pen,select(1.35,2.3,fynbos || genus==59u));
         bakeGate = 0.1-0.005*p.y;
         if twig(p,vec2f(0.),knee,pen*1.45) || twig(p,knee,tip,pen) || twig(p,knee,sideTip,h.pen) {
-            c.wood = specimenInk(1u,3u,207.+42.*j.z);
+            c.wood = specimenInk(1u,3u,158.+79.*j.z+32.*sin(2.4*p.x+0.26*p.y));
         }
         if genus==6u {
             let local = p-mix(knee,tip,0.45);

@@ -6,7 +6,7 @@ fn newer(next: u32, old: u32) -> bool {
 // Growth range and senescence duration in seconds.
 fn lifecycle(g: vec4u) -> vec3f {
     switch guild(g) {
-        case TREE, CONIFER: { return vec3f(28.,42.,17.); }
+        case TREE, CONIFER: { return vec3f(11.,17.,17.); }
         case SHRUB, EVERSHRUB: { return vec3f(12.,18.,9.5); }
         case GRASS, FERN, MOSS: { return vec3f(6.,9.,4.2); }
         default: { return vec3f(4.,6.5,2.6); }
@@ -68,7 +68,16 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         if old!=0u {
             if state.growth<1. && (!woody || (state.flags & 2u)==0u) {
                 let span = lifecycle(current);
-                state.growth = min(1.,state.growth + frame.growthDt/mix(span.x,span.y,dna01(state.seed,7u)));
+                let pace = dna01(state.seed,7u);
+                let duration = mix(span.x,span.y,pace);
+                var advance = frame.growthDt/duration;
+                if isCanopy(current) {
+                    // Retain the slow establishment rate for the first 5%, then reach full height on schedule.
+                    let initial = mix(28.,42.,pace);
+                    let rooting = clamp((0.05-state.growth)*initial,0.,frame.growthDt);
+                    advance = rooting/initial + (frame.growthDt-rooting)*0.95/(duration-0.05*initial);
+                }
+                state.growth = min(1.,state.growth+advance);
             }
             state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }

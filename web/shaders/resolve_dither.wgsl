@@ -228,6 +228,26 @@ fn overviewMat(kind: u32, w: f32) -> u32 {
     if kind==CONIFER || kind==EVERSHRUB || kind==FERN { return RUST; }
     return select(STRAW,PAPER,kind==HERB && w<0.40);
 }
+fn barkInk(species: u32, density: f32, grain: f32, line: f32) -> u32 {
+    if species==70u {
+        if density>0.78 { return select(3u,2u,grain<0.38); }
+        return select(12u,5u,density>0.18+0.42*grain);
+    }
+    if species==68u {
+        if density<0.38 && grain>0.74 { return 15u; }
+        return select(5u,4u,density>0.51+0.32*grain);
+    }
+    let shade = density+0.13*(line-0.5)+0.11*(grain-0.5);
+    if species==64u {
+        if shade<0.22 && grain>0.72 { return 14u; }
+        if shade<0.49 { return 15u; }
+        return select(4u,3u,shade>0.72);
+    }
+    if shade<0.47 && grain>0.76 { return 15u; }
+    if shade<0.41 { return 5u; }
+    if shade<0.61 { return 4u; }
+    return select(3u,2u,shade>0.83);
+}
 fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     let v = views[slot];
     let usedRung = v.tile >> 24u;
@@ -291,8 +311,9 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         else { density += 0.2 * (1. - bloom); }
         if (focused(slot)) {
             if (organ == 2u && density > 0.84 && light.lamp < 0.1) { return 6u; }
-            if (organ == 1u) { density *= 0.62; }
-            else if (density < 0.65) { density *= 0.8; }
+            if (organ == 1u) {
+                if !woody { density *= 0.62; }
+            } else if (density < 0.65) { density *= 0.8; }
         }
     }
     let dim = select(1.,0.35,ramp==1u);
@@ -304,11 +325,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
         if ramp==0u && grain<light.lamp*shine*0.025 { return 13u; }
         density -= light.lamp*(0.075+0.12*shine);
     }
-    // The beech column uses the neutral ground inks with a warm reflected edge.
-    if woody && organ==1u && token(g,4u)==68u {
-        if density<0.38 && grain>0.74 { return 15u; }
-        return select(5u,4u,density>0.51+0.32*grain);
-    }
+    if woody && organ==1u { return barkInk(token(g,4u),density,grain,line); }
     // Ramps are ordered light to dark. Dim reflected light, not ink density.
     var tone = 1. - clamp(density, 0., 1.);
     if (neighbour) { tone *= 0.76; }

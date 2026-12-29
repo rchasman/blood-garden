@@ -57,7 +57,7 @@ fn openness(g: vec4u, slot: u32) -> f32 {
 const TAG_BASE = array<u32, 7>(0u, 0u, 524288u, 655360u, 688128u, 696320u, 698368u);
 fn bakeRung() -> u32 { return max(1u, frame.rung); }
 fn plateSide(v: View) -> u32 { return 2u << (v.tile >> 24u); }
-fn drawSide() -> f32 { return select(3.6 * frame.pitch, 2., frame.rung == 0u); }
+fn drawSide() -> f32 { return select(4.8 * frame.pitch, 2., frame.rung == 0u); }
 fn drawBox() -> i32 { return 2 * i32(ceil(0.5 * drawSide() - 0.001)); }
 fn rootAnchor() -> vec2i {
     let box = drawBox();
@@ -96,11 +96,11 @@ fn grassOrRush(genus: u32) -> bool { return genusGuild(genus)==GRASS; }
 fn plantScale(g: vec4u) -> f32 {
     let kind = guild(g);
     let stature = f32(token(g,14u))/15.;
-    if kind==TREE || kind==CONIFER { return mix(2.90,3.55,stature); }
-    if kind==SHRUB || kind==EVERSHRUB { return mix(1.30,1.75,stature); }
+    if kind==TREE || kind==CONIFER { return mix(3.75,4.65,stature); }
+    if kind==SHRUB || kind==EVERSHRUB { return mix(1.35,1.85,stature); }
     if kind==GRASS || kind==FERN { return mix(0.85,1.15,stature); }
-    if kind==MOSS || kind==ROSETTE { return mix(0.45,0.62,stature); }
-    return mix(0.58,0.82,stature);
+    if kind==MOSS || kind==ROSETTE { return mix(0.42,0.58,stature); }
+    return mix(0.55,0.78,stature);
 }
 fn tileIndex(r: u32, cell: vec2u) -> u32 {
     let cols = 2048u >> r;
@@ -269,7 +269,7 @@ const ROOT = vec2f(64.,125.);
 struct PlateHit { p: vec2i, ink: u32, mat: u32 }
 
 fn woodySource(v: View, P: vec2f) -> vec2f {
-    return ROOT+(P-ROOT)/mix(0.10,1.,smoothstep(0.,1.,v.growth));
+    return ROOT+(P-ROOT)/mix(0.24,1.,smoothstep(0.,1.,v.growth));
 }
 fn liveWood(v: View, q: vec2f) -> u32 {
     let m = loadPlate(v,q);
