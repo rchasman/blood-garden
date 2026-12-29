@@ -224,3 +224,123 @@ fn remove_record(mut ui: [u8], ring: Ring, index: u64) {
     advance(mut ui, ring)
     put(mut ui, ring.base + 4, (count - 1).to_u32())
 }
+
+fn apply_patch_flags(slots: [u32], count: u32, mode: u32, mut fire_state: [u32], mut dirty_out: [u32]) -> u32 {
+    if mode > 1 || count.to_u64() > slots.len() || dirty_out.len() < 2 { return 0 }
+    for i in 0..count.to_u64() {
+        if slots[i].to_u64() >= fire_state.len() { return 0 }
+    }
+    let low = fire_state.len().to_u32()
+    let high = 0u32
+    for i in 0..count.to_u64() {
+        let slot = slots[i]
+        let before = fire_state[slot.to_u64()]
+        let after = if mode == 0 { (before & 0xfeffffff) | 0x02000000 } else { 0u32 }
+        if before == after { continue }
+        fire_state[slot.to_u64()] = after
+        low = std.num.min(low, slot)
+        high = std.num.max(high, slot)
+    }
+    dirty_out[0] = low
+    dirty_out[1] = high
+    if low <= high && fire_state.len() != 0 { 1 } else { 0 }
+}
+
+fn wave_params(step_id: u32, mut out2: [f32]) {
+    let params = match step_id {
+        0 => (0.65f32, 1.0f32),
+        200 => (2.2f32, 1.0f32),
+        20000 => (3.4f32, 1.0f32),
+        _ => (1.5f32, 0.35f32),
+    }
+    out2[0] = params.0
+    out2[1] = params.1
+}
+
+fn chunk_step(offset: u32, total_bytes: u32, mut out2: [u32]) -> u32 {
+    let start = std.num.min(offset, total_bytes)
+    let chunk = std.num.min(262144u32, total_bytes - start)
+    out2[0] = chunk
+    out2[1] = start + chunk
+    if out2[1] == total_bytes { 1 } else { 0 }
+}
+
+const SIM_DUE: u64 = FLIGHTS.base + 8 + FLIGHTS.capacity * FLIGHTS.stride
+const HALF_TICK: u64 = SIM_DUE + 4
+const ECO_TICK: u64 = HALF_TICK + 4
+
+fn sim_clock(mut ui: [u8], now_ms: f32, reset: u32, mut out2: [u32]) -> u32 {
+    if reset != 0 {
+        set(mut ui, SIM_DUE, 0.0)
+        put(mut ui, HALF_TICK, 0)
+        put(mut ui, ECO_TICK, 0)
+        return 0
+    }
+    let due = get(ui, SIM_DUE)
+    if now_ms < due { return 0 }
+    let base = if now_ms - due > 100.0 { now_ms } else { due }
+    set(mut ui, SIM_DUE, base + 50.0)
+    let half = word(ui, HALF_TICK) ^ 1
+    let tick = word(ui, ECO_TICK) + (1 - half)
+    put(mut ui, HALF_TICK, half)
+    put(mut ui, ECO_TICK, tick)
+    out2[0] = tick
+    out2[1] = half
+    if half == 1 { 3 } else { 6 }
+}
+
+fn key_command(code: u32, on_canvas: u32, plate_open: u32, field_open: u32, about_open: u32) -> u32 {
+    if code >= 49 && code <= 52 { return code - 48 }
+    if code == 114 { return 5 }
+    if code == 104 { return 6 }
+    if code == 27 {
+        if plate_open != 0 { return 7 }
+        if field_open != 0 { return 8 }
+        if about_open != 0 { return 9 }
+        return 10
+    }
+    if code == 48 { return 11 }
+    if code == 13 && on_canvas != 0 { return 12 }
+    0
+}
+
+priv fn grouped_count(mut text: str, count: u32) {
+    let digits = "${count}"
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1])
+    }
+}
+
+priv fn fixed_decimal(mut text: str, value: f64, scale: u64) {
+    if value < 0.0 { text.push("-") }
+    let scaled = (value.abs() * scale.to_f64() + 0.5).to_u64()
+    std.text.push_u64(mut text, scaled / scale)
+    text.push(".")
+    if scale == 100 && scaled % scale < 10 { text.push("0") }
+    std.text.push_u64(mut text, scaled % scale)
+}
+
+fn format_readings(tok_per_sec: f32, total_tokens: f64, alive: u32, step: u32, total_steps: u32,
+                   loss: f32, climate_c: f32, mut out: [u8]) -> u32 {
+    let text = ""
+    if tok_per_sec > 0.0 {
+        fixed_decimal(mut text, tok_per_sec.to_f64() / 1000000.0, 10)
+        text.push("M tok/s")
+    }
+    text.push("\0")
+    fixed_decimal(mut text, total_tokens / 1000000.0, 10)
+    text.push("M tok\0")
+    grouped_count(mut text, alive)
+    text.push(" alive\0step ")
+    grouped_count(mut text, step)
+    text.push(" / ")
+    grouped_count(mut text, total_steps)
+    text.push(" · loss ")
+    fixed_decimal(mut text, loss.to_f64(), 100)
+    text.push("\0")
+    if climate_c > 0.0 { text.push("+") }
+    fixed_decimal(mut text, climate_c.to_f64(), 10)
+    text.push(" °C")
+    write_utf8(text, mut out)
+}

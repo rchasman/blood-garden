@@ -24,6 +24,8 @@ Package {
         "bg_format_specimen",
         "bg_format_specimen_lineage",
         "bg_format_tape_line",
+        "bg_gpu_plan_frame",
+        "bg_fill_default_ground",
         "bg_ui_state_size",
         "bg_ui_init",
         "bg_touch_down",
@@ -39,6 +41,12 @@ Package {
         "bg_pop_action",
         "bg_queue_flight",
         "bg_pop_flight",
-        "bg_clear_queues"
+        "bg_clear_queues",
+        "bg_apply_patch_flags",
+        "bg_wave_params",
+        "bg_chunk_step",
+        "bg_sim_clock",
+        "bg_key_command",
+        "bg_format_readings"
     ] }
 }

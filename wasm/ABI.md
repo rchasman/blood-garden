@@ -9,7 +9,7 @@ Each slice below expands to **two i32 arguments: byte address, element count**.
 regions disjoint and supply at least the indicated lengths. A fixed-size buffer
 that is too small can trap. Scalars are u32 unless marked `f` (f32) or `i`
 (i32). Use `>>> 0` to read unsigned results. Use finite inputs, CSS coordinates
-relative to the canvas, and seconds for all times. `S` means `!B[512]`.
+relative to the canvas, and seconds unless marked `ms`. `S` means `!B[512]`.
 
 | Export | Result / effect |
 |---|---|
@@ -48,6 +48,42 @@ Setters and initialization return void. The tick mask combines `1` impact
 followed by that many `[worldX, worldY, radius]` triples. Simulation dt is capped at 0.25 s, growth at 1/30 s. Orbs
 use elapsed time. Treat state as opaque except for the read-only little-endian
 revision counter at byte 248, which changes on selection or publication.
+
+## GPU and UI commands
+
+| Export | Result / effect |
+|---|---|
+| `bg_gpu_plan_frame(B[512], B[304], !U[64])` | Return 9 commands, four words each, in the order below. Return 0 if state, frame or space for 36 words is missing. |
+| `bg_fill_default_ground(!U[n])` | Set all `n` words to `0x80808007`. Use 524288 words for a full garden. |
+| `bg_apply_patch_flags(U[count], count, mode, !U[n], !U[2])` | Mode 0 clears bit 24 and sets bit 25. Mode 1 clears the entire word. Write inclusive bounds of changed slots, or `[n,0]` for no change. Return 1 for changes, 0 for no change or invalid input. Validate all slots before writing. |
+| `bg_wave_params(step_id, !F[2])` | Write `[span,share]`: `[0.65,1]`, `[2.2,1]`, `[3.4,1]` at steps 0, 200, 20000 respectively. Otherwise `[1.5,0.35]`. |
+| `bg_chunk_step(offset, total_bytes, !U[2])` | Write `[chunk_bytes,next_offset]` for up to 262144 bytes. Return 1 at the end, 0 otherwise. An offset at or past the end gives `[0,total_bytes]`. |
+| `bg_sim_clock(!B[4096], now_ms:f, reset, !U[2])` | Return 0 on reset or before the deadline. Otherwise write `[ecoTick,halfTick]` and return the mask below. |
+| `bg_key_command(code, on_canvas, plate_open, field_open, about_open)` | Return an action for the lowercase ASCII key code, or 0 for no action. See below. |
+| `bg_format_readings(tok_per_sec:f, total_tokens:f64, alive, step, total_steps, loss:f, climate_c:f, !B[capacity])` | Return the UTF-8 byte count, or 0 if space is insufficient. Use 256 bytes. |
+
+GPU commands are `[opcode,x,y,z]`. The ordered list is clear jobs `[1,0,28,0]`,
+clear visibility `[2,0,0,0]`, cull `[3,8192,1,1]`, prepare `[4,1,1,1]`, indirect
+bake `[5,0,0,0]`, indirect splat, resolve `[8,160,90,1]`, fauna `[9,64,1,1]`,
+blit `[10,3,0,0]`. Splat uses overview `[6,12,0,0]` for frame rung zero and
+tiles `[7,24,0,0]` otherwise. Indirect offsets are bytes.
+
+Initialize UI memory with `bg_ui_init` once. Touch and tape use bytes 0..139.
+The rate, loss, action and flight rings occupy bytes 144..4079. The clock uses
+4080 (f32 deadline in milliseconds), 4084 (half tick) and 4088 (ecology tick).
+Reset clears these three words. Advance by 50 ms per call. If more than 100 ms
+late, schedule the next call 50 ms from now. Alternate masks 3 and 6 starting
+with 3: bit 0 dispatches events, bit 1 steps fire and bit 2 steps ecology.
+Increment the ecology tick when the half tick returns to zero.
+
+Keys `1` through `4` return 1 through 4 for tools 0 through 3. `r` returns 5
+(grow), `h` 6 (toggle expanded). Escape (27) closes the first open panel in
+order: plate (7), field (8), about (9), otherwise clear expanded (10). `0`
+resets the view (11). Enter (13) clicks the center (12) only on the canvas.
+
+Readings have four NUL separators and no trailing NUL. Example:
+`39.2M tok/s\078.6M tok\0524,288 alive\0step 2,000 / 20,000 · loss 1.42\0+2.0 °C`.
+A nonpositive rate gives an empty first field. Pass raw token counts.
 
 ## Uniform offsets in bytes
 

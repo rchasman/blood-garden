@@ -115,6 +115,15 @@ pub fn bg_tick(mut state: [u8], dt: f32, now_s: f32, mut frame_out: [u8],
     step_frame(mut state, dt, now_s, mut frame_out, mut placement_out, mut event_out)
 }
 
+@export("bg_gpu_plan_frame")
+pub fn bg_gpu_plan_frame(state: [u8], frame: [u8], mut cmd_out: [u32]) -> u32 {
+    if state.len() < STATE_BYTES || frame.len() < FRAME_BYTES { return 0 }
+    gpu_plan_frame(frame, mut cmd_out)
+}
+
+@export("bg_fill_default_ground")
+pub fn bg_fill_default_ground(mut out: [u32]) { fill_default_ground(mut out) }
+
 @export("bg_ui_state_size")
 pub fn bg_ui_state_size() -> u32 { UI_BYTES.to_u32() }
 
@@ -207,4 +216,33 @@ pub fn bg_pop_flight(mut ui: [u8], current_tick: u32, mut out3: [u32]) -> u32 {
 pub fn bg_clear_queues(mut ui: [u8]) {
     put(mut ui, ACTIONS.base + 4, 0)
     put(mut ui, FLIGHTS.base + 4, 0)
+}
+
+@export("bg_apply_patch_flags")
+pub fn bg_apply_patch_flags(slots: [u32], count: u32, mode: u32, mut fire_state: [u32], mut dirty_out: [u32]) -> u32 {
+    apply_patch_flags(slots, count, mode, mut fire_state, mut dirty_out)
+}
+
+@export("bg_wave_params")
+pub fn bg_wave_params(step_id: u32, mut out2: [f32]) { wave_params(step_id, mut out2) }
+
+@export("bg_chunk_step")
+pub fn bg_chunk_step(offset: u32, total_bytes: u32, mut out2: [u32]) -> u32 {
+    chunk_step(offset, total_bytes, mut out2)
+}
+
+@export("bg_sim_clock")
+pub fn bg_sim_clock(mut ui: [u8], now_ms: f32, reset: u32, mut out2: [u32]) -> u32 {
+    sim_clock(mut ui, now_ms, reset, mut out2)
+}
+
+@export("bg_key_command")
+pub fn bg_key_command(code: u32, on_canvas: u32, plate_open: u32, field_open: u32, about_open: u32) -> u32 {
+    key_command(code, on_canvas, plate_open, field_open, about_open)
+}
+
+@export("bg_format_readings")
+pub fn bg_format_readings(tok_per_sec: f32, total_tokens: f64, alive: u32, step: u32, total_steps: u32,
+                          loss: f32, climate_c: f32, mut out: [u8]) -> u32 {
+    format_readings(tok_per_sec, total_tokens, alive, step, total_steps, loss, climate_c, mut out)
 }

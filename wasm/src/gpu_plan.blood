@@ -1,0 +1,25 @@
+namespace blood_client
+
+fn gpu_plan_frame(frame: [u8], mut cmd_out: [u32]) -> u32 {
+    let rung = word(frame, 32)
+    let splat = if rung == 0 { 6u32 } else { 7u32 }
+    let offset = if rung == 0 { 12u32 } else { 24u32 }
+    let commands: [u32; 36] = [
+        1, 0, 28, 0,
+        2, 0, 0, 0,
+        3, 8192, 1, 1,
+        4, 1, 1, 1,
+        5, 0, 0, 0,
+        splat, offset, 0, 0,
+        8, 160, 90, 1,
+        9, 64, 1, 1,
+        10, 3, 0, 0,
+    ]
+    if cmd_out.len() < commands.len() { return 0 }
+    for i in 0..commands.len() { cmd_out[i] = commands[i] }
+    (commands.len() / 4).to_u32()
+}
+
+fn fill_default_ground(mut out: [u32]) {
+    for i in 0..out.len() { out[i] = 0x80808007u32 }
+}
