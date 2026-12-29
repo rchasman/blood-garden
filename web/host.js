@@ -10,7 +10,7 @@ const message = (text, duration) => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=6');
+  const response = await fetch('/blood_client.wasm?v=7');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -81,6 +81,8 @@ async function boot() {
   const words = (ptr, size) => new Uint32Array(wasm.memory.buffer, ptr, size);
   const stateLen = wasm.bg_state_size(), frameLen = wasm.bg_frame_size();
   const state = [alloc(stateLen), stateLen], frameOut = alloc(frameLen), placementOut = alloc(16);
+  const uiState = [alloc(wasm.bg_ui_state_size()), wasm.bg_ui_state_size()];
+  const pickBuf = alloc(25 * 4), svgOut = alloc(512), tapeScanBuf = alloc(24 * 16), queueOut = alloc(16);
   const eventLen = 25, eventOut = alloc(eventLen * 4);
   const hitOut = alloc(12), paletteRgba = alloc(512), ramps = alloc(128), noiseOut = alloc(16384);
   const fireState = alloc(COUNT * 4), patchSlots = alloc(COUNT * 4), patchGenomes = alloc(COUNT * 16);
@@ -88,6 +90,7 @@ async function boot() {
   const fireSummary = alloc(20), genome16 = alloc(16), htmlOut = alloc(4096);
   const capacity = 16 + COUNT * (8 + 20), packetScratch = alloc(capacity);
   wasm.bg_init(...state, paletteRgba, 128, ramps, 32, noiseOut, 4096);
+  wasm.bg_ui_init(...uiState);
 
   const modules = await shaders(device);
   const format = navigator.gpu.getPreferredCanvasFormat();
@@ -241,17 +244,8 @@ async function boot() {
       }
       device.queue.submit([encoder.finish()]);
       await staging.mapAsync(GPUMapMode.READ);
-      const patch = new Uint32Array(staging.getMappedRange().slice(0));
-      let best = 0, bestD = 99;
-      for (let row = 0; row < h; row++) {
-        for (let col = 0; col < w; col++) {
-          const k = patch[row * w + col];
-          if (!k) continue;
-          const d = Math.hypot(x0 + col - u, y0 + row - v);
-          if (d < bestD) { bestD = d; best = k; }
-        }
-      }
-      return best;
+      bytes(pickBuf, w * h * 4).set(new Uint8Array(staging.getMappedRange()));
+      return wasm.bg_pick_nearest(pickBuf, w * h, w, h, x0, y0, u, v);
     } finally { staging.destroy(); }
   }
   async function inspect(u, v) {
@@ -272,7 +266,7 @@ async function boot() {
     field(false);
     explain(false);
     document.body.classList.remove('expanded');
-    plate.innerHTML = new TextDecoder().decode(bytes(htmlOut, length));
+    plate.innerHTML = decoder.decode(bytes(htmlOut, length));
     plate.querySelector('.close').onclick = () => { closePlate(); canvas.focus(); };
     wasm.bg_select_slot(...state, slot, 1);
     selected = slot;
@@ -280,12 +274,12 @@ async function boot() {
     plate.scrollTop = 0;
   }
 
-  const steps = [0, 200, 500, 1000, 2000, 4000, 7000, 11000, 15000, 20000];
-  const total = steps.at(-1);
+  const total = wasm.bg_grow_step(9);
+  const decoder = new TextDecoder();
+  const plot = (id, length) => $(id).querySelector('polyline').setAttribute('points', decoder.decode(bytes(svgOut, length)));
   const formatCount = n => Number(n).toLocaleString('en-US');
   const millions = n => (Number(n) / 1e6).toFixed(1);
-  let losses = [];
-  let rates = [], fade;
+  let fade;
   function readings(headers) {
     if (headers.has('X-Epoch')) epoch = Number(headers.get('X-Epoch'));
     if (headers.has('X-Alive-Plants')) $('alive').textContent = `${formatCount(headers.get('X-Alive-Plants'))} alive`;
@@ -293,41 +287,25 @@ async function boot() {
     const rate = Number(headers.get('X-Tok-Per-Sec'));
     if (!Number.isFinite(rate) || rate <= 0) return;
     $('speed').textContent = `${millions(rate)}M tok/s`;
-    rates = [...rates.slice(-23), rate];
-    const peak = Math.max(...rates);
-    const points = rates.map((n, i) => `${63 - (rates.length - 1 - i) * 62 / 23},${15 - 14 * n / peak}`);
-    $('scope').querySelector('polyline').setAttribute('points', points.join(' '));
+    plot('scope', wasm.bg_record_rate(...uiState, rate, svgOut, 512));
   }
-  function tape(ptr) {
-    const length = wasm.bg_format_tape_line(ptr, 16, tapeOut, 96);
+  function tape(ptr, size) {
+    const length = wasm.bg_sample_tape(ptr, size, ...uiState, tapeOut, 96);
     if (!length) return;
-    $('tape').textContent = new TextDecoder().decode(bytes(tapeOut, length));
+    $('tape').textContent = decoder.decode(bytes(tapeOut, length));
     $('tape').classList.add('live');
     clearTimeout(fade);
     fade = setTimeout(() => $('tape').classList.remove('live'), 1400);
   }
-  function sampleTape(garden) {
-    const count = garden.length / 16;
-    const start = Math.floor(Math.random() * count);
-    for (let i = 0; i < count; i++) {
-      const offset = ((start + i) % count) * 16;
-      if (!garden[offset + 15]) continue;
-      bytes(genome16, 16).set(garden.subarray(offset, offset + 16));
-      tape(genome16);
-      break;
-    }
-  }
-  function telemetry(headers, growing) {
+  function telemetry(headers, id) {
+    const growing = id !== undefined;
     const step = Number(headers.get('X-Step'));
     readings(headers);
     $('training').hidden = !growing;
     if (!growing) return;
     const loss = Number(headers.get('X-Loss'));
     $('step').textContent = `step ${formatCount(step)} / ${formatCount(total)} · loss ${loss.toFixed(2)}`;
-    losses = [...losses, loss];
-    const high = Math.max(...losses), range = high - Math.min(...losses) || 1;
-    const points = losses.map((n, i) => `${1 + 98 * i / (steps.length - 1)},${2 + 20 * (high - n) / range}`);
-    $('sparkline').querySelector('polyline').setAttribute('points', points.join(' '));
+    plot('sparkline', wasm.bg_record_loss(...uiState, loss, Number(id === 0), svgOut, 512));
   }
 
   let stream, debounce, upload, wave;
@@ -335,14 +313,7 @@ async function boot() {
   let living = false, available = true, ready = false, burning = false;
   let ecoTick = 0, halfTick = false, simDue = 0, simBusy = false;
   const wind = () => Number($('wind').ariaPressed === 'true');
-  let seed = 42, queued = [], flights = [];
-  function interact(kind, param = 0, x = 0, y = 0) {
-    const coordinate = (value, limit) => {
-      if (kind === 3 && value >= 0 && value < limit) return value;
-      return Math.max(0, Math.min(limit - 1, Math.floor(value)));
-    };
-    queued = [...queued, { kind, param: Math.round(param), x: coordinate(x, 1024), y: coordinate(y, 512) }];
-  }
+  let seed = 42;
   // Keep sparse writes in server order, including across a staged checkpoint swap.
   function enqueue(work, signal = session.signal) {
     const task = pending.then(() => {
@@ -400,12 +371,16 @@ async function boot() {
     if (upload.offset !== data.byteLength) return;
     published ^= 1;
     wasm.bg_set_uploading(...state, 0);
-    telemetry(headers, id !== undefined);
-    sampleTape(new Uint8Array(data));
+    telemetry(headers, id);
+    const sample = bytes(tapeScanBuf, 24 * 16);
+    for (let i = 0; i < 24; i++) {
+      sample.set(new Uint8Array(data, Math.floor(i * COUNT / 24) * 16, 16), i * 16);
+    }
+    tape(tapeScanBuf, sample.length);
     if (id === undefined) upload.resolve();
     else {
       message(id === 0 ? 'Step 0 · Bare soil' : '');
-      const [span, share] = new Map([[0, [0.65, 1]], [200, [2.2, 1]], [total, [3.4, 1]]]).get(id) ?? [1.5, 0.35];
+      const [span, share] = new Map([[0, [0.65, 1]], [wasm.bg_grow_step(1), [2.2, 1]], [total, [3.4, 1]]]).get(id) ?? [1.5, 0.35];
       wasm.bg_play_wave(...state, id, span, share);
       wave = { resolve: upload.resolve, reject: upload.reject };
     }
@@ -424,7 +399,7 @@ async function boot() {
     session = new AbortController();
     living = halfTick = false;
     ecoTick = simDue = 0;
-    queued = flights = [];
+    wasm.bg_clear_queues(...uiState);
     seed = (seed + 1009) >>> 0;
     $('turbo').disabled = true;
     climate.value = 0;
@@ -439,17 +414,17 @@ async function boot() {
     return runStream(async signal => {
       clearFire();
       closePlate();
-      losses = [];
       message('Preparing bare soil…');
       let current = await post(`/api/grow/start?${conditions}&seed=${seed}`, signal);
-      for (const [i, id] of steps.entries()) {
-        const next = steps[i + 1];
+      for (let i = 0; ; i++) {
+        const id = wasm.bg_grow_step(i), next = wasm.bg_grow_step(i + 1) >>> 0;
         const display = queueGenomes(current, signal, id);
-        if (next === undefined) await display;
-        else {
-          const url = `/api/grow/step?steps=${next - id}&final=${Number(next === total)}`;
-          [current] = await Promise.all([post(url, signal), display]);
+        if (next === 0xffffffff) {
+          await display;
+          break;
         }
+        const url = `/api/grow/step?steps=${next - id}&final=${Number(next === total)}`;
+        [current] = await Promise.all([post(url, signal), display]);
       }
       signal.throwIfAborted();
       ready = true;
@@ -469,7 +444,7 @@ async function boot() {
     for (const [i, slot] of words(patchSlots, count).entries()) {
       write(checkpoints[published], patchGenomes + i * 16, 16, slot * 16);
     }
-    if (count) sampleTape(bytes(patchGenomes, count * 16));
+    if (count) tape(patchGenomes, count * 16);
     readings(headers);
   }
   async function fireUpdate(url, signal) {
@@ -529,10 +504,10 @@ async function boot() {
   function temperature() {
     $('temperature').value = `${climate.valueAsNumber > 0 ? '+' : ''}${climate.value} °C`;
   }
-  function applyEvent({ kind, param, x, y }) {
+  function applyEvent(kind, param, x, y) {
     if (kind === 1) {
       // Quantize the 0.26 s orb flight to the same clock for live and replayed throws.
-      flights = [...flights, { tick: ecoTick + 3, x, y, radius: param || 6 }];
+      wasm.bg_queue_flight(...uiState, ecoTick + 3, param || 6, x, y);
       return;
     }
     if (kind === 2) return enqueue(signal => spring(x, y, signal));
@@ -570,16 +545,12 @@ async function boot() {
     living = true;
   }
   async function dispatchEvents(signal) {
-    while (queued.length) {
-      const [event, ...rest] = queued;
-      queued = rest;
-      await applyEvent(event);
+    while (wasm.bg_pop_action(...uiState, queueOut, 4)) {
+      await applyEvent(...words(queueOut, 4));
       signal.throwIfAborted();
     }
-    while (flights.length && flights[0].tick <= ecoTick) {
-      const [impact, ...rest] = flights;
-      flights = rest;
-      await ignite(impact.x, impact.y, impact.radius);
+    while (wasm.bg_pop_flight(...uiState, ecoTick, queueOut, 3)) {
+      await ignite(...words(queueOut, 3));
       signal.throwIfAborted();
     }
   }
@@ -622,100 +593,47 @@ async function boot() {
     wasm.bg_wheel(...state, event.deltaY, event.deltaMode, event.offsetX, event.offsetY);
     if (before !== revision()) closePlate();
   }, { passive: false });
-  const touches = new Map();
-  let pinching = false, pinchDist = 0;
-  const pinchMeasure = () => {
-    const [a, b] = [...touches.values()];
-    return { dist: Math.hypot(b.x - a.x, b.y - a.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
-  };
   canvas.addEventListener('gesturestart', event => event.preventDefault());
   canvas.addEventListener('gesturechange', event => event.preventDefault());
-  canvas.onpointerdown = event => {
-    if (event.pointerType === 'touch') {
-      pick++;
-      field(false);
-      explain(false);
-      try { canvas.setPointerCapture(event.pointerId); } catch {}
-      touches.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
-      if (touches.size === 1 && !pinching) {
-        wasm.bg_pointer_down(...state, event.offsetX, event.offsetY);
-      } else if (touches.size >= 2) {
-        if (!pinching) {
-          pinching = true;
-          canvas.classList.remove('dragging');
-          wasm.bg_pointer_up(...state, -1, -1, hitOut, 3);
-          closePlate();
-        }
-        pinchDist = pinchMeasure().dist;
-      }
-      return;
-    }
-    if (!event.isPrimary || event.button !== 0) return;
+  canvas.onpointerdown = ({ pointerType, pointerId, isPrimary, button, offsetX, offsetY }) => {
+    if (pointerType !== 'touch' && (!isPrimary || button !== 0)) return;
     pick++;
     field(false);
     explain(false);
-    canvas.setPointerCapture(event.pointerId);
-    wasm.bg_pointer_down(...state, event.offsetX, event.offsetY);
-  };
-  canvas.onpointermove = event => {
-    if (event.pointerType === 'touch') {
-      if (!touches.has(event.pointerId)) return;
-      touches.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
-      if (touches.size >= 2) {
-        const { dist, mx, my } = pinchMeasure();
-        if (dist > 4 && pinchDist > 4) {
-          pick++;
-          const before = revision();
-          wasm.bg_wheel(...state, -260 * Math.log2(dist / pinchDist), 0, mx, my);
-          if (before !== revision()) closePlate();
-        }
-        pinchDist = dist;
-      } else if (!pinching) {
-        const pan = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
-        canvas.classList.toggle('dragging', pan === 1);
-      }
-      return;
+    try { canvas.setPointerCapture(pointerId); } catch {}
+    if (pointerType !== 'touch') return wasm.bg_pointer_down(...state, offsetX, offsetY);
+    if (wasm.bg_touch_down(...state, ...uiState, pointerId, offsetX, offsetY) & 1) {
+      canvas.classList.remove('dragging');
+      closePlate();
     }
-    if (!event.isPrimary) return;
-    const pan = wasm.bg_pointer_move(...state, event.offsetX, event.offsetY);
-    canvas.classList.toggle('dragging', pan === 1);
   };
-  function release(x, y) {
+  canvas.onpointermove = ({ pointerType, pointerId, isPrimary, offsetX, offsetY }) => {
+    if (pointerType !== 'touch' && !isPrimary) return;
+    const flags = pointerType === 'touch'
+      ? wasm.bg_touch_move(...state, ...uiState, pointerId, offsetX, offsetY)
+      : wasm.bg_pointer_move(...state, offsetX, offsetY);
+    canvas.classList.toggle('dragging', Boolean(flags & 1));
+    if (flags & 2) closePlate();
+  };
+  function release(action) {
     canvas.classList.remove('dragging');
-    const action = wasm.bg_pointer_up(...state, x, y, hitOut, 3);
     if (action === 1) {
       const [u, v] = floats(hitOut, 3);
       inspect(u, v).catch(error => message(error.message));
     } else if (action >= 2 && action <= 4) {
       const [x, y, radius] = floats(hitOut, 3);
-      interact(action - 1, action === 3 ? 0 : radius, x, y);
+      wasm.bg_queue_action(...uiState, action - 1, action === 3 ? 0 : Math.round(radius), x, y);
     }
   }
-  canvas.onpointerup = event => {
-    if (event.pointerType === 'touch') {
-      const had = touches.delete(event.pointerId);
-      if (touches.size >= 2) pinchDist = pinchMeasure().dist;
-      else if (touches.size === 0) {
-        const wasPinch = pinching;
-        pinching = false;
-        pinchDist = 0;
-        if (had && !wasPinch) release(event.offsetX, event.offsetY);
-      }
-      return;
-    }
-    if (canvas.hasPointerCapture(event.pointerId)) release(event.offsetX, event.offsetY);
+  canvas.onpointerup = ({ pointerType, pointerId, offsetX, offsetY }) => {
+    if (pointerType === 'touch') release(wasm.bg_touch_up(...state, ...uiState, pointerId, offsetX, offsetY, hitOut, 3));
+    else if (canvas.hasPointerCapture(pointerId)) release(wasm.bg_pointer_up(...state, offsetX, offsetY, hitOut, 3));
   };
-  canvas.onpointercancel = event => {
-    if (event.pointerType === 'touch') {
-      touches.delete(event.pointerId);
-      if (touches.size === 0) {
-        pinching = false;
-        pinchDist = 0;
-        wasm.bg_pointer_up(...state, -1, -1, hitOut, 3);
-      }
-      return;
-    }
-    if (event.isPrimary) release(-1, -1);
+  canvas.onpointercancel = ({ pointerType, pointerId, isPrimary }) => {
+    if (pointerType === 'touch') {
+      wasm.bg_touch_cancel(...state, ...uiState, pointerId);
+      canvas.classList.remove('dragging');
+    } else if (isPrimary) release(wasm.bg_pointer_up(...state, -1, -1, hitOut, 3));
   };
   const tools = [...$('tools').children];
   function selectTool(index) {
@@ -758,14 +676,14 @@ async function boot() {
     });
   };
   ecology.onchange = ({ target }) => {
-    if (target.name === 'mode') interact(5, modes.indexOf(target));
+    if (target.name === 'mode') wasm.bg_queue_action(...uiState, 5, modes.indexOf(target), 0, 0);
     if (target.name === 'pace' && !wave) pace();
   };
   climate.oninput = () => {
     temperature();
     clearTimeout(debounce);
     const param = (climate.valueAsNumber + 1) * 10;
-    debounce = setTimeout(() => interact(4, param), 220);
+    debounce = setTimeout(() => wasm.bg_queue_action(...uiState, 4, Math.round(param), 0, 0), 220);
   };
   $('warm').onclick = () => { climate.value = 2; climate.oninput(); };
   $('grow').disabled = $('ecology-toggle').disabled = false;
@@ -788,7 +706,7 @@ async function boot() {
     } else if (key === 'enter' && event.target === canvas) {
       const x = canvas.clientWidth / 2, y = canvas.clientHeight / 2;
       wasm.bg_pointer_down(...state, x, y);
-      release(x, y);
+      release(wasm.bg_pointer_up(...state, x, y, hitOut, 3));
     } else return;
     canvas.focus({ preventScroll: true });
   });

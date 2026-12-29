@@ -92,8 +92,67 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(wasm.bg_parse_patch(patch, 36, slots, 1, pioneer, 16, summaryOut, 3)).toBe(1);
   expect(words(slots, 1)[0]).toBe(33);
   expect([...words(summaryOut, 3)]).toEqual([1, 15, 1]);
-  const n = wasm.bg_format_tape_line(pioneer, 16, html, 96);
-  expect(new TextDecoder().decode(bytes(html, n))).toMatch(/^.{15} · Leucanthemum vulgare$/);
+  const text = length => new TextDecoder().decode(bytes(html, length));
+  const line = text(wasm.bg_format_tape_line(pioneer, 16, html, 96));
+  expect(line).toMatch(/^.{15} · Leucanthemum vulgare$/);
+
+  expect(wasm.bg_ui_state_size()).toBe(4096);
+  const ui = [alloc(wasm.bg_ui_state_size()), wasm.bg_ui_state_size()];
+  bytes(...ui).fill(255);
+  wasm.bg_ui_init(...ui);
+  wasm.bg_set_tool(...state, 0);
+  expect(wasm.bg_touch_down(...state, ...ui, 7, 600, 360)).toBe(0);
+  expect(wasm.bg_touch_down(...state, ...ui, 9, 680, 360)).toBe(1);
+  expect(wasm.bg_touch_move(...state, ...ui, 9, 760, 360) & 2).toBe(2);
+  expect(wasm.bg_touch_up(...state, ...ui, 9, 760, 360, hit, 3)).toBe(0);
+  expect(wasm.bg_touch_up(...state, ...ui, 7, 600, 360, hit, 3)).toBe(0);
+  wasm.bg_touch_down(...state, ...ui, 10, 640, 360);
+  expect(wasm.bg_touch_move(...state, ...ui, 10, 680, 360) & 1).toBe(1);
+  wasm.bg_touch_cancel(...state, ...ui, 10);
+  expect(wasm.bg_touch_down(...state, ...ui, 11, 640, 360)).toBe(0);
+  expect(wasm.bg_touch_up(...state, ...ui, 11, 640, 360, hit, 3)).toBe(1);
+
+  const pick = alloc(25 * 4);
+  words(pick, 25).fill(0);
+  expect(wasm.bg_pick_nearest(pick, 25, 5, 5, 30, 40, 32, 42)).toBe(0);
+  words(pick, 25).set([42, 0, 0, 0, 0, 0, 0, 0x80000001]);
+  expect(wasm.bg_pick_nearest(pick, 25, 5, 5, 30, 40, 32, 42) >>> 0).toBe(0x80000001);
+  expect(wasm.bg_pick_nearest(pick, 9, 3, 3, 0, 0, 0, 0)).toBe(42);
+
+  const points = length => text(length).trim().split(/\s+/).map(pair => pair.split(',').map(Number));
+  for (let rate = 1; rate <= 24; rate++) wasm.bg_record_rate(...ui, rate, html, 512);
+  const scope = points(wasm.bg_record_rate(...ui, 25, html, 512));
+  expect(scope).toHaveLength(24);
+  expect(scope.at(-1)).toEqual([63, 1]);
+  const loss = (value, reset) => points(wasm.bg_record_loss(...ui, value, reset, html, 512));
+  expect(loss(3, 1)).toEqual([[1, 2]]);
+  expect(loss(1, 0).map(([, y]) => y)).toEqual([2, 22]);
+  expect(loss(2, 1)).toEqual([[1, 2]]);
+  const tape = alloc(32);
+  bytes(tape, 32).fill(0);
+  expect(wasm.bg_sample_tape(tape, 32, ...ui, html, 96)).toBe(0);
+  bytes(tape + 16, 16).set(genome);
+  expect(text(wasm.bg_sample_tape(tape, 32, ...ui, html, 96))).toBe(line);
+  expect(Array.from({ length: 11 }, (_, i) => wasm.bg_grow_step(i) >>> 0))
+    .toEqual([0, 200, 500, 1000, 2000, 4000, 7000, 11000, 15000, 20000, 0xffffffff]);
+
+  const out = alloc(16);
+  expect(wasm.bg_pop_action(...ui, out, 4)).toBe(0);
+  wasm.bg_queue_action(...ui, 2, 0, -3, 512);
+  wasm.bg_queue_action(...ui, 1, 6, 1024, 9);
+  expect(wasm.bg_pop_action(...ui, out, 4)).toBe(1);
+  expect([...words(out, 4)]).toEqual([2, 0, 0, 511]);
+  expect(wasm.bg_pop_action(...ui, out, 4)).toBe(1);
+  expect([...words(out, 4)]).toEqual([1, 6, 1023, 9]);
+  wasm.bg_queue_flight(...ui, 12, 6, 30, 40);
+  expect(wasm.bg_pop_flight(...ui, 11, out, 3)).toBe(0);
+  expect(wasm.bg_pop_flight(...ui, 12, out, 3)).toBe(1);
+  expect([...words(out, 3)]).toEqual([30, 40, 6]);
+  wasm.bg_queue_action(...ui, 5, 1, 0, 0);
+  wasm.bg_queue_flight(...ui, 15, 6, 30, 40);
+  wasm.bg_clear_queues(...ui);
+  expect(wasm.bg_pop_action(...ui, out, 4)).toBe(0);
+  expect(wasm.bg_pop_flight(...ui, 15, out, 3)).toBe(0);
 });
 
 test('the import-free Blood engine serves full gardens and sparse packets through workers', async () => {
