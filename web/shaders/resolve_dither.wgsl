@@ -122,6 +122,47 @@ fn sampleGround(w: vec2f) -> GroundCell {
         a.flow * w00 + b.flow * w10 + d.flow * w01 + e.flow * w11
     );
 }
+fn fungiInk(w: vec2f, g: GroundCell, light: Light, grain: f32) -> u32 {
+    let patchId = floor(w * 2.2);
+    let f = fract(w * 2.2);
+    let seed = hash(u32(patchId.x) + 4096u * u32(patchId.y));
+    let fertility = smoothstep(0.54, 0.78, g.nutrients) * smoothstep(0.22, 0.65, g.cover);
+    if f32(seed & 255u) >= 256. * (0.06 + 0.16 * fertility) { return 0u; }
+
+    let jitter = vec2u(seed >> 8u, seed >> 16u) & vec2u(255u);
+    let center = 0.24 + vec2f(jitter) * (0.52 / 255.);
+    let q = f - center;
+    let species = seed >> 24u;
+    let dim = light.sun < 0.5 && light.lamp <= 0.2;
+    let ivory = select(12u, 5u, dim);
+    // Stagger the two caps and let both stems curve towards a common foot.
+    let side = select(-1., 1., q.x > 0.);
+    let y = q.y + side * 0.055;
+    let x = abs(q.x) - 0.13;
+    let stem = abs(x + 0.36 * max(y, 0.));
+    if species < 102u {
+        let rim = y + 0.065 + 0.52 * abs(x);
+        if abs(x) < 0.13 && rim >= 0. && rim < 0.16 - 0.46 * abs(x) {
+            if rim < 0.045 { return select(13u, 14u, dim); }
+            return select(14u, 15u, rim > 0.092 || dim);
+        }
+        if y >= 0. && y < 0.18 && stem < 0.044 { return select(12u, 15u, dim || grain < 0.35); }
+    } else if species < 166u {
+        let dome = q * vec2f(4.4, 5.6);
+        if dot(dome,dome) < 1. && q.y < 0.035 {
+            let spot = vec2f(abs(q.x) - 0.082, q.y + 0.081 + side * 0.028);
+            if dot(spot,spot) < 0.0025 { return ivory; }
+            return select(17u, 18u, dim || q.y > -0.026 || q.x > 0.14);
+        }
+        if q.y >= 0.035 && q.y < 0.22 && abs(q.x) < 0.055 { return select(ivory, 5u, q.x > 0.022); }
+    } else {
+        if y > -0.16 && y < 0. && abs(x) < 0.045 + 0.07 * (1. + y / 0.16) {
+            return select(ivory, 5u, (y < -0.145 && abs(x) > 0.025) || x > 0.055 || y > -0.025);
+        }
+        if y >= 0. && y < 0.18 && stem < 0.032 { return select(ivory, 5u, grain < 0.32); }
+    }
+    return 0u;
+}
 fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let w = worldAt(p);
     if studio() || !inGarden(w) { return 0u; }
@@ -141,6 +182,10 @@ fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
         if shoreline < 0.60 && grain < (0.60 - shoreline) * 7.5 { return select(1u, 7u, micro > 0.45); }
         if test < 0.045 && ripple > 0.62 && light.sun > 0.65 { return 24u; }
         return select(7u, 1u, grain < 0.22 + 0.07 * ripple);
+    }
+    if frame.pitch >= 4.0 && g.nutrients > 0.54 && g.cover > 0.22 && g.moist >= 3.0 && g.elev < 5.5 && shoreline <= 0.42 {
+        let fungus = fungiInk(w, g, light, grain);
+        if fungus != 0u { return fungus; }
     }
     let lit = light.lamp * light.lamp;
     let shade = (0.74 * (1. - light.sun) + 0.34 * g.cover) * (1. - 0.74 * light.lamp);
@@ -201,7 +246,7 @@ fn plantInk(p: vec2i, slot: u32, paper: u32, light: Light) -> u32 {
     }
     let seed = hash(slot + 1u);
     let grain = stipple(d - rootAnchor(), seed);
-    if usedRung != 0u && hit.ink == 0u { return revealPaper(p, litGround(p, light, grain)); }
+    if usedRung != 0u && hit.ink == 0u { return revealPaper(p, litGround(p, light, stipple(worldPx(p),0u))); }
     let neighbour = frame.plateSlot >= 0 && !focused(slot);
     let bloom = unpack2x16unorm(v.pose.z).y;
     let m = hit.ink;

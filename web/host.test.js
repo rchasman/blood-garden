@@ -330,7 +330,15 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     const buf = (size, usage = B.STORAGE) => device.createBuffer({ size, usage: usage | B.COPY_SRC | B.COPY_DST });
     const atlas = device.createTexture({ size: [4096,128,6], format: 'r32uint',
       usage: T.TEXTURE_BINDING | T.STORAGE_BINDING }).createView({ dimension: '2d-array' });
-    const buffers = [buf(304,B.UNIFORM),buf(2048),buf(2048),buf(2048),buf(4096),buf(28+524288*8),
+    const habitats = [
+      { name: 'woodland', groundInk: 1, elev: 2, moist: 4, canopy: 1, pitch: 24 },
+      { name: 'scree', groundInk: 5, elev: 7, moist: 1, canopy: 7, pitch: 24 },
+      { name: 'water', groundInk: 7, elev: 2, moist: 7, canopy: 1, pitch: 24 },
+      { name: 'overview', groundInk: 1, elev: 2, moist: 4, canopy: 1, pitch: 3 },
+    ];
+    const stripBytes = 1280*64*4;
+    const cells = 1024*32;
+    const buffers = [buf(304,B.UNIFORM),buf(2048),buf(cells*16),buf(2048),buf(4096),buf(28+524288*8),
       buf(698880*8),null,atlas,atlas,buf(screenBytes),buf(16384,B.UNIFORM),buf(640,B.UNIFORM),
       buf(sampleBytes),buf(512),buf(524289*8),buf(524288*4)];
     const frame = new Uint32Array(76);
@@ -365,7 +373,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
     }
     const landscapeBytes = plants.length*16*16*4;
     const sceneBytes = (scenes.length*3+overviewSteps.length*2+2)*screenBytes;
-    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+112*4,
+    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+habitats.length*stripBytes+112*4,
       usage: B.MAP_READ | B.COPY_DST });
     let offset = 0;
     function capture(index, size = buffers[index].size) {
@@ -520,11 +528,33 @@ async function checkWoodland(gpu, globals, sources, assert, wasm) {
       resolve(160,90);
       return capture(13,screenBytes);
     });
+    // Place the top left pixel at the garden origin and resolve 64 rows without plants.
+    write(10,new Uint32Array(screenBytes/4));
+    f[0] = 640;
+    f[1] = 360;
+    f[13] = 0;
+    const floors = habitats.map(({ elev, moist, canopy, pitch }) => {
+      f[2] = pitch;
+      write(0,frame);
+      write(2,new Uint32Array(cells*4).fill(elev | moist << 8 | 5 << 16 | 6 << 24));
+      write(16,new Uint32Array(cells).fill(canopy | 210 << 8 | 0x80800000));
+      resolve(160,8);
+      return capture(13,stripBytes);
+    });
     await stage.mapAsync(GPUMapMode.READ);
     const readback = stage.getMappedRange().slice(0);
     stage.destroy();
     const validation = await device.popErrorScope();
     assert.equal(validation,null,validation?.message);
+    for (const [i, read] of floors.entries()) {
+      const { name, groundInk } = habitats[i];
+      const inks = new Set(read());
+      assert([...inks].every(id => id < 32), `off palette on ${name}`);
+      assert(inks.has(groundInk), `missing terrain on ${name}`);
+      for (const id of [12,13,14,17,18]) {
+        assert.equal(inks.has(id), name === 'woodland', `fungi ink ${id} on ${name}`);
+      }
+    }
     for (const [i, read] of targets.entries()) {
       const ink = read();
       const center = 180 * 1280 + 320, radius = 72 * (i + 1);
