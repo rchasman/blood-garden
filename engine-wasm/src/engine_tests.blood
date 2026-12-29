@@ -70,7 +70,7 @@ test "packed training rows contain legal traits in every selection mode" {
 test "worker boundaries preserve slot seeds and write local records" {
     let masks = [0u16; 1120]
     let weights = Vec.filled<f32>(7456, 0.0)
-    let terrain = [255u8; 32]
+    let terrain = [3u8; 32]
     let whole = [0u8; 128]
     let part = [0u8; 64]
     eng_init_masks(mut masks)
@@ -527,6 +527,7 @@ test "breed emits only local downwind descendants and protects trunks, water and
         w.pollen[slot * 2 + 1] = 10
     }
     oak(mut w.garden, centre, 15)
+    for k in 0..4u64 { w.terrain[(centre + 1) * 4 + k] = plant[k] }
     w.terrain[(centre + 1) * 4 + 1] = 7
     w.garden[(centre + 2) * 16 + 1] = 7
     w.fire[(centre + 3) * 5 + 4] = 1
@@ -796,4 +797,51 @@ test "bridge rejects invalid controls without committing a new garden" {
     }
     assert eng_bridge_route(mut br, "/api/evolve", mut ints, mut floats) == 4
     assert ints[0] == 0 && ints[1] == 0 && ints[2] == 1051 && ints[4] == 2 && floats[0] == 0.0
+}
+
+test "natural lagoons and spring channels keep floating pads and clear shorelines" {
+    let w = HabitatTest {}
+    let packet = Vec.filled<u8>(560016, 0)
+    assert eng_spring_flow(500.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut w.fire,
+        mut w.garden, mut packet, mut w.stats) > 16
+    let _ = eng_decode_chunk(w.weights, w.masks, w.terrain, 0, 8 * 1024, 0.0, 0, 1, 42, 1, 0, mut w.garden)
+    check_water_cells(w.garden, w.terrain, false)
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        let moist = w.garden[at + 1]
+        if moist < 5 { continue }
+        if (moist == 7 || (moist == 6 && w.garden[at] <= 1)) && w.garden[at + 15] != 0 { continue }
+        w.garden[at + 4] = 67
+        w.garden[at + 15] = 1
+    }
+    settle_canopy(mut w.garden, w.terrain, w.weights, w.masks, 1, 57)
+    check_water_cells(w.garden, w.terrain, true)
+}
+
+fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
+    let totals = [0u64; 2]
+    let bare = [0u64; 2]
+    let lagoons = 0u64
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        let moist = garden[at + 1]
+        if moist < 7 && (moist < 6 || garden[at] > 1) { continue }
+        let kind = if terrain[slot * 4] == 255 { 0u64 } else { 1u64 }
+        if kind == 0 && moist == 6 { lagoons += 1 }
+        if kind == 0 || moist == 7 {
+            totals[kind] += 1
+            if garden[at + 15] == 0 { bare[kind] += 1 }
+        }
+        if garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
+        if !settled { continue }
+        assert !living_tree(garden, slot)
+        if slot % WORLD_W > 0 { assert !living_tree(garden, slot - 1) }
+        if slot % WORLD_W + 1 < WORLD_W { assert !living_tree(garden, slot + 1) }
+        if slot >= WORLD_W { assert !living_tree(garden, slot - WORLD_W) }
+        if slot + WORLD_W < PLANT_COUNT { assert !living_tree(garden, slot + WORLD_W) }
+    }
+    assert lagoons > 0
+    for i in 0..2u64 {
+        assert totals[i] > 100 && bare[i] < totals[i] && bare[i] * 100 >= totals[i] * 85
+    }
 }

@@ -1,8 +1,25 @@
 namespace naturgemalde
 
 const SPRING_LIMIT: u64 = 28000
-// Iris, Salicornia, Nymphaea, Typha, Eriophorum, Nelumbo.
-const AQUATIC: [u64; 6] = [30, 45, 72, 73, 74, 104]
+const AQUATIC: [u64; 2] = [72, 104]
+// Iris, Salicornia, Typha and Eriophorum, with wood fern and horsetail.
+const WET_BANK: [u64; 6] = [30, 45, 73, 74, 60, 63]
+
+fn is_water_habitat(h: [u8; 4]) -> bool {
+    h[1] >= 7 || (h[1] >= 6 && h[0] <= 1)
+}
+
+fn land_genus(genus: u64) -> bool {
+    for g in AQUATIC { if genus == g { return false } }
+    for i in 0..4u64 { if genus == WET_BANK[i] { return false } }
+    true
+}
+
+fn land_genera() -> Vec<u64> {
+    let pool = Vec.with_capacity<u64>(NUM_GENERA)
+    for genus in 0..NUM_GENERA { if land_genus(genus) { pool.push(genus) } }
+    pool
+}
 
 fn terrain_height(x: f32, y: f32) -> f32 {
     let t = x / 1023.0
@@ -95,7 +112,7 @@ fn trace_spring(cx: f32, cy: f32, channel: [u8], mut ground: [u8]) -> Corridor {
 }
 
 fn is_open_water(x: u64, y: u64) -> bool {
-    flora_hash(x, y, MODEL_SEED) % 100 < 78
+    flora_hash(x, y, 0x57a7e2) % 100 >= 9
 }
 
 pub fn carve_spring(cx: f32, cy: f32, mut e: GardenEngine) -> Vec<u8> {
@@ -118,23 +135,32 @@ pub fn carve_spring(cx: f32, cy: f32, mut e: GardenEngine) -> Vec<u8> {
             }
         }
         habitat[1] = std.num.max(corridor.bands[slot], std.num.max(habitat[1], e.garden_buf[at + 1]))
+        for k in 0..4u64 { e.terrain_override[slot * 4 + k] = habitat[k] }
+    }
+    // Resolve the whole shoreline before selecting any new canopy sites.
+    for i in 0..count {
+        let slot = corridor.slots[i].to_u64()
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let at = slot * 16
+        let habitat = slot_habitat(e.terrain_override, slot)
+        let water = is_water_habitat(habitat)
         if habitat[1] >= 6 { quench(mut e.fire_buf, slot) }
-        if habitat[1] == 7 {
+        if water {
             habitat[3] = 6
             e.ground_field[slot * 4 + 1] -= std.num.min(e.ground_field[slot * 4 + 1], 12u8)
         } else {
             habitat[3] = light_for(e.garden_buf, slot, 0)
         }
-        for k in 0..4u64 { e.terrain_override[slot * 4 + k] = habitat[k] }
+        e.terrain_override[slot * 4 + 3] = habitat[3]
         let rng = Rng.new(flora_hash(x, y, e.generation.to_u64()))
         let u = rng.uniform().to_f32()
-        let pool = if habitat[1] == 7 { succession_genera(species, habitat, true) } else {
-            site_genera(species, habitat, [0, if canopy_site(e.garden_buf, slot) { 3 } else { 2 }])
-        }
+        let trees = corridor.bands[slot] < 6 && canopy_site(e.garden_buf, e.terrain_override, slot)
+        let pool = site_genera(species, habitat, [0, if trees { 3 } else { 2 }])
         let legal = decoder.generate_plant(habitat, e.masks, INV_TEMP, u, mut rng, true,
             std.num.max(e.generation, 1u8), mut e.garden_buf.slice_mut(at, at + 16), .Some(pool[..]))
         assert legal
-        if habitat[1] == 7 && is_open_water(x, y) { e.garden_buf[at + 15] = 0 }
+        if water && is_open_water(x, y) { e.garden_buf[at + 15] = 0 }
         if e.garden_buf[at + 15] != 0 { e.alive_plants += 1 }
         if e.fire_buf[slot * 5 + 4] == 2 {
             e.fire_buf[slot * 5 + 4] = 3

@@ -38,15 +38,15 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
         let natural = transect_habitat(x, y, 0.0, 0)
         assert g[0] == natural[0] && g[2] == natural[2]
         if g[15] != 0 { check_living_genome(g, e.masks) }
-        if g[1] == 7 {
+        if g[1] == 7 || (g[1] == 6 && g[0] <= 1) {
             if g[15] == 0 {
                 assert g[3] == 6
                 open += 1
                 min_x = std.num.min(min_x, x)
                 low_y = std.num.min(low_y, y)
                 high_y = std.num.max(high_y, y)
-            } else if natural[1] < 7 {
-                assert g[4] == 46 || g[4] == 61 || g[4] == 88 || g[4] == 89 || g[4] == 90 || g[4] == 120
+            } else {
+                assert g[4] == 88 || g[4] == 120
                 if g[4] == 88 { lilies = true }
                 if g[4] == 120 { lotuses = true }
                 plants += 1
@@ -80,7 +80,7 @@ test "water spring crosses the transect in bends, quenches fire and returns a le
         }
     }
     assert braided > 20 && rises > 0 && falls > 0
-    assert open > 1000 && plants > 500 && banks > 6000 && e.alive_plants == count - open
+    assert open > 1000 && open * 100 >= (open + plants) * 85 && banks > 6000 && e.alive_plants == count - open
     let repeat = carve_spring(800.0, 250.0, mut e)
     assert repeat.len() == 16 && e.telemetry.total_tokens_decoded == count * 15
 }
@@ -98,5 +98,51 @@ test "water capillary banks taper to dry ground and preserve existing marsh mois
     for i in 0..expected.len() {
         assert e.terrain_override[(source + i) * 4 + 1] == expected[i]
         assert e.garden_buf[(source + i) * 16 + 1] == expected[i]
+    }
+}
+
+test "natural lagoons and spring channels keep floating pads and clear shorelines" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let _ = carve_spring(500.0, 250.0, mut e)
+    let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: 42 }
+    let _ = decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, 0, mut e.garden_buf.slice_mut(0, 8 * WORLD_W * 16))
+    check_water_cells(e.garden_buf, e.terrain_override, false)
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        let moist = e.garden_buf[at + 1]
+        if moist < 5 { continue }
+        if (moist == 7 || (moist == 6 && e.garden_buf[at] <= 1)) && e.garden_buf[at + 15] != 0 { continue }
+        e.garden_buf[at + 4] = 67
+        e.garden_buf[at + 15] = 1
+    }
+    settle_canopy(mut e.garden_buf, e.terrain_override, e.weights, e.masks, 1, 57)
+    check_water_cells(e.garden_buf, e.terrain_override, true)
+}
+
+fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
+    let totals = [0u64; 2]
+    let bare = [0u64; 2]
+    let lagoons = 0u64
+    for slot in 0..PLANT_COUNT {
+        let at = slot * 16
+        let moist = garden[at + 1]
+        if moist < 7 && (moist < 6 || garden[at] > 1) { continue }
+        let kind = if terrain[slot * 4] == 255 { 0u64 } else { 1u64 }
+        if kind == 0 && moist == 6 { lagoons += 1 }
+        if kind == 0 || moist == 7 {
+            totals[kind] += 1
+            if garden[at + 15] == 0 { bare[kind] += 1 }
+        }
+        if garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
+        if !settled { continue }
+        assert !living_tree(garden, slot)
+        if slot % WORLD_W > 0 { assert !living_tree(garden, slot - 1) }
+        if slot % WORLD_W + 1 < WORLD_W { assert !living_tree(garden, slot + 1) }
+        if slot >= WORLD_W { assert !living_tree(garden, slot - WORLD_W) }
+        if slot + WORLD_W < PLANT_COUNT { assert !living_tree(garden, slot + WORLD_W) }
+    }
+    assert lagoons > 0
+    for i in 0..2u64 {
+        assert totals[i] > 100 && bare[i] < totals[i] && bare[i] * 100 >= totals[i] * 85
     }
 }

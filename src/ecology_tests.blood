@@ -258,13 +258,16 @@ test "ecology growth learns legal plants across checkpoints and finishes fully m
     }
     assert e.train_step == TRAIN_STEPS
     assert e.weights == e.trainer.weights
-    assert e.alive_plants == 524288
+    let alive = 0u64
     assert e.telemetry.unmasked_legal_pct <= e.telemetry.masked_legal_pct
     assert e.telemetry.masked_legal_pct == 100.0
     assert e.telemetry.total_tokens_decoded == 23592960
     assert e.telemetry.epoch == 3
     let trees = 0u64
     for slot in 0..PLANT_COUNT {
+        let clear = is_water_habitat(slot_habitat(e.habitat_buf, slot)) && is_open_water(slot % WORLD_W, slot / WORLD_W)
+        if clear { assert e.garden_buf[slot * 16 + 15] == 0; continue }
+        alive += 1
         assert e.garden_buf[slot * 16 + 15] == 3
         let token = e.garden_buf[slot * 16 + 4]
         if (token >= 64 && token <= 71) || token == 113 || token == 122 {
@@ -273,7 +276,7 @@ test "ecology growth learns legal plants across checkpoints and finishes fully m
             assert crowns_near(e.garden_buf, slot, 4) == 0
         }
     }
-    assert trees > 0
+    assert trees > 0 && alive == e.alive_plants && alive < PLANT_COUNT
 }
 
 test "ecology parallel decode matches sequential records across a chunk boundary" {
@@ -288,7 +291,7 @@ test "ecology parallel decode matches sequential records across a chunk boundary
     for i in 0..sequential.len() {
         assert bytes[(CHUNK_PLANTS - 3) * 16 + i] == sequential[i]
     }
-    assert bytes[15] == 17
+    assert bytes[1023 * 16 + 15] == 17
 }
 
 @timeout(ms: 120000)
@@ -315,7 +318,8 @@ test "ecology warming reuses weights, shifts the elevation bands and wraps gener
             if k < 3 { assert e.garden_buf[x * 16 + k] == after[k] }
             assert e.habitat_buf[x * 4 + k] == e.garden_buf[x * 16 + k]
         }
-        assert e.garden_buf[x * 16 + 15] == 1
+        let clear = is_water_habitat(after) && is_open_water(x, 0)
+        assert e.garden_buf[x * 16 + 15] == (if clear { 0u8 } else { 1u8 })
     }
     assert e.garden_buf[8388607] == 1
     let status = std.json.Cursor.new(e.status_json())
@@ -332,7 +336,7 @@ test "ecology warming reuses weights, shifts the elevation bands and wraps gener
     assert status.field("maskedLegalPct")?.as_f64()? == 100.0
     assert status.field("step")?.as_u64()? == 0
     assert status.field("totalSteps")?.as_u64()? == TRAIN_STEPS
-    assert status.field("alivePlants")?.as_u64()? == 524288
+    assert status.field("alivePlants")?.as_u64()? == e.alive_plants && e.alive_plants < PLANT_COUNT
     assert status.field("totalTokens")?.as_u64()? == 7864320
 }
 
@@ -343,16 +347,17 @@ test "ecology burst advances the odometer and varies genomes without training" {
         e.burst_decode()
         let epoch = e.telemetry.epoch
         let tokens = e.telemetry.total_tokens_decoded
-        let before = e.garden_buf.slice(0, 16 * 64)
+        let before = e.garden_buf.slice(16 * 400, 16 * 464)
+        let alive = e.alive_plants
         e.burst_decode()
         assert e.telemetry.epoch == epoch + 1
         assert e.telemetry.total_tokens_decoded == tokens + 7864320
         assert e.telemetry.train_ms == 0.0 && e.train_step == 0
-        assert e.alive_plants == 524288
+        assert e.alive_plants == alive && alive < PLANT_COUNT
         let changed = false
         for i in 0..64u64 {
-            if before[i * 16 + 4] != e.garden_buf[i * 16 + 4] { changed = true }
-            assert e.garden_buf[i * 16 + 15] == 2
+            if before[i * 16 + 4] != e.garden_buf[(400 + i) * 16 + 4] { changed = true }
+            assert e.garden_buf[(400 + i) * 16 + 15] == 2
         }
         assert changed
     }

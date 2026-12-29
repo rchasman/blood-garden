@@ -83,18 +83,19 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let land = land_genera()
     let alive = 0u32
     for i in 0..count.to_u64() {
         let slot = start_slot.to_u64() + i
         let x = slot % WORLD_W
         let y = slot / WORLD_W
         let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
-        let water = overrides[slot * 4 + 1] == 7
+        let water = is_water_habitat(habitat)
         let u = spatial_genus_u(x, y, drift_seed.to_u64(), 0.72)
         let rng = Rng.new(flora_hash(x, y, drift_seed.to_u64()))
         let at = i * 16
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, enforce_masks != 0,
-            generation.to_u8(), mut out_garden[at..at + 16], if water { .Some(AQUATIC[..]) } else { .None })
+            generation.to_u8(), mut out_garden[at..at + 16], if water { .Some(AQUATIC[..]) } else if habitat[1] == 6 { .Some(WET_BANK[..]) } else { .Some(land[..]) })
         if (water && is_open_water(x, y)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
         if out_garden[at + 15] != 0 { alive += 1 }
     }
@@ -127,7 +128,7 @@ pub fn eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32
         let h = habitat_at(slot, garden, overrides, light_for(garden, slot, 0))
         let x = slot % WORLD_W
         let y = slot / WORLD_W
-        let form = if canopy_site(garden, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
+        let form = if canopy_site(garden, overrides, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
         let pool = site_genera(species, h, [0, form])
         let u = rng.uniform().to_f32()
         let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation.to_u8(),
@@ -230,23 +231,32 @@ priv fn carve(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
             for k in 0..3u64 { habitat[k] = garden[at + k] }
         }
         habitat[1] = std.num.max(c.bands[slot], std.num.max(habitat[1], garden[at + 1]))
+        for k in 0..4u64 { overrides[slot * 4 + k] = habitat[k] }
+    }
+    // Resolve the whole shoreline before selecting any new canopy sites.
+    for i in 0..count {
+        let slot = c.slots[i].to_u64()
+        let x = slot % WORLD_W
+        let y = slot / WORLD_W
+        let at = slot * 16
+        let habitat = slot_habitat(overrides, slot)
+        let water = is_water_habitat(habitat)
         if habitat[1] >= 6 { quench(mut fire_buf, slot) }
-        if habitat[1] == 7 {
+        if water {
             habitat[3] = 6
             if !ground.is_empty() { ground[slot * 4 + 1] -= std.num.min(ground[slot * 4 + 1], 12u8) }
         } else {
             habitat[3] = light_for(garden, slot, 0)
         }
-        for k in 0..4u64 { overrides[slot * 4 + k] = habitat[k] }
+        overrides[slot * 4 + 3] = habitat[3]
         let rng = Rng.new(flora_hash(x, y, generation.to_u64()))
         let u = rng.uniform().to_f32()
-        let pool = if habitat[1] == 7 { succession_genera(species, habitat, true) } else {
-            site_genera(species, habitat, [0, if canopy_site(garden, slot) { 3 } else { 2 }])
-        }
+        let trees = c.bands[slot] < 6 && canopy_site(garden, overrides, slot)
+        let pool = site_genera(species, habitat, [0, if trees { 3 } else { 2 }])
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, true,
             std.num.max(generation.to_u8(), 1u8), mut garden[at..at + 16], .Some(pool[..]))
         assert legal
-        if habitat[1] == 7 && is_open_water(x, y) { garden[at + 15] = 0 }
+        if water && is_open_water(x, y) { garden[at + 15] = 0 }
         if fire_buf[slot * 5 + 4] == 2 {
             fire_buf[slot * 5 + 4] = 3
             fire_buf[slot * 5] = 0

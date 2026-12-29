@@ -182,9 +182,23 @@ test('the import-free Blood engine serves full gardens and sparse packets throug
   expect((await start).headers.get('X-Selection-Mode')).toBe('wetland_surge');
   const garden = await post('/api/grow/step?steps=200&final=1');
   expect(garden.headers.get('X-Step')).toBe('200');
-  expect(garden.headers.get('X-Alive-Plants')).toBe('524288');
+  const aliveCount = Number(garden.headers.get('X-Alive-Plants'));
+  expect(aliveCount).toBeGreaterThan(450000);
+  expect(aliveCount).toBeLessThan(500000);
   expect(garden.data.byteLength).toBe(8388608);
-  expect(new Uint8Array(garden.data).every((byte, i) => i % 16 !== 15 || byte === 2)).toBe(true);
+  const raw = new Uint8Array(garden.data);
+  let living = 0;
+  for (let i = 0; i < raw.length; i += 16) {
+    const water = raw[i + 1] >= 7 || (raw[i + 1] >= 6 && raw[i] <= 1);
+    if (raw[i + 15] !== 0) {
+      expect(raw[i + 15]).toBe(2);
+      if (water) expect([88, 120]).toContain(raw[i + 4]);
+      living++;
+    } else {
+      expect(water).toBe(true);
+    }
+  }
+  expect(living).toBe(aliveCount);
   const initial = await post('/api/eco/step?tick=0');
   expect(initial.data.ground.every((b, i) => i % 4 < 2 || b === 128)).toBe(true);
   expect(initial.data.fauna.filter((value, i) => i % 8 === 4 && value === 3).length).toBe(192);

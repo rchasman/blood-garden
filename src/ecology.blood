@@ -101,18 +101,19 @@ struct Conditions {
 fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
                 first_slot: u64, mut chunk: [u8]) -> u64 {
     let decoder = Decoder.new(layout, weights)
+    let land = land_genera()
     let legal_count = 0u64
     for local_i in 0..chunk.len() / 16 {
         let slot = first_slot + local_i
         let x = slot % WORLD_W
         let y = slot / WORLD_W
         let habitat = effective_habitat(x, y, c.climate_shift_c, c.canopy_shade, overrides)
-        let water = overrides[slot * 4 + 1] == 7
+        let water = is_water_habitat(habitat)
         let u_genus = spatial_genus_u(x, y, c.drift_seed, 0.72)
         let slot_rng = Rng.new(flora_hash(x, y, c.drift_seed))
         let at = local_i * 16
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u_genus, mut slot_rng,
-            c.enforce_masks, c.generation, mut chunk[at..at + 16], if water { .Some(AQUATIC[..]) } else { .None })
+            c.enforce_masks, c.generation, mut chunk[at..at + 16], if water { .Some(AQUATIC[..]) } else if habitat[1] == 6 { .Some(WET_BANK[..]) } else { .Some(land[..]) })
         if water && is_open_water(x, y) { chunk[at + 15] = 0 }
         if legal {
             legal_count += 1
@@ -416,7 +417,7 @@ pub fn GardenEngine.breed(mut e: GardenEngine, cx: f32, cy: f32, radius: f32) ->
         let h = habitat_at(slot, e.garden_buf, e.terrain_override, light_for(e.garden_buf, slot, 0))
         let x = slot % WORLD_W
         let y = slot / WORLD_W
-        let form = if canopy_site(e.garden_buf, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
+        let form = if canopy_site(e.garden_buf, e.terrain_override, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
         let pool = site_genera(species, h, [0, form])
         let u = rng.uniform().to_f32()
         let legal = decoder.generate_plant(h, e.masks, INV_TEMP, u, mut rng, true, e.generation,

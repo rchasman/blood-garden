@@ -1,8 +1,25 @@
 namespace blood_engine
 
 const SPRING_LIMIT: u64 = 28000
-// Iris, Salicornia, Nymphaea, Typha, Eriophorum, Nelumbo.
-const AQUATIC: [u64; 6] = [30, 45, 72, 73, 74, 104]
+const AQUATIC: [u64; 2] = [72, 104]
+// Iris, Salicornia, Typha and Eriophorum, with wood fern and horsetail.
+const WET_BANK: [u64; 6] = [30, 45, 73, 74, 60, 63]
+
+fn is_water_habitat(h: [u8; 4]) -> bool {
+    h[1] >= 7 || (h[1] >= 6 && h[0] <= 1)
+}
+
+fn land_genus(genus: u64) -> bool {
+    for g in AQUATIC { if genus == g { return false } }
+    for i in 0..4u64 { if genus == WET_BANK[i] { return false } }
+    true
+}
+
+fn land_genera() -> Vec<u64> {
+    let pool = Vec.with_capacity<u64>(NUM_GENERA)
+    for genus in 0..NUM_GENERA { if land_genus(genus) { pool.push(genus) } }
+    pool
+}
 
 fn terrain_height(x: f32, y: f32) -> f32 {
     let t = x / 1023.0
@@ -95,5 +112,5 @@ fn trace_spring(cx: f32, cy: f32, channel: [u8], mut ground: [u8]) -> Corridor {
 }
 
 fn is_open_water(x: u64, y: u64) -> bool {
-    flora_hash(x, y, MODEL_SEED) % 100 < 78
+    flora_hash(x, y, 0x57a7e2) % 100 >= 9
 }
