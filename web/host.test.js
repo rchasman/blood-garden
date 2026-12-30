@@ -367,7 +367,7 @@ test('WebGPU compiles the garden shaders', async () => {
   expect(await compiler.exited).toBe(0);
 }, 30000);
 
-test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, windfall, fire, groundcover and palette resolve', async () => {
+test.skipIf(process.platform !== 'darwin')('Metal: ten botanical lifecycles, windfall, fire tile edges, groundcover and palette resolve', async () => {
   const runner = Bun.spawn([process.execPath, '-e', `
     import { create, globals } from 'webgpu@0.6.2';
     import assert from 'node:assert/strict';
@@ -513,7 +513,8 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
     const prepare = pass(sources.cull_recruit,'prepareDispatch',[0,5,7,15]);
     const splat = pass(sources.splat_vis,'splatTiles',[0,1,4,5,9,10]);
     const canopy = pass(sources.splat_vis,'splatCanopy',[0,1,4,5,9,10]);
-    const makeResolve = constants => pass(sources.resolve_dither,'resolveDither',[0,1,2,4,5,9,10,11,12,13,14,16],constants);
+    const makeResolve = (constants, extra = '', entry = 'resolveDither') =>
+      pass(sources.resolve_dither + extra,entry,[0,1,2,4,5,9,10,11,12,13,14,16],constants);
     const resolve = makeResolve();
     const screens = scenes.map(scene => {
       if (scene === 'fire') {
@@ -968,5 +969,44 @@ async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, 
   const rapids = await strip(24);
   const foam = rapids.filter(ink => ink === 24).length;
   assert(foam > rapids.length * 0.03 && foam < rapids.length * 0.4,'whitewater highlights over blue rapids');
+
+  // Force the full 5x5 scan. Record the tile decision above the palette bits.
+  device.pushErrorScope('validation');
+  const unskipped = makeResolve({}, `
+    @compute @workgroup_size(8,8)
+    fn allFire(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+      let hot = fireTileHot(vec2i(id.xy),lane);
+      resolvePixel(id,true);
+      if hot { resolved[id.y*1280u+id.x] |= 256u; }
+    }`, 'allFire');
+  const fireError = await device.popErrorScope();
+  assert.equal(fireError,null,fireError?.message);
+  habitat({ moist: 7 });
+  frame[71] = 0x100000;
+  frame[12] = 1;
+  f.set([0.25,0.04],16);
+  for (const pitch of [1,24]) {
+    frame[8] = pitch === 1 ? 0 : 4;
+    const fire = new Uint32Array(cells);
+    // At pitch 1 the bottom-right halo cell is lane 15's third read (index 143).
+    fire[265*1024+521] = 255;
+    // The flame starts at a workgroup corner (640,24) at both pitches.
+    fire[(256+24/pitch)*1024+512] = 255;
+    fire[257*1024+503] = 255 << 16;
+    fire[257*1024+530] = 220 << 8;
+    write(14,fire);
+    frame[11] = 1;
+    f.set([512-320/pitch,256+32/pitch,1,1],20);
+    const reference = await strip(pitch,0,unskipped);
+    const actual = await strip(pitch);
+    const edge = 7*1280 + (pitch === 1 ? 647 : 607);
+    assert(reference[edge] & 256, `two-cell fire halo at ${pitch}`);
+    assert.equal(reference[32*1280+320] & 256,0, `cold orb tile at ${pitch}`);
+    assert.equal(actual.findIndex((ink,i) => ink !== (reference[i] & 255)),-1, `fire tile clipping at ${pitch}`);
+    const row = y => actual.subarray(y*1280+640,y*1280+640+pitch);
+    assert(row(24).some(ink => [12,13,17,18].includes(ink)), `flame at tile edge at ${pitch}`);
+    assert(row(23).some(ink => ink === 14 || ink === 15), `firelight across tile edge at ${pitch}`);
+    assert(actual[32*1280+320] >= 12, `cold tile orb at ${pitch}`);
+  }
   stage.destroy();
 }
