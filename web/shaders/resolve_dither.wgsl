@@ -195,20 +195,20 @@ fn tuftLayer(w: vec2f, n: f32, salt: u32, density: f32, tallBias: f32, moss: boo
         if r>1. { return 0u; }
         return select(2u,11u,!dim && r>0.58+0.2*d.y);
     }
-    let root = vec2f(0.5,0.82)+jitter*vec2f(0.52,0.34);
+    let root = vec2f(0.5,0.68)+jitter*vec2f(0.68,0.58);
     let d = fract(w*n)-root;
     let sprout = smoothstep(0.,0.22,density-thresh);
-    let height = (0.34+0.34*dna01(seed,4u))*tallBias*(1.-0.28*alpine)*mix(0.42,1.,sprout);
+    let height = (0.38+0.36*dna01(seed,4u))*tallBias*(1.-0.28*alpine)*mix(0.42,1.,sprout);
     let h = -d.y/height;
     if h<0. || h>1. { return 0u; }
     let bend = smoothstep(0.24,1.,h)*turfWind((cell+root)/n)*0.22*(1.-alpine);
-    let lean = (dna01(seed,5u)-0.5)*0.24;
+    let lean = (dna01(seed,5u)-0.5)*0.28;
     let x = d.x-bend-h*lean;
-    let spread = (0.24+0.12*dna01(seed,8u))*h*(1.65-0.65*h);
-    let outerSpread = spread*1.68;
-    let width = max(0.46*n/frame.pitch,0.084-0.044*h);
+    let spread = (0.24+0.14*dna01(seed,8u))*h*(1.65-0.65*h);
+    let outerSpread = spread*1.65;
+    let width = max(0.48*n/frame.pitch,0.072-0.038*h);
     let sideHeight = 0.64+0.20*sign(x)*(dna01(seed,6u)-0.5);
-    let outerHeight = 0.42+0.16*dna01(seed,9u);
+    let outerHeight = 0.44+0.16*dna01(seed,9u);
     let hitCenter = abs(x)<=width;
     let hitMid = h<=sideHeight && abs(abs(x)-spread)<=width;
     let hitOuter = (seed & 3u)!=0u && h<=outerHeight && abs(abs(x)-outerSpread)<=width;
@@ -220,8 +220,8 @@ fn tuftLayer(w: vec2f, n: f32, salt: u32, density: f32, tallBias: f32, moss: boo
 fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light) -> u32 {
     let a = tuftLayer(w,n,0u,density,1.,moss,alpine,light);
     if a!=0u { return a; }
-    // Horizontal half-cell staggered understory layer breaks square-grid regularity while locking root rows.
-    return tuftLayer(w+vec2f(0.51,0.)/n,n,0x9e3779b9u,density*0.78,0.74,moss,alpine,light);
+    // Diagonal staggered understory layer eliminates both horizontal scanlines and square-grid alignment.
+    return tuftLayer(w+vec2f(0.47,0.53)/n,n,0x9e3779b9u,density*0.80,0.78,moss,alpine,light);
 }
 fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u32 {
     if shoreline>=0.42 || g.elev>=5.8 { return 0u; }
@@ -245,8 +245,8 @@ fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u
         let dim = light.sun<0.55 && light.lamp<=0.2;
         return select(11u,2u,dim || (moss && !paired));
     }
-    // Dither between adjacent world grids. The finer grid becomes the next coarse grid.
-    let octave = max(0.,log2(frame.pitch/8.));
+    // Dither between adjacent world grids with readable 12-24 px blade octaves up close.
+    let octave = max(0.,log2(frame.pitch/16.));
     let n = exp2(floor(octave));
     let fine = stipple(q,927u)<smoothstep(0.,1.,fract(octave));
     return tuftInk(w,select(n,2.*n,fine),density,moss,alpine,light);
