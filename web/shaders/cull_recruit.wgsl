@@ -100,11 +100,11 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
         } else if due && old!=0u && (changed || generation==0u) {
-            if isCanopy(current) && wave && !landed && generation!=0u {
+            if woody && wave && !landed && generation!=0u {
                 activeGenomes[slot] = next;
                 state.flags += 256u;
                 state.flags &= ~2u;
-                if !isCanopy(next) { state.growth = 0.; }
+                if isCanopy(current) != isCanopy(next) { state.growth = 0.; }
                 state.age = 0.;
             } else if landed || (woody && (wave || generation==0u)) ||
                       (!woody && state.growth>=0.85 && (wave || state.age>=lifespan)) {
