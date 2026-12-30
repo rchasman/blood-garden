@@ -228,6 +228,9 @@ fn remove_record(mut ui: [u8], ring: Ring, index: u64) {
     put(mut ui, ring.base + 4, (count - 1).to_u32())
 }
 
+const LANDED: u32 = 0x02000000
+const CAUSE_SCOUR: u32 = 0x04000000
+
 fn apply_patch_flags(slots: [u32], count: u32, mode: u32, mut fire_state: [u32], mut dirty_out: [u32]) -> u32 {
     if mode > 1 || count.to_u64() > slots.len() || dirty_out.len() < 2 { return 0 }
     for i in 0..count.to_u64() {
@@ -238,7 +241,7 @@ fn apply_patch_flags(slots: [u32], count: u32, mode: u32, mut fire_state: [u32],
     for i in 0..count.to_u64() {
         let slot = slots[i]
         let before = fire_state[slot.to_u64()]
-        let after = if mode == 0 { (before & 0xfeffffff) | 0x02000000 } else { 0u32 }
+        let after = if mode == 0 { (before & 0xf0ffffff) | LANDED } else { LANDED | CAUSE_SCOUR }
         if before == after { continue }
         fire_state[slot.to_u64()] = after
         low = std.num.min(low, slot)

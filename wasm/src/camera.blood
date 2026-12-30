@@ -71,6 +71,8 @@ const RETURN_X: u64 = 212
 const RETURN_Y: u64 = 216
 const RETURN_Z: u64 = 220
 const TURNOVER: u64 = 224
+const TURNOVER_PRESSURE: u32 = 1
+const TURNOVER_REFINE: u32 = 3
 const WAVE_ID: u64 = 228
 const WAVE_AGE: u64 = 232
 const WAVE_SPAN: u64 = 236
@@ -457,6 +459,7 @@ fn step_frame(mut s: [u8], elapsed: f32, now: f32, mut frame: [u8], mut placemen
         set(mut s, WAVE_AGE, age)
         if age >= get(s, WAVE_SPAN) {
             put(mut s, WAVE_ACTIVE, 0)
+            put(mut s, TURNOVER, 0)
             signals |= 8
         }
     }

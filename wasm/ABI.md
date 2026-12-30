@@ -24,10 +24,10 @@ relative to the canvas, and seconds unless marked `ms`. `S` means `!B[512]`.
 | `bg_pointer_up(S, x:f, y:f, !F[3])` | 0 no action, 1 pick virtual `[u,v]`, 2 Fireball `[worldX,worldY,radius]`, 3 Spring `[worldX,worldY]`, 4 Breed `[worldX,worldY,radius]`. |
 | `bg_set_tool(S, tool)` | 0 Inspect (default, cursor lantern on), 1 Fireball, 2 Spring, 3 Breed. Changing tools cancels the gesture. |
 | `bg_set_wind(S, speed:f)` | Clamp to -3..3. |
-| `bg_set_turnover(S, mode)` | 0 natural, 1 wave, 2 snap. Cancel current wave timer. |
+| `bg_set_turnover(S, mode)` | 0 natural, 1 climate or selection pressure wave, 2 instant snap, 3 training refinement wave (`REFINE`). Modes 0 and 2 cancel the timer. Modes 1 and 3 preserve an active timer. Ignore other values. |
 | `bg_set_uploading(S, flag)` | 1 while staging, 0 when complete. |
 | `bg_set_burning(S, remainingActive)` | Pass BGFR summary word 2 after each accepted packet. Zero clears fire lighting. |
-| `bg_play_wave(S, id, span:f, share:f)` | Begin wave, with duration ≥0 and fraction 0..1. |
+| `bg_play_wave(S, id, span:f, share:f)` | Start at age 0 with duration ≥0 and fraction 0..1. Use mode 3 if selected, otherwise mode 1. At the span, `bg_tick` sets signal mask `8` once and writes natural turnover (0) to the frame. |
 | `bg_select_slot(S, slot:i, fly)` | Select 0..524287 or clear with -1. Nonzero fly animates to the cell or back to the saved view. |
 | `bg_reset_view(S)` | Clear selection and fly to overview. |
 | `bg_parse_fire(B[n], !U[524288], !U[p], !B[16*p], !U[5])` | 1 success, 0 invalid packet or insufficient capacity. See below. |
@@ -55,7 +55,7 @@ revision counter at byte 248, which changes on selection or publication.
 |---|---|
 | `bg_gpu_plan_frame(B[512], B[304], !U[64])` | Return 9 commands, four words each, in the order below. Return 0 if state, frame or space for 36 words is missing. |
 | `bg_fill_default_ground(!U[n])` | Set all `n` words to `0x80808007`. Use 524288 words for a full garden. |
-| `bg_apply_patch_flags(U[count], count, mode, !U[n], !U[2])` | Mode 0 clears bit 24 and sets bit 25. Mode 1 clears the entire word. Write inclusive bounds of changed slots, or `[n,0]` for no change. Return 1 for changes, 0 for no change or invalid input. Validate all slots before writing. |
+| `bg_apply_patch_flags(U[count], count, mode, !U[n], !U[2])` | Mode 0 (`SEASONAL`, ecology or breed) writes `(before & 0xf0ffffff) \| 0x02000000`. Mode 1 (`SCOUR`, Spring or river) writes `0x06000000`, clearing heat, ash and mist. Both clear burned (bit 24) and set landed (bit 25). Cause bits 26..27 are 0 for seasonal and 1 for scour (`CAUSE_SCOUR`, bit 26). Write inclusive bounds of changed slots, or `[n,0]` for no change. Return 1 for changes, 0 for no change or invalid input. Validate all slots before writing. |
 | `bg_wave_params(step_id, !F[2])` | Write `[span,share]`: `[0.65,1]`, `[2.2,1]`, `[3.4,1]` at steps 0, 200, 20000 respectively. Otherwise `[1.5,0.35]`. |
 | `bg_chunk_step(offset, total_bytes, !U[2])` | Write `[chunk_bytes,next_offset]` for up to 262144 bytes. Return 1 at the end, 0 otherwise. An offset at or past the end gives `[0,total_bytes]`. |
 | `bg_sim_clock(!B[4096], now_ms:f, reset, !U[2])` | Return 0 on reset or before the deadline. Otherwise write `[ecoTick,halfTick]` and return the mask below. |

@@ -49,9 +49,9 @@ pub fn bg_set_wind(mut state: [u8], speed: f32) {
 
 @export("bg_set_turnover")
 pub fn bg_set_turnover(mut state: [u8], mode: u32) {
-    if mode > 2 { return }
+    if mode > TURNOVER_REFINE { return }
     put(mut state, TURNOVER, mode)
-    put(mut state, WAVE_ACTIVE, 0)
+    if mode != TURNOVER_PRESSURE && mode != TURNOVER_REFINE { put(mut state, WAVE_ACTIVE, 0) }
 }
 
 @export("bg_set_uploading")
@@ -71,7 +71,7 @@ pub fn bg_set_burning(mut state: [u8], remaining_active: u32) {
 
 @export("bg_play_wave")
 pub fn bg_play_wave(mut state: [u8], wave_id: u32, span: f32, share: f32) {
-    put(mut state, TURNOVER, 1)
+    if word(state, TURNOVER) != TURNOVER_REFINE { put(mut state, TURNOVER, TURNOVER_PRESSURE) }
     put(mut state, WAVE_ACTIVE, 1)
     put(mut state, WAVE_ID, wave_id)
     set(mut state, WAVE_AGE, 0.0)
