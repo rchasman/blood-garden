@@ -28,10 +28,10 @@ fn packet_word(packet: [u8], at: u64) -> u32 { std.bytes.load_u32_le(packet, at)
 @export("eng_bridge_init")
 pub fn eng_bridge_init(mut br: [u8], worker_count: u32) {
     for b in mut br { b = 0 }
-    put_word(mut br, WORKERS, worker_count)
-    put_word(mut br, SEED, 42)
-    put_word(mut br, MASKED, 100)
-    put_word(mut br, DRIFT, DRIFT_SEED.to_u32())
+    std.bytes.store_u32_le_slice(mut br, WORKERS, worker_count)
+    std.bytes.store_u32_le_slice(mut br, SEED, 42)
+    std.bytes.store_u32_le_slice(mut br, MASKED, 100)
+    std.bytes.store_u32_le_slice(mut br, DRIFT, garden_core.DRIFT_SEED.to_u32())
 }
 
 @export("eng_bridge_slice")
@@ -39,13 +39,13 @@ pub fn eng_bridge_slice(br: [u8], worker_idx: u32, mut out2: [u32]) {
     let count = packet_word(br, WORKERS).to_u64()
     let i = worker_idx.to_u64()
     if i >= count {
-        out2[0] = PLANT_COUNT.to_u32()
+        out2[0] = garden_core.PLANT_COUNT.to_u32()
         out2[1] = 0
         return
     }
-    let start = i * PLANT_COUNT / count
+    let start = i * garden_core.PLANT_COUNT / count
     out2[0] = start.to_u32()
-    out2[1] = ((i + 1) * PLANT_COUNT / count - start).to_u32()
+    out2[1] = ((i + 1) * garden_core.PLANT_COUNT / count - start).to_u32()
 }
 
 priv fn metric(br: [u8], at: u64) -> f32 { std.f32.from_bits(packet_word(br, at)) }
@@ -54,15 +54,15 @@ priv fn metric(br: [u8], at: u64) -> f32 { std.f32.from_bits(packet_word(br, at)
 pub fn eng_bridge_record_patch(mut br: [u8], tokens: u32, alive: u32) {
     let total = std.bytes.load_u64_le(br, TOKENS) + tokens.to_u64()
     std.bytes.store_u64_le_slice(mut br, TOKENS, total)
-    put_word(mut br, ALIVE, alive)
+    std.bytes.store_u32_le_slice(mut br, ALIVE, alive)
 }
 
 @export("eng_bridge_record_river")
 pub fn eng_bridge_record_river(mut br: [u8], tokens: u32, alive: u32, active: u32) {
     eng_bridge_record_patch(mut br, tokens, alive)
-    put_word(mut br, RIVERS, active)
+    std.bytes.store_u32_le_slice(mut br, RIVERS, active)
     let tick = if packet_word(br, ROUTE_ID) == 9 { 0u32 } else { (packet_word(br, RIVER_TICK) + 1) % 4 }
-    put_word(mut br, RIVER_TICK, tick)
+    std.bytes.store_u32_le_slice(mut br, RIVER_TICK, tick)
 }
 
 @export("eng_bridge_record_decode")
@@ -70,18 +70,18 @@ pub fn eng_bridge_record_decode(mut br: [u8], tokens: u32, decode_ms: f32, alive
     eng_bridge_record_patch(mut br, tokens, alive)
     let epoch = packet_word(br, EPOCH)
     let speed = if decode_ms > 0.0 { (tokens.to_f64() * 1000.0 / decode_ms.to_f64()).to_f32() } else { 0.0f32 }
-    put_word(mut br, EPOCH, epoch + 1)
-    put_word(mut br, DECODE_MS, decode_ms.to_bits())
-    put_word(mut br, SPEED, speed.to_bits())
-    put_word(mut br, MASKED, if enforce_masks == 0 { 0 } else { 100 })
-    put_word(mut br, UNMASKED, unmasked_pct.to_bits())
+    std.bytes.store_u32_le_slice(mut br, EPOCH, epoch + 1)
+    std.bytes.store_u32_le_slice(mut br, DECODE_MS, decode_ms.to_bits())
+    std.bytes.store_u32_le_slice(mut br, SPEED, speed.to_bits())
+    std.bytes.store_u32_le_slice(mut br, MASKED, if enforce_masks == 0 { 0 } else { 100 })
+    std.bytes.store_u32_le_slice(mut br, UNMASKED, unmasked_pct.to_bits())
 }
 
 @export("eng_bridge_record_train")
 pub fn eng_bridge_record_train(mut br: [u8], loss: f32, train_ms: f32, step: u32) {
-    put_word(mut br, LOSS, loss.to_bits())
-    put_word(mut br, TRAIN_MS, train_ms.to_bits())
-    put_word(mut br, STEP, step)
+    std.bytes.store_u32_le_slice(mut br, LOSS, loss.to_bits())
+    std.bytes.store_u32_le_slice(mut br, TRAIN_MS, train_ms.to_bits())
+    std.bytes.store_u32_le_slice(mut br, STEP, step)
 }
 
 @export("eng_bridge_after_fire")
@@ -109,7 +109,7 @@ priv fn decimal(br: [u8], at: u64) -> str {
 @export("eng_bridge_headers")
 pub fn eng_bridge_headers(br: [u8], focus_utf8: [u8], mut out_utf8: [u8]) -> u32 {
     let mode = packet_word(br, MODE).to_u64()
-    let params = Layout.new(VOCAB_SIZE).total
+    let params = garden_core.Layout.new(garden_core.VOCAB_SIZE).total
     let text = "X-Epoch: ${packet_word(br, EPOCH)}\nX-Step: ${packet_word(br, STEP)}\nX-Total-Steps: $BRIDGE_STEPS\n"
     text.push("X-Loss: ${decimal(br, LOSS)}\nX-Train-Ms: ${decimal(br, TRAIN_MS)}\nX-Decode-Ms: ${decimal(br, DECODE_MS)}\n")
     text.push("X-Tok-Per-Sec: ${decimal(br, SPEED)}\nX-Total-Tokens: ${std.bytes.load_u64_le(br, TOKENS)}\n")
@@ -173,7 +173,7 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
     let generation = packet_word(br, GENERATION)
     let next = epoch % 255 + 1
     let seed = packet_word(br, SEED)
-    let drift = DRIFT_SEED.to_u32()
+    let drift = garden_core.DRIFT_SEED.to_u32()
     if path == "/api/status" { return 1 }
     if path == "/api/grow/start" || path == "/api/evolve" {
         let grow = path == "/api/grow/start"
@@ -185,19 +185,19 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
         if grow {
             let raw = number(q, "seed", seed.to_f64() + 1009.0)?
             seed = raw.trunc().rem_euclid(4294967296.0).to_u32()
-            put_word(mut br, EPOCH, 0)
-            put_word(mut br, RIVERS, 0)
-            put_word(mut br, RIVER_TICK, 0)
+            std.bytes.store_u32_le_slice(mut br, EPOCH, 0)
+            std.bytes.store_u32_le_slice(mut br, RIVERS, 0)
+            std.bytes.store_u32_le_slice(mut br, RIVER_TICK, 0)
         } else if retrain == 1 { seed = seed.wrapping_add(1009) }
         if reset {
-            put_word(mut br, LOSS, 4.64f32.to_bits())
-            put_word(mut br, STEP, 0)
+            std.bytes.store_u32_le_slice(mut br, LOSS, 4.64f32.to_bits())
+            std.bytes.store_u32_le_slice(mut br, STEP, 0)
         }
-        put_word(mut br, MODE, requested)
-        put_word(mut br, CLIMATE, climate.to_bits())
-        put_word(mut br, SEED, seed)
-        put_word(mut br, GENERATION, if grow { 1 } else { next })
-        put_word(mut br, DRIFT, drift)
+        std.bytes.store_u32_le_slice(mut br, MODE, requested)
+        std.bytes.store_u32_le_slice(mut br, CLIMATE, climate.to_bits())
+        std.bytes.store_u32_le_slice(mut br, SEED, seed)
+        std.bytes.store_u32_le_slice(mut br, GENERATION, if grow { 1 } else { next })
+        std.bytes.store_u32_le_slice(mut br, DRIFT, drift)
         floats[0] = climate
         ints[0] = requested
         if grow {
@@ -229,15 +229,15 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
         ints[2] = BRIDGE_STEPS
         ints[3] = flag(q, "final")?
         ints[4] = next
-        put_word(mut br, GENERATION, next)
-        put_word(mut br, DRIFT, drift)
+        std.bytes.store_u32_le_slice(mut br, GENERATION, next)
+        std.bytes.store_u32_le_slice(mut br, DRIFT, drift)
         return 3
     }
     if path == "/api/burst" {
         ints[0] = next
         ints[1] = drift.wrapping_add(epoch).wrapping_add(1)
-        put_word(mut br, GENERATION, next)
-        put_word(mut br, DRIFT, ints[1])
+        std.bytes.store_u32_le_slice(mut br, GENERATION, next)
+        std.bytes.store_u32_le_slice(mut br, DRIFT, ints[1])
         return 5
     }
     if path == "/api/eco/step" {
@@ -254,7 +254,7 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
     }
     if path == "/api/lineage" {
         let slot = number(q, "slot", -1.0)?
-        if slot < 0.0 || slot >= PLANT_COUNT.to_f64() || slot != slot.floor() { return 0 }
+        if slot < 0.0 || slot >= garden_core.PLANT_COUNT.to_f64() || slot != slot.floor() { return 0 }
         ints[0] = slot.to_u32()
         return 7
     }
@@ -268,7 +268,7 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
             floats[2] = number(q, "radius", 6.0)?.to_f32()
             return 10
         }
-        if x < 0.0 || y < 0.0 || x >= WORLD_W.to_f64() || y >= WORLD_H.to_f64() { return 0 }
+        if x < 0.0 || y < 0.0 || x >= garden_core.WORLD_W.to_f64() || y >= garden_core.WORLD_H.to_f64() { return 0 }
         if path == "/api/spring" {
             ints[0] = generation
             return 9
@@ -276,8 +276,8 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
         floats[2] = number(q, "radius", 36.0)?.to_f32()
         ints[0] = seed.wrapping_add(epoch.wrapping_mul(1009))
         ints[1] = next
-        put_word(mut br, GENERATION, next)
-        put_word(mut br, EPOCH, epoch + 1)
+        std.bytes.store_u32_le_slice(mut br, GENERATION, next)
+        std.bytes.store_u32_le_slice(mut br, EPOCH, epoch + 1)
         return 8
     }
     if path == "/api/fire/step" {
@@ -300,6 +300,6 @@ pub fn eng_bridge_route(mut br: [u8], url_utf8: [u8], mut ints_out: [u32], mut f
     let q = parameters(url[std.num.min(at + 1, end)..end])
     for i in 0..8u64 { ints_out[i] = 0; floats_out[i] = 0.0 }
     let id = route(mut br, url[..at], q, mut ints_out, mut floats_out) ?? 0
-    if id != 0 { put_word(mut br, TRAIN_MS, 0); put_word(mut br, ROUTE_ID, id) }
+    if id != 0 { std.bytes.store_u32_le_slice(mut br, TRAIN_MS, 0); std.bytes.store_u32_le_slice(mut br, ROUTE_ID, id) }
     id
 }

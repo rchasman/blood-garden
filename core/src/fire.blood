@@ -1,7 +1,7 @@
-namespace blood_engine
+namespace garden_core
 
-const FIRE_LIMIT: u64 = 16000
-const PIONEERS_PER_STEP: u64 = 64
+priv const FIRE_LIMIT: u64 = 16000
+priv const PIONEERS_PER_STEP: u64 = 64
 
 struct FireSim { active: Vec<u32>, rng: Rng }
 
@@ -17,7 +17,7 @@ fn FireSim.scan(buf: [u8]) -> FireSim {
     FireSim { active: move active, rng: Rng.new(seed) }
 }
 
-fn fuel_of(g: [u8]) -> (u8, u8, bool, bool) {
+priv fn fuel_of(g: [u8]) -> (u8, u8, bool, bool) {
     let moist = g[1].to_i32()
     let token = g[4]
     let fine_fuel = 40u8 + 2 * g[14]
@@ -39,17 +39,17 @@ fn fuel_of(g: [u8]) -> (u8, u8, bool, bool) {
     (fine_fuel, flammability.to_u8(), false, false)
 }
 
-fn fire_header(mut packet: [u8], cells: u64, seeds: u64, active: u64) -> u32 {
-    put_word(mut packet, 0, 0x52464742)
-    put_word(mut packet, 4, cells.to_u32())
-    put_word(mut packet, 8, seeds.to_u32())
-    put_word(mut packet, 12, active.to_u32())
+priv fn fire_header(mut packet: [u8], cells: u64, seeds: u64, active: u64) -> u32 {
+    std.bytes.store_u32_le_slice(mut packet, 0, 0x52464742)
+    std.bytes.store_u32_le_slice(mut packet, 4, cells.to_u32())
+    std.bytes.store_u32_le_slice(mut packet, 8, seeds.to_u32())
+    std.bytes.store_u32_le_slice(mut packet, 12, active.to_u32())
     (16 + cells * 8 + seeds * 20).to_u32()
 }
 
-fn write_cell(buf: [u8], slot: u64, flags: u8, mut packet: [u8], index: u64) {
+priv fn write_cell(buf: [u8], slot: u64, flags: u8, mut packet: [u8], index: u64) {
     let at = 16 + index * 8
-    put_word(mut packet, at, slot.to_u32())
+    std.bytes.store_u32_le_slice(mut packet, at, slot.to_u32())
     for k in 0..3u64 { packet[at + 4 + k] = buf[slot * 5 + k] }
     packet[at + 7] = flags
 }
@@ -67,16 +67,13 @@ fn FireSim.activate(mut f: FireSim, mut buf: [u8], slot: u64, biomass: u8, steam
     }
 }
 
-// A five-byte fire record always spans two little-endian words in the river ABI.
-fn quench(mut words: [u32], slot: u64) {
-    let at = slot * 5 / 4
-    let shift = slot * 5 % 4 * 8
-    let pair = words[at].to_u64() | (words[at + 1].to_u64() << 32)
-    if (pair >> shift) & 255 == 0 { return }
-    let steam = (4u64 << 32) | (230u64 << 16)
-    let updated = (pair & (std.u64.MAX ^ (0xffffffffffu64 << shift))) | (steam << shift)
-    words[at] = (updated & 0xffffffff).to_u32()
-    words[at + 1] = (updated >> 32).to_u32()
+priv fn quench(mut buf: [u8], slot: u64) {
+    if buf[slot * 5] == 0 { return }
+    buf[slot * 5] = 0
+    buf[slot * 5 + 3] = 0
+    buf[slot * 5 + 1] = 0
+    buf[slot * 5 + 2] = 230
+    buf[slot * 5 + 4] = 4
 }
 
 priv fn fire_front(buf: [u8], slot: u64) -> bool {
@@ -146,14 +143,33 @@ fn FireSim.pioneers(mut f: FireSim, slots: [u32], generation: u32, weights: [f32
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut f.rng, true, next,
             mut garden[at..at + 16], .Some(pool[..]))
         assert legal
-        put_word(mut packet, i * 20, id)
+        std.bytes.store_u32_le_slice(mut packet, i * 20, id)
         for k in 0..16u64 { packet[i * 20 + 4 + k] = garden[at + k] }
     }
 }
 
-@export("eng_fire_step")
-pub fn eng_fire_step(_dt: f32, wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
-                     overrides: [u8], ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8], mut tokens_out: [u32]) -> u32 {
+pub fn GardenEngine.step_fire(mut e: GardenEngine, wind_x: f32, wind_y: f32) -> Vec<u8> {
+    let packet = Vec.filled<u8>(16 + FIRE_LIMIT * 8 + PIONEERS_PER_STEP * 20, 0)
+    let size = fire_step(wind_x, wind_y, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
+        e.ground_field, mut e.fire_buf, mut e.garden_buf, mut packet)
+    packet.truncate(size.to_u64())
+    let cells = std.bytes.load_u32_le(packet, 4).to_u64()
+    let pioneers = std.bytes.load_u32_le(packet, 8).to_u64()
+    for i in 0..cells {
+        if packet[23 + i * 8] == 1 && e.alive_plants > 0 { e.alive_plants -= 1 }
+    }
+    for i in 0..pioneers {
+        let slot = std.bytes.load_u32_le(packet, 16 + cells * 8 + i * 20).to_u64()
+        e.update_habitat(slot)
+    }
+    e.alive_plants += pioneers
+    e.telemetry.total_tokens_decoded += pioneers * 15
+    e.telemetry.train_ms = 0.0
+    packet
+}
+
+pub fn fire_step(wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
+                     overrides: [u8], ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8]) -> u32 {
     let f = FireSim.scan(fire_buf)
     let ticks = 2u8
     let wx = std.num.clamp(wind_x, -8.0, 8.0)
@@ -229,6 +245,37 @@ pub fn eng_fire_step(_dt: f32, wind_x: f32, wind_y: f32, generation: u32, weight
     }
     let at = 16 + f.active.len() * 8
     f.pioneers(seeds, generation, weights, masks, overrides, mut garden, mut packet_out[at..])
-    tokens_out[0] = (seeds.len() * 15).to_u32()
     fire_header(mut packet_out, f.active.len(), seeds.len(), kept)
+}
+
+pub fn GardenEngine.ignite_fire(mut e: GardenEngine, cx: f32, cy: f32, radius: f32) -> Vec<u8> {
+    let packet = Vec.filled<u8>(16 + FIRE_LIMIT * 8, 0)
+    let size = ignite(cx, cy, radius, mut e.fire_buf, e.garden_buf, mut packet)
+    packet.truncate(size.to_u64())
+    e.telemetry.train_ms = 0.0
+    packet
+}
+
+pub fn ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], garden: [u8], mut packet_out: [u8]) -> u32 {
+    let f = FireSim.scan(fire_buf)
+    let r = std.num.clamp(radius, 2.0, 28.0)
+    let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
+    let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
+    let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
+    let y1 = std.num.clamp(cy + r + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
+    let before = f.active.len()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x.to_f32() - cx
+            let dy = y.to_f32() - cy
+            let d2 = dx * dx + dy * dy
+            let slot = y * WORLD_W + x
+            if d2 > r * r || fire_buf[slot * 5 + 4] != 0 || f.active.len() >= FIRE_LIMIT { continue }
+            let props = fuel_of(garden[slot * 16..slot * 16 + 16])
+            if !props.2 && props.1 == 0 { continue }
+            f.activate(mut fire_buf, slot, props.0, if props.2 { 240 } else { 0 }, d2 > r * r * 0.64)
+            write_cell(fire_buf, slot, 0, mut packet_out, f.active.len() - before - 1)
+        }
+    }
+    fire_header(mut packet_out, f.active.len() - before, 0, f.active.len())
 }

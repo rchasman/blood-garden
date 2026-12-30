@@ -4,7 +4,7 @@ namespace naturgemalde
 pub struct EvolveQuery {
     climate_shift_c: f32 = 0.0
     canopy_shade: u64 = 0
-    mode: SelectionMode = .Balanced
+    mode: garden_core.SelectionMode = .Balanced
     retrain: bool = false
     seed: Option<u32> = .None
 }
@@ -27,7 +27,7 @@ pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) ->
                 if !value.to_f32().is_finite() { return .None }
                 result.seed = .Some(value.trunc().rem_euclid(4294967296.0).to_u32())
             },
-            "mode" => { result.mode = parse_selection_mode(pair.1) },
+            "mode" => { result.mode = garden_core.parse_selection_mode(pair.1) },
             "retrain" => {
                 if pair.1 != "0" && pair.1 != "1" { return .None }
                 result.retrain = pair.1 == "1"
@@ -38,7 +38,7 @@ pub fn parse_evolve_query(query: str, defaults: EvolveQuery = EvolveQuery {}) ->
     .Some(result)
 }
 
-priv fn fire_request(mut e: GardenEngine, ignite: bool, query: str) -> Option<Vec<u8>> {
+priv fn fire_request(mut e: garden_core.GardenEngine, ignite: bool, query: str) -> Option<Vec<u8>> {
     let x: Option<f32> = .None
     let y: Option<f32> = .None
     let radius = 6.0f32
@@ -69,7 +69,7 @@ priv fn fire_request(mut e: GardenEngine, ignite: bool, query: str) -> Option<Ve
     .Some(e.step_fire(wind_x, wind_y))
 }
 
-priv fn eco_request(mut e: GardenEngine, query: str) -> Option<std.bytes.Bytes> {
+priv fn eco_request(mut e: garden_core.GardenEngine, query: str) -> Option<std.bytes.Bytes> {
     let tick: Option<u32> = .None
     let wx = 0.0f32
     let wy = 0.0f32
@@ -97,12 +97,13 @@ priv fn eco_request(mut e: GardenEngine, query: str) -> Option<std.bytes.Bytes> 
         }
     }
     let .Some(t) = tick else { return .None }
-    let patch = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
+    let patch = Vec.filled<u8>(16 + 20 * garden_core.RECRUITS, 0)
     let stats = Vec.filled<u32>(5, 0)
-    let size = eco_step(e.rivers.active(), t, wx, wy, la, lx, ly, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
+    let result = garden_core.eco_step(e.rivers.active(), t, wx, wy, la, lx, ly, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
         mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
-        mut e.garden_buf, mut e.alive_plants, mut patch, mut stats)
-    patch.truncate(size.to_u64())
+        mut e.garden_buf, mut patch, mut stats)
+    e.alive_plants += result.1
+    patch.truncate(result.0.to_u64())
     for i in 0..stats[0].to_u64() {
         e.update_habitat(std.bytes.load_u32_le(patch, 16 + i * 20).to_u64())
     }
@@ -121,11 +122,11 @@ priv fn eco_request(mut e: GardenEngine, query: str) -> Option<std.bytes.Bytes> 
     .Some(w.finish_bytes())
 }
 
-priv fn lineage_request(e: GardenEngine, query: str) -> Option<str> {
+priv fn lineage_request(e: garden_core.GardenEngine, query: str) -> Option<str> {
     for pair in http.Form.parse(query) {
         if pair.0 != "slot" { continue }
         let slot = std.num.parse_u64(pair.1) ?? { return .None }
-        if slot >= PLANT_COUNT { return .None }
+        if slot >= garden_core.PLANT_COUNT { return .None }
         let w = std.json.Writer.new()
         w.begin_object()
         w.field("parentage", e.parentage_buf[slot])
@@ -210,7 +211,7 @@ priv fn load_assets(dir: str, mut assets: Map<str, Vec<u8>>) needs { std.sys.Fs 
 priv enum PatchKind { None, Breed, River }
 
 priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u8],
-               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "", patch: PatchKind = .None) {
+               date: [u8], close: bool, engine: Option<view garden_core.GardenEngine>, head: bool = false, allow: str = "", patch: PatchKind = .None) {
     let r = http.begin_response(mut tx, status, date)
     r.header(mut tx, "Access-Control-Allow-Origin", "*")
     if close { r.header(mut tx, "Connection", "close") }
@@ -224,7 +225,7 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     r.header(mut tx, "Content-Type", mime)
     r.header(mut tx, "Cache-Control", "no-store")
     if engine is .Some(e) {
-        let t: view Telemetry = e.telemetry
+        let t: view garden_core.Telemetry = e.telemetry
         r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens, X-Breed-Focus, X-Rivers, X-Ground-Sync")
         if patch is .River {
             r.header(mut tx, "X-Rivers", "${e.rivers.active()}")
@@ -258,11 +259,11 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     http.end_response(mut tx, move body)
 }
 
-priv fn write_garden(engine: GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false) {
+priv fn write_garden(engine: garden_core.GardenEngine, date: [u8], close: bool, mut tx: std.bytes.Bytes, head: bool = false) {
     write_reply(mut tx, 200, "application/octet-stream", engine.garden_buf, date, close, .Some(engine), head)
 }
 
-struct GardenHandler { engine: GardenEngine, assets: Map<str, Vec<u8>> }
+struct GardenHandler { engine: garden_core.GardenEngine, assets: Map<str, Vec<u8>> }
 
 @derive(Copy)
 struct Brush { x: f32, y: f32, radius: f32 }
@@ -284,7 +285,7 @@ priv fn parse_brush(query: str) -> Option<Brush> {
     }
     let .Some(cx) = x else { return .None }
     let .Some(cy) = y else { return .None }
-    if cx < 0.0 || cx >= WORLD_W.to_f32() || cy < 0.0 || cy >= WORLD_H.to_f32() { return .None }
+    if cx < 0.0 || cx >= garden_core.WORLD_W.to_f32() || cy < 0.0 || cy >= garden_core.WORLD_H.to_f32() { return .None }
     .Some(Brush { x: cx, y: cy, radius: radius ?? 36.0 })
 }
 
@@ -377,7 +378,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
                 write_reply(mut tx, 400, "text/plain", "Invalid brush controls", date, close, .None)
                 return
             }
-            let packet = if breed { h.engine.breed(b.x, b.y, b.radius) } else { carve_spring(b.x, b.y, mut h.engine) }
+            let packet = if breed { h.engine.breed(b.x, b.y, b.radius) } else { garden_core.carve_spring(b.x, b.y, mut h.engine) }
             write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine), false, "", if breed { .Breed } else { .River })
             return
         }
@@ -433,7 +434,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     }
 }
 
-pub fn serve_garden(move engine: GardenEngine, port: u16)
+pub fn serve_garden(move engine: garden_core.GardenEngine, port: u16)
     needs { std.sys.Fs, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let assets = Map.new<str, Vec<u8>>()
     load_assets("web", mut assets)?

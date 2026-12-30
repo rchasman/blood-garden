@@ -1,0 +1,168 @@
+namespace naturgemalde
+
+@timeout(ms: 180000)
+test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
+    let e = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
+    let _ = garden_core.carve_spring(900.0, 250.0, mut e)
+    assert e.rivers.active() == 1
+    e.terrain_override[0] = 7
+    e.garden_buf[15] = 1
+    let _ = e.ignite_fire(0.0, 0.0, 2.0)
+    assert e.fire_buf[4] == 1
+    provide { std.tasks.PoolTasks } {
+        e.grow_start(1.0, 2, .Balanced)
+    }
+    assert e.rivers.active() == 0 && e.rivers.river_owner[250 * garden_core.WORLD_W + 900] == 0
+    assert e.terrain_override[0] == 255
+    assert e.fire_buf[4] == 0 && e.fire_buf[0] == 0
+    assert e.train_step == 0 && e.total_steps == garden_core.TRAIN_STEPS
+    assert e.seed == garden_core.MODEL_SEED.to_u32() + 1009
+    assert e.telemetry.loss == 4.64
+    assert e.alive_plants < garden_core.PLANT_COUNT / 20
+    assert e.telemetry.total_tokens_decoded == 7864320
+    let alive = 0u64
+    for slot in 0..garden_core.PLANT_COUNT {
+        let at = slot * 16
+        if e.garden_buf[at + 15] != 0 {
+            assert e.garden_buf[at + 15] == 1
+            alive += 1
+        } else if slot % 509 == 0 {
+            let habitat = garden_core.transect_habitat(slot % garden_core.WORLD_W, slot / garden_core.WORLD_W, 1.0, 2)
+            for k in 0..4u64 {
+                assert e.garden_buf[at + k] == habitat[k]
+                assert e.habitat_buf[slot * 4 + k] == habitat[k]
+            }
+        }
+    }
+    assert alive == e.alive_plants
+    assert e.telemetry.unmasked_legal_pct == alive.to_f64() * 100.0 / 524288.0
+}
+
+@timeout(ms: 300000)
+test "ecology growth learns legal plants across checkpoints and finishes fully masked" {
+    let e = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
+    provide { std.tasks.PoolTasks } {
+        e.grow_start(0.0, 0, .Balanced, .Some(garden_core.MODEL_SEED.to_u32()))
+        let initial_loss = e.telemetry.loss
+        e.grow_step(8000, false)
+        assert e.train_step == 8000
+        assert e.telemetry.loss < initial_loss
+        assert e.telemetry.train_ms > 0.0
+        assert e.alive_plants > garden_core.PLANT_COUNT / 2
+        assert e.alive_plants < garden_core.PLANT_COUNT
+        let counted = 0u64
+        for slot in 0..garden_core.PLANT_COUNT {
+            if e.garden_buf[slot * 16 + 15] != 0 { counted += 1 }
+        }
+        assert counted == e.alive_plants
+        assert e.telemetry.unmasked_legal_pct == counted.to_f64() * 100.0 / 524288.0
+        e.grow_step(garden_core.TRAIN_STEPS, true)
+    }
+    assert e.train_step == garden_core.TRAIN_STEPS
+    assert e.weights == e.trainer.weights
+    let alive = 0u64
+    assert e.telemetry.unmasked_legal_pct <= e.telemetry.masked_legal_pct
+    assert e.telemetry.masked_legal_pct == 100.0
+    assert e.telemetry.total_tokens_decoded == 23592960
+    assert e.telemetry.epoch == 3
+    let trees = 0u64
+    for slot in 0..garden_core.PLANT_COUNT {
+        let clear = garden_core.open_at(e.garden_buf, e.terrain_override, slot)
+        if clear { assert e.garden_buf[slot * 16 + 15] == 0; continue }
+        alive += 1
+        assert e.garden_buf[slot * 16 + 15] == 3
+        let token = e.garden_buf[slot * 16 + 4]
+        if (token >= 64 && token <= 71) || token == 113 || token == 122 {
+            trees += 1
+            assert e.ground_field[slot * 4] == 7
+            assert garden_core.crowns_near(e.garden_buf, slot, 4) == 0
+        }
+    }
+    assert trees > 0 && alive == e.alive_plants && alive < garden_core.PLANT_COUNT
+}
+
+test "ecology parallel decode matches sequential records across a chunk boundary" {
+    let model = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
+    let conditions = garden_core.Conditions { climate_shift_c: -0.5, canopy_shade: 2, generation: 17, drift_seed: 901 }
+    let bytes = Vec.filled<u8>((garden_core.CHUNK_PLANTS + 3) * 16, 0)
+    provide { std.tasks.PoolTasks } {
+        garden_core.decode_chunks(model.layout, model.weights, model.masks, conditions, model.terrain_override, mut bytes)
+    }
+    let sequential = Vec.filled<u8>(bytes.len(), 0)
+    let boundary = garden_core.CHUNK_PLANTS * 16
+    garden_core.decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
+        0, mut sequential.slice_mut(0, boundary))
+    garden_core.decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
+        garden_core.CHUNK_PLANTS, mut sequential.slice_mut(boundary, bytes.len()))
+    assert bytes == sequential
+    assert bytes[1023 * 16 + 15] == 17
+}
+
+@timeout(ms: 120000)
+test "ecology warming reuses weights, shifts the elevation bands and wraps generation" {
+    let e = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
+    let original = e.weights.clone()
+    e.generation = 255
+    e.telemetry.epoch = 255
+    provide { std.tasks.PoolTasks } {
+        e.evolve(2.0, 0, .Balanced, false)
+    }
+    assert e.telemetry.epoch == 256
+    assert e.generation == 1
+    assert e.telemetry.train_ms == 0.0
+    assert e.weights == original
+    assert e.garden_buf.len() == 8388608
+    assert e.habitat_buf.len() == 2097152
+    for x in 0..garden_core.WORLD_W {
+        let before = garden_core.transect_habitat(x, 0, 0.0, 0)
+        let after = garden_core.transect_habitat(x, 0, 2.0, 0)
+        if before[0] > 0 { assert after[0] < before[0] }
+        for k in 0..garden_core.FORCED_PREFIX {
+            if k > 0 { assert before[k] == after[k] }
+            if k < 3 { assert e.garden_buf[x * 16 + k] == after[k] }
+            assert e.habitat_buf[x * 4 + k] == e.garden_buf[x * 16 + k]
+        }
+        let clear = garden_core.is_water_habitat(after) && garden_core.open_water(after, x, 0, false)
+        assert e.garden_buf[x * 16 + 15] == (if clear { 0u8 } else { 1u8 })
+    }
+    assert e.garden_buf[8388607] == 1
+    let status = std.json.Cursor.new(e.status_json())
+    assert status.field("epoch")?.as_u64()? == 256
+    assert status.field("climateShiftC")?.as_f64()? == 2.0
+    assert status.field("canopyShade")?.as_u64()? == 0
+    assert status.field("selectionMode")?.as_str()? == "balanced"
+    assert status.field("params")?.as_u64()? == 7456
+    assert status.field("trainMs")?.as_f64()? == 0.0
+    assert status.field("decodeMs")?.as_f64()? > 0.0
+    assert status.field("tokPerSec")?.as_f64()? > 0.0
+    assert status.field("loss")?.as_f64()? == 0.0
+    assert status.field("unmaskedLegalPct")?.as_f64()? <= 100.0
+    assert status.field("maskedLegalPct")?.as_f64()? == 100.0
+    assert status.field("step")?.as_u64()? == 0
+    assert status.field("totalSteps")?.as_u64()? == garden_core.TRAIN_STEPS
+    assert status.field("alivePlants")?.as_u64()? == e.alive_plants && e.alive_plants < garden_core.PLANT_COUNT
+    assert status.field("totalTokens")?.as_u64()? == 7864320
+}
+
+@timeout(ms: 180000)
+test "ecology burst advances the odometer and varies genomes without training" {
+    let e = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
+    provide { std.tasks.PoolTasks } {
+        e.burst_decode()
+        let epoch = e.telemetry.epoch
+        let tokens = e.telemetry.total_tokens_decoded
+        let before = e.garden_buf.slice(16 * 400, 16 * 464)
+        let alive = e.alive_plants
+        e.burst_decode()
+        assert e.telemetry.epoch == epoch + 1
+        assert e.telemetry.total_tokens_decoded == tokens + 7864320
+        assert e.telemetry.train_ms == 0.0 && e.train_step == 0
+        assert e.alive_plants == alive && alive < garden_core.PLANT_COUNT
+        let changed = false
+        for i in 0..64u64 {
+            if before[i * 16 + 4] != e.garden_buf[(400 + i) * 16 + 4] { changed = true }
+            assert e.garden_buf[(400 + i) * 16 + 15] == 2
+        }
+        assert changed
+    }
+}

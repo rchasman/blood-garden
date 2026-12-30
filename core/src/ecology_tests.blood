@@ -1,0 +1,79 @@
+namespace garden_core
+
+@timeout(ms: 120000)
+test "trained mid-elevation chunk preserves habitat and genus diversity" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    e.train(TRAIN_STEPS)
+    let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: DRIFT_SEED }
+    let start = 228 * WORLD_W + 396
+    let count = 23 * WORLD_W + 32
+    let chunk = Vec.filled<u8>(count * 16, 0)
+    assert decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, start, mut chunk).0 == count
+    let species = flora_species()
+    let counts = Vec.filled<u64>(NUM_GENERA, 0)
+    let legal = 0u64
+    let distinct = 0u64
+    let peak = 0u64
+    for y in 0..24u64 {
+        for x in 0..32u64 {
+            let at = (y * WORLD_W + x) * 16
+            let habitat = transect_habitat(396 + x, 228 + y, 0.0, 0)
+            let genus = chunk[at + 4].to_u64() - GENUS_OFFSET
+            assert chunk[at + 15] == 1 && land_genus(genus)
+            for sp in species {
+                if sp.genus_id == genus && matches_habitat(sp, habitat) { legal += 1; break }
+            }
+            for k in 0..NUM_TRAITS {
+                assert permits_trait(e.masks[genus * NUM_TRAITS + k], chunk[at + 5 + k].to_u64())
+            }
+            if counts[genus] == 0 { distinct += 1 }
+            counts[genus] += 1
+            peak = std.num.max(peak, counts[genus])
+        }
+    }
+    assert peak * 2 <= 32 * 24
+    assert distinct >= 6
+    assert legal == 32 * 24
+}
+
+fn check_living_genome(g: [u8], masks: [u16]) {
+    assert g[15] != 0 && g[4] >= 16 && g[4] < 128
+    let base = (g[4].to_u64() - 16) * 10
+    for k in 0..10u64 {
+        assert g[5 + k] < 16
+        assert (masks[base + k] & (1u16 << g[5 + k].to_u16())) != 0
+    }
+}
+
+test "ecology pioneer regrowth preserves an overridden bank after fire" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let bank: [u8; 4] = [3, 6, 6, 5]
+    for k in 0..4u64 { e.terrain_override[k] = bank[k] }
+    e.fire_buf[4] = 2
+    e.fire_buf[1] = 95
+    let packet = e.step_fire(0.0, 0.0)
+    assert std.bytes.load_u32_le(packet, 8) == 1
+    assert e.garden_buf[2] == 6 && e.habitat_buf[2] == 6
+    check_living_genome(e.garden_buf.view_of()[..16], e.masks)
+}
+
+test "hydrochory follows a bend while active fronts defer empty-bank launches and silt moves four units" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let target = 2u64
+    let parent = WORLD_W * 15 + 13
+    for x in target..12u64 { e.ground_field[x * 4 + 2] = 104 }
+    for y in 0..16u64 { e.ground_field[(y * WORLD_W + 12) * 4 + 3] = 104 }
+    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for k in 0..16u64 { e.garden_buf[parent * 16 + k] = plant[k] }
+    e.garden_buf[3 * 16 + 1] = 7
+    assert upstream_parent(target, e.garden_buf, e.ground_field, e.fire_buf, 28) == parent
+    let stats = [0u32; 5]
+    let packet = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
+    for tick in 0..2u32 {
+        let _ = eco_step(1 - tick, tick, 1.0, 0.0, 0, 0.0, 0.0, 1, e.weights, e.masks, e.terrain_override,
+            mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
+            mut e.garden_buf, mut packet, mut stats)
+        if tick == 0 { assert e.ground_field[target * 4 + 1] == 132 && e.ground_field[3 * 4 + 1] == 124 && stats[1] == 0 }
+    }
+    assert stats[1] > 0 && e.seeds_buf[7] == 3.0 && e.seeds_buf[2] == 13.0 && e.seeds_buf[3] == 15.0
+}

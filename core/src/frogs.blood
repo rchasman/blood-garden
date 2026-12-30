@@ -1,4 +1,4 @@
-namespace naturgemalde
+namespace garden_core
 
 priv fn bucket(slot: u64) -> u64 { (slot / 16384) * 64 + slot % WORLD_W / 16 }
 
@@ -43,7 +43,7 @@ priv fn prey(grid: FlyGrid, fauna: [f32], x: f32, y: f32) -> u64 {
     target
 }
 
-fn frog_hunt(mut fauna: [f32], mut rng: Rng) -> u64 {
+priv fn frog_hunt(mut fauna: [f32], mut rng: Rng) -> u64 {
     let grid = fly_grid(fauna)
     let waiting = AGENTS
     for i in 3904..AGENTS {

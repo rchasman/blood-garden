@@ -1,4 +1,4 @@
-namespace naturgemalde
+namespace garden_core
 
 test "spring head flows immediately with a fast channel and directional banks" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)

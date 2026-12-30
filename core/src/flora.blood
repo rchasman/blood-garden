@@ -1,4 +1,4 @@
-namespace naturgemalde
+namespace garden_core
 
 pub const WORLD_W: u64 = 1024
 pub const WORLD_H: u64 = 512
@@ -8,7 +8,7 @@ pub const PLANT_COUNT: u64 = 524288
 @derive(std.Json)
 struct FloraFamily { id: u64, name: str, formula: str, notes: str }
 
-fn flora_families() -> Vec<FloraFamily> {
+priv fn flora_families() -> Vec<FloraFamily> {
     [
         FloraFamily { id: 0, name: "Asteraceae", formula: "✶ K∞ (pappus) C(5) A(5) G(2), inferior", notes: "Disc florets have united anthers; rays may be female or sterile." },
         FloraFamily { id: 1, name: "Orchidaceae", formula: "↓ P3+3 A1 G(3), inferior", notes: "One inner tepal forms the lip. Anther and style form a column." },
@@ -63,7 +63,7 @@ fn flora_families() -> Vec<FloraFamily> {
 @derive(std.Json)
 struct FloraGenus { id: u64, token: u64, name: str, familyId: u64, botanicalFamily: str, common: str }
 
-fn flora_genera(families: [FloraFamily]) -> Vec<FloraGenus> {
+priv fn flora_genera(families: [FloraFamily]) -> Vec<FloraGenus> {
     // The original sixteen families each occupy three consecutive tokens.
     let names: Vec<(str, str)> = [
         ("Leucanthemum", "Oxeye Daisy"), ("Centaurea", "Knapweed"), ("Achillea", "Yarrow"),
@@ -156,11 +156,11 @@ pub struct SpeciesSpec {
 
 // Reject erroneous accessions at the source, before their colours can enter
 // either the training set or the genus union. Betalains exclude anthocyanins.
-fn flora_pigment_legal(genus: u64, pigment: u8) -> bool {
+priv fn flora_pigment_legal(genus: u64, pigment: u8) -> bool {
     if genus >= 45 && genus <= 47 { pigment <= 2 || pigment == 7 } else { pigment <= 6 }
 }
 
-fn taxon(genus_id: u64, move epithet: str, move common: str,
+priv fn taxon(genus_id: u64, move epithet: str, move common: str,
          elev: [u8; 2], moist: [u8; 2], soil: [u8; 2], light: [u8; 2],
          traits: [u8; 10], alt_pigment: u8, alt_pattern: u8) -> SpeciesSpec
     requires flora_pigment_legal(genus_id, traits[6]) && flora_pigment_legal(genus_id, alt_pigment) {
@@ -170,7 +170,7 @@ fn taxon(genus_id: u64, move epithet: str, move common: str,
 // Ellenberg-style envelopes, not raw indicator scores. Traits use the nearest
 // available SPEC class (e.g. class 8 for the many stamens of a poppy).
 // Each row: genus, epithet, common, E/F/R/L, ten tokens, alternate colour, pattern.
-pub fn flora_species() -> Vec<SpeciesSpec> {
+priv fn flora_species() -> Vec<SpeciesSpec> {
     let s = Vec.with_capacity<SpeciesSpec>(260)
     s.push(taxon(0, "vulgare", "Oxeye Daisy", [0,5], [2,5], [3,6], [5,7], [1,4,8,0,4,13,1,9,8,7], 1,9))
     s.push(taxon(0, "adustum", "Mountain Oxeye Daisy", [3,7], [1,4], [4,7], [5,7], [1,4,8,0,4,2,1,9,10,6], 1,9))
@@ -500,7 +500,7 @@ pub fn flora_species() -> Vec<SpeciesSpec> {
 
 // Both mask generation and sampling go through this three-way choice. Only
 // pigmentation, markings, bloom and size can vary within an accession.
-fn flora_trait(sp: SpeciesSpec, k: u64, choice: u64) -> u8 {
+priv fn flora_trait(sp: SpeciesSpec, k: u64, choice: u64) -> u8 {
     let v = sp.traits[k]
     if choice == 0 { return v }
     if k == 6 { return sp.alt_pigment }
@@ -539,14 +539,14 @@ pub fn parse_selection_mode(s: str) -> SelectionMode {
     }
 }
 
-fn flora_rng_next(mut state: u64) -> u64 {
+priv fn flora_rng_next(mut state: u64) -> u64 {
     state ^= state << 13
     state ^= state >> 7
     state ^= state << 17
     state
 }
 
-fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
+priv fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
     let g = sp.genus_id
     match mode {
         .Balanced => {
@@ -579,15 +579,15 @@ fn flora_survival(sp: SpeciesSpec, mode: SelectionMode) -> u64 {
 }
 
 // A cross grows in the contact zone. For a pure accession both bounds agree.
-fn flora_sample(mut rng: u64, a: [u8; 2], b: [u8; 2]) -> u8 {
+priv fn flora_sample(mut rng: u64, a: [u8; 2], b: [u8; 2]) -> u8 {
     let lo = std.num.max(a[0], b[0])
     let hi = std.num.min(a[1], b[1])
     lo + (flora_rng_next(mut rng) % (hi - lo + 1).to_u64()).to_u8()
 }
 
-fn flora_overlaps(a: [u8; 2], b: [u8; 2]) -> bool { a[0] <= b[1] && b[0] <= a[1] }
+priv fn flora_overlaps(a: [u8; 2], b: [u8; 2]) -> bool { a[0] <= b[1] && b[0] <= a[1] }
 
-fn flora_contact(a: SpeciesSpec, b: SpeciesSpec) -> bool {
+priv fn flora_contact(a: SpeciesSpec, b: SpeciesSpec) -> bool {
     if a.epithet == b.epithet { return false }
     let distinct: u64 = 0
     for k in 0..NUM_TRAITS {
@@ -600,7 +600,7 @@ fn flora_contact(a: SpeciesSpec, b: SpeciesSpec) -> bool {
 // Deliberately use sympatric, crossing pairs, not arbitrary congeners. In
 // particular Nardus has no second species, and two similar habitat envelopes
 // alone do not imply reproductive compatibility.
-fn flora_crosses(species: [SpeciesSpec], mode: SelectionMode) -> Vec<(u64, u64)> {
+priv fn flora_crosses(species: [SpeciesSpec], mode: SelectionMode) -> Vec<(u64, u64)> {
     let pairs = Vec.new<(u64, u64)>()
     for i in 0..species.len() {
         let g = species[i].genus_id
@@ -674,17 +674,17 @@ pub fn generate_botanical_corpus(seed: u64, num_docs: u64, mode: SelectionMode) 
 // Stateless mixing makes the map and the genus quantiles independent of
 // traversal order (including parallel decode chunk boundaries).
 @overflow(wrap)
-fn flora_hash(x: u64, y: u64, seed: u64) -> u64 {
+priv fn flora_hash(x: u64, y: u64, seed: u64) -> u64 {
     let h = seed + x * 0x9e3779b97f4a7c15u64 + y * 0xd1b54a32d192ed03u64
     h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9u64
     h = (h ^ (h >> 27)) * 0x94d049bb133111ebu64
     h ^ (h >> 31)
 }
 
-fn flora_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+priv fn flora_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
 // Coherent value noise centred at zero.
-fn flora_noise(x: u64, y: u64, period: u64, seed: u64) -> f32 {
+priv fn flora_noise(x: u64, y: u64, period: u64, seed: u64) -> f32 {
     let i = x / period
     let j = y / period
     let u = flora_smooth((x % period).to_f32() / period.to_f32())
@@ -696,13 +696,13 @@ fn flora_noise(x: u64, y: u64, period: u64, seed: u64) -> f32 {
     ((a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v) / 32768.0 - 1.0
 }
 
-fn flora_band(value: f32) -> u8 { value.clamp(0.0, 7.0).to_u8() }
+priv fn flora_band(value: f32) -> u8 { value.clamp(0.0, 7.0).to_u8() }
 
-fn terrain_fold(a: f32, b: f32) -> f32 {
+priv fn terrain_fold(a: f32, b: f32) -> f32 {
     (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
 }
 
-fn terrain_metres(x: u64, y: u64) -> f32 {
+priv fn terrain_metres(x: u64, y: u64) -> f32 {
     let t = x.to_f32() / 1023.0
     let relief = flora_noise(x, y, 16, 173)
     let fold = terrain_fold(x.to_f32(), y.to_f32())
@@ -742,14 +742,14 @@ pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64)
 }
 
 // Box-Muller from two disjoint 23-bit fractions, at bin centres to exclude 0.
-fn flora_normal(x: u64, y: u64, seed: u64) -> f32 {
+priv fn flora_normal(x: u64, y: u64, seed: u64) -> f32 {
     let bits = flora_hash(x, y, seed)
     let u = ((bits >> 41).to_f32() + 0.5) / 8388608.0
     let v = ((bits & 0x7fffff).to_f32() + 0.5) / 8388608.0
     (-2.0 * u.ln()).sqrt() * (std.f32.TAU * v).cos()
 }
 
-fn flora_field(x: u64, y: u64, seed: u64) -> f32 {
+priv fn flora_field(x: u64, y: u64, seed: u64) -> f32 {
     let i = x / 24
     let j = y / 24
     let u = flora_smooth((x % 24).to_f32() / 24.0)
@@ -762,7 +762,7 @@ fn flora_field(x: u64, y: u64, seed: u64) -> f32 {
     ((1.0 - v) * a + v * b) / variance.sqrt()
 }
 
-fn flora_cdf(z: f32) -> f32 {
+priv fn flora_cdf(z: f32) -> f32 {
     // Abramowitz & Stegun 26.2.17, absolute approximation error < 7.5e-8.
     let x = z.abs()
     let t = 1.0 / (1.0 + 0.2316419 * x)
@@ -771,7 +771,7 @@ fn flora_cdf(z: f32) -> f32 {
     if z < 0.0 { tail } else { 1.0 - tail }
 }
 
-pub fn spatial_genus_u(x: u64, y: u64, seed: u64, rho: f32) -> f32 {
+priv fn spatial_genus_u(x: u64, y: u64, seed: u64, rho: f32) -> f32 {
     let r = rho.clamp(0.0, 1.0)
     let field = flora_field(x, y, seed ^ 0xa0761d6478bd642fu64)
     let iid = flora_normal(x, y, seed ^ 0xe7037ed1a0b428dbu64)
@@ -779,14 +779,14 @@ pub fn spatial_genus_u(x: u64, y: u64, seed: u64, rho: f32) -> f32 {
     flora_cdf(z).clamp(0.0001001, 0.9998999)
 }
 
-fn flora_labels(mut w: std.json.Writer, key: str, labels: [str]) {
+priv fn flora_labels(mut w: std.json.Writer, key: str, labels: [str]) {
     w.key(key)
     w.begin_array()
     for label in labels { w.str(label) }
     w.end_array()
 }
 
-fn flora_field_names(mut w: std.json.Writer) {
+priv fn flora_field_names(mut w: std.json.Writer) {
     w.begin_object()
     flora_labels(mut w, "inflorescence", ["Solitary", "Capitulum", "Simple umbel", "Compound umbel", "Raceme", "Spike", "Panicle", "Cyme", "Corymb", "Globose head", "Verticillaster", "Succulent spike", "Woody cone / catkin", "Fern frond / sori", "Moss sporophyte", "Rosette / aquatic pad"])
     flora_labels(mut w, "symmetry", ["Radial · 3", "Radial · 4", "Radial · 5", "Radial · 6", "Radial · many", "Bilateral · 3", "Bilateral · 4", "Bilateral · 5", "Bilateral · two lips", "Reduced · wind", "Conifer spiral", "Bilateral frond", "Moss radial tuft", "Aquatic radial", "Succulent spiral", "Carnivorous radial"])
@@ -802,14 +802,14 @@ fn flora_field_names(mut w: std.json.Writer) {
     w.end_object()
 }
 
-fn flora_numbers(mut w: std.json.Writer, key: str, values: [u8]) {
+priv fn flora_numbers(mut w: std.json.Writer, key: str, values: [u8]) {
     w.key(key)
     w.begin_array()
     for v in values { w.u64(v.to_u64()) }
     w.end_array()
 }
 
-fn flora_plate(mut w: std.json.Writer, species: [SpeciesSpec], genera: [FloraGenus],
+priv fn flora_plate(mut w: std.json.Writer, species: [SpeciesSpec], genera: [FloraGenus],
                genus: u64, epithet: str, habitat: [u8; 4]) {
     for sp in species {
         if sp.genus_id == genus && sp.epithet == epithet {
@@ -828,7 +828,7 @@ fn flora_plate(mut w: std.json.Writer, species: [SpeciesSpec], genera: [FloraGen
     }
 }
 
-pub fn flora_catalog_json() -> str {
+priv fn flora_catalog_json() -> str {
     let species = flora_species()
     let families = flora_families()
     let genera = flora_genera(families)

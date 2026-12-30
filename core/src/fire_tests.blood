@@ -1,4 +1,4 @@
-namespace naturgemalde
+namespace garden_core
 
 fn check_fire_packet(packet: [u8], active: u64) -> (u64, u64) {
     assert packet[0] == 66 && packet[1] == 71 && packet[2] == 70 && packet[3] == 82

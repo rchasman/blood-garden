@@ -1,7 +1,7 @@
 namespace naturgemalde
 
-fn print_benchmark(t: Telemetry) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("blood-garden | ${t.params} parameters | $NUM_GENERA genera | $PLANT_COUNT plants | ${std.tasks.Tasks.width()} workers\n")?
+fn print_benchmark(t: garden_core.Telemetry) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("blood-garden | ${t.params} parameters | ${garden_core.NUM_GENERA} genera | ${garden_core.PLANT_COUNT} plants | ${std.tasks.Tasks.width()} workers\n")?
     std.sys.Stdio.write_out("train_ms             ${t.train_ms}\n")?
     std.sys.Stdio.write_out("decode_ms            ${t.decode_ms}\n")?
     std.sys.Stdio.write_out("M tok/s              ${t.tok_per_sec / 1e6}\n")?
@@ -24,7 +24,7 @@ fn run_cli(args: [str]) -> u8
         return 2
     }
     if bench {
-        let engine = GardenEngine.benchmark()
+        let engine = garden_core.GardenEngine.benchmark()
         print_benchmark(engine.telemetry)?
         if engine.telemetry.unmasked_legal_pct >= 95.0 && engine.telemetry.masked_legal_pct == 100.0 {
             std.sys.Stdio.write_out("Gate 1: PASS\n")?
@@ -34,7 +34,7 @@ fn run_cli(args: [str]) -> u8
         return 1
     }
     std.sys.Stdio.write_out("blood-garden | ${std.tasks.Tasks.width()} workers\n")?
-    serve_garden(GardenEngine.new(.Balanced, 42), port.to_u16())?
+    serve_garden(garden_core.GardenEngine.new(.Balanced, 42), port.to_u16())?
     0
 }
 

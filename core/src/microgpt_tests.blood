@@ -1,4 +1,4 @@
-namespace naturgemalde
+namespace garden_core
 
 test "microgpt botanical model packs 7456 weights without gaps" {
     let rng = Rng.new(42)

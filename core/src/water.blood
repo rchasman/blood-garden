@@ -1,26 +1,26 @@
-namespace naturgemalde
+namespace garden_core
 
-const AQUATIC: [u64; 2] = [72, 104]
-const RIVER_TREE: u64 = 55
-const RIVER_POINTS: u64 = 3072
-const FRONT_SIZE: u64 = 16 + RIVER_POINTS * 8
-const RIVER_SIZE: u64 = 16 + FRONT_SIZE * 8
+priv const AQUATIC: [u64; 2] = [72, 104]
+priv const RIVER_TREE: u64 = 55
+priv const RIVER_POINTS: u64 = 3072
+priv const FRONT_SIZE: u64 = 16 + RIVER_POINTS * 8
+pub const RIVER_SIZE: u64 = 16 + FRONT_SIZE * 8
 
-fn is_water_habitat(h: [u8; 4]) -> bool {
+pub fn is_water_habitat(h: [u8; 4]) -> bool {
     h[1] >= 7 || (h[1] >= 6 && h[0] <= 1)
 }
 
-fn wet_bank(h: [u8; 4], overridden: bool) -> bool {
+priv fn wet_bank(h: [u8; 4], overridden: bool) -> bool {
     h[1] == 6 && (h[0] >= 2 || overridden)
 }
 
-fn open_water(h: [u8; 4], x: u64, y: u64, overridden: bool) -> bool {
+pub fn open_water(h: [u8; 4], x: u64, y: u64, overridden: bool) -> bool {
     if h[0] > 2 || h[3] < 4 { return true }
     let cover = if h[1] == 6 && overridden { 55u64 } else { 9u64 }
     flora_hash(x, y, 0x57a7e2) % 100 >= cover
 }
 
-fn land_genus(genus: u64) -> bool {
+priv fn land_genus(genus: u64) -> bool {
     for g in AQUATIC { if genus == g { return false } }
     genus != 30 && genus != 45 && genus != 73 && genus != 74
 }
@@ -55,7 +55,7 @@ fn DecodePools.at(p: DecodePools, h: [u8; 4], overrides: [u8], slot: u64, masked
     p.habitats[key][..]
 }
 
-fn wet_pool(species: [SpeciesSpec], h: [u8; 4]) -> Vec<u64> {
+priv fn wet_pool(species: [SpeciesSpec], h: [u8; 4]) -> Vec<u64> {
     let high = [21u64, 68, 78, 7, 76, 64, 65, 74, 63, 71]
     let middle = [30u64, 63, 60, 61, 21, 7, 3, 9]
     let low = [73u64, 74, 45, 30, 63, 47]
@@ -73,7 +73,7 @@ fn wet_pool(species: [SpeciesSpec], h: [u8; 4]) -> Vec<u64> {
 }
 
 // D8 directions run clockwise from east. A half turn gives the parent direction.
-fn d8(slot: u64, direction: u8) -> u64 {
+priv fn d8(slot: u64, direction: u8) -> u64 {
     let dx = [1i32, 1, 0, -1, -1, -1, 0, 1]
     let dy = [0i32, 1, 1, 1, 0, -1, -1, -1]
     let x = (slot % WORLD_W).to_i32() + dx[direction.to_u64()]
@@ -102,7 +102,7 @@ priv fn Flood.enqueue(mut q: Flood, slot: u64, level: u64) {
 }
 
 @derive(std.Default)
-struct RiverSim {
+pub struct RiverSim {
     drain: Vec<u8>, river: Vec<f32>, river_owner: Vec<u16>, tick: u32 = 0
 }
 
@@ -112,11 +112,17 @@ fn RiverSim.new() -> RiverSim {
     sim
 }
 
-fn RiverSim.active(sim: RiverSim) -> u32 { sim.river[2].to_u32() }
+pub fn RiverSim.active(sim: RiverSim) -> u32 { sim.river[2].to_u32() }
 
-fn build_drain() -> Vec<u8> {
-    let q = Flood {}
+priv fn build_drain() -> Vec<u8> {
     let drain = Vec.filled<u8>(PLANT_COUNT, 255)
+    init_drain(mut drain)
+    drain
+}
+
+pub fn init_drain(mut drain: [u8]) {
+    let q = Flood {}
+    std.slice.fill(mut drain, 255u8)
     for y in 0..WORLD_H {
         drain[y * WORLD_W] = 8
         q.enqueue(y * WORLD_W, 0)
@@ -133,13 +139,16 @@ fn build_drain() -> Vec<u8> {
             }
         }
     }
-    drain
+}
+
+pub fn clear_river(mut river: [f32], mut river_owner: [u16]) {
+    std.slice.fill(mut river, 0.0f32)
+    std.slice.fill(mut river_owner, 0u16)
+    river[0] = 1.0
 }
 
 fn RiverSim.clear(mut sim: RiverSim) {
-    std.slice.fill(mut sim.river, 0.0f32)
-    std.slice.fill(mut sim.river_owner, 0u16)
-    sim.river[0] = 1.0
+    clear_river(mut sim.river, mut sim.river_owner)
     sim.tick = 0
 }
 
@@ -273,7 +282,7 @@ priv fn sample_arm(path: [Valley], arm: u64, start: f32) -> Vec<RiverPoint> {
     points
 }
 
-fn plan_river(source: u64, drain: [u8], mut front: [f32], serial: u16) {
+priv fn plan_river(source: u64, drain: [u8], mut front: [f32], serial: u16) {
     let path = valley_path(source, drain)
     let points = sample_arm(path, 0, 0.0)
     let last = points.len() - 1
@@ -322,10 +331,12 @@ priv const WET_BUDGET: u64 = 4096
 priv const DECODE_BUDGET: u64 = 96
 
 // The index is local to this packet. Zero means absent, positive entries are one-based.
-priv struct RiverBatch {
-    x0: u64, y0: u64, width: u64, index: Vec<u16>,
+pub struct RiverBatch {
+    wet_cells: u64 = 0, births: u64 = 0, deaths: u64 = 0,
+    quenched: Vec<u64> = Vec.new<u64>(), cleared: Vec<u64> = Vec.new<u64>(),
+    priv x0: u64, priv y0: u64, priv width: u64, priv index: Vec<u16>,
     slots: Vec<u64> = Vec.with_capacity<u64>(4192),
-    flow: Vec<[u8; 2]> = Vec.with_capacity<[u8; 2]>(WET_BUDGET),
+    priv flow: Vec<[u8; 2]> = Vec.with_capacity<[u8; 2]>(WET_BUDGET),
     decoded: u64 = 0
 }
 
@@ -440,21 +451,20 @@ priv fn RiverBatch.advance(mut batch: RiverBatch, dt: f32, mut f: [f32], mut own
     true
 }
 
-priv fn RiverBatch.arrive(batch: RiverBatch, overrides: [u8], mut garden: [u8], mut fire: [u8],
-                          mut ground: [u8], mut pollen: [u32], mut parentage: [u32], mut alive: u64) {
+priv fn RiverBatch.arrive(mut batch: RiverBatch, overrides: [u8], mut garden: [u8],
+                          mut ground: [u8], mut parentage: [u32]) {
     let crowns = Vec.new<u64>()
     for i in 0..batch.slots.len() {
         let slot = batch.slots[i]
         let h = slot_habitat(overrides, slot)
         let at = slot * 16
         let water = is_water_habitat(h)
-        if h[1] >= 6 { quench(mut fire, slot) }
+        if h[1] >= 6 { batch.quenched.push(slot) }
         if water || (living_tree(garden, slot) && !dry_rooting(garden, overrides, slot)) || (h[1] == 6 && !living_tree(garden, slot)) {
             if garden[at + 15] != 0 && life_form(garden[at..at + 16]) >= 2 { crowns.push(slot) }
-            if garden[at + 15] != 0 { alive -= 1 }
+            if garden[at + 15] != 0 { batch.deaths += 1 }
             garden[at + 15] = 0
-            pollen[slot * 2] = 0
-            pollen[slot * 2 + 1] = 0
+            batch.cleared.push(slot)
             parentage[slot] = 0
         }
         ground[slot * 4] = compute_canopy_light(garden, slot)
@@ -481,8 +491,8 @@ priv fn extend_reeds(slot: u64, h: [u8; 4], owner: [u16], mut garden: [u8]) -> b
 }
 
 priv fn RiverBatch.germinate(mut batch: RiverBatch, mut f: [f32], trees: bool, owner: [u16], overrides: [u8],
-                             mut garden: [u8], mut ground: [u8], mut pollen: [u32], mut parentage: [u32],
-                             mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], generation: u8, mut alive: u64) {
+                             mut garden: [u8], mut ground: [u8], mut parentage: [u32],
+                             mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], generation: u8) {
     let field = if trees { 5u64 } else { 6u64 }
     let lag = if trees { 12u64 } else { 8u64 }
     let wet = f[4].to_u64()
@@ -519,10 +529,9 @@ priv fn RiverBatch.germinate(mut batch: RiverBatch, mut f: [f32], trees: bool, o
                         assert legal
                         batch.decoded += 1
                     }
-                    if vacant { alive += 1 }
+                    if vacant { batch.births += 1 }
                     let _ = batch.record(slot)
-                    pollen[slot * 2] = 0
-                    pollen[slot * 2 + 1] = 0
+                    batch.cleared.push(slot)
                     parentage[slot] = 0
                     if trees { refresh_canopy(garden, slot, mut ground) }
                 }
@@ -532,70 +541,93 @@ priv fn RiverBatch.germinate(mut batch: RiverBatch, mut f: [f32], trees: bool, o
     }
 }
 
-fn carve_spring(x: f32, y: f32, mut e: GardenEngine) -> Vec<u8> {
+pub fn start_spring(x: f32, y: f32, drain: [u8], mut river: [f32], river_owner: [u16]) -> Option<u64> {
     let source = cell_at(x.round(), y.round())
-    e.rivers.tick = 0
-    e.telemetry.train_ms = 0.0
-    if e.rivers.river_owner[source] == 0 && e.rivers.river[0] <= 65535.0 {
+    if river_owner[source] == 0 && river[0] <= 65535.0 {
         for i in 0..8u64 {
             let base = 16 + i * FRONT_SIZE
-            if e.rivers.river[base] != 0.0 { continue }
-            let serial = e.rivers.river[0].to_u16()
-            plan_river(source, e.rivers.drain, mut e.rivers.river.slice_mut(base, base + FRONT_SIZE), serial)
-            e.rivers.river[0] += 1.0
-            e.rivers.river[2] += 1.0
-            return e.river_tick(0.0, i, 1)
+            if river[base] != 0.0 { continue }
+            let serial = std.num.max(river[0].to_u16(), 1u16)
+            plan_river(source, drain, mut river[base..base + FRONT_SIZE], serial)
+            river[0] = serial.to_f32() + 1.0
+            river[2] += 1.0
+            return .Some(i)
         }
+    }
+    .None
+}
+
+pub fn next_front(mut river: [f32]) -> u64 {
+    let first = river[1].to_u64()
+    river[1] = ((first + 1) % 8).to_f32()
+    first
+}
+
+pub fn advance_river(dt: f32, first: u64, fronts: u64, generation: u8, weights: [f32], masks: [u16],
+                     mut overrides: [u8], mut ground: [u8], mut parentage: [u32], mut garden: [u8],
+                     mut river: [f32], mut owner: [u16]) -> RiverBatch {
+    let batch = RiverBatch.new(river, first, fronts, dt)
+    for k in 0..fronts {
+        let base = 16 + ((first + k) % 8) * FRONT_SIZE
+        if river[base] == 0.0 { continue }
+        if !batch.advance(dt, mut river[base..base + FRONT_SIZE], mut owner, mut overrides, mut garden) { break }
+    }
+    batch.arrive(overrides, mut garden, mut ground, mut parentage)
+    batch.wet_cells = batch.slots.len()
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let species = flora_species()
+    for k in 0..fronts {
+        let base = 16 + ((first + k) % 8) * FRONT_SIZE
+        if river[base] == 0.0 { continue }
+        for trees in [true, false] {
+            batch.germinate(mut river[base..base + FRONT_SIZE], trees, owner, overrides, mut garden, mut ground,
+                mut parentage, mut decoder, masks, species, std.num.max(generation, 1u8))
+        }
+        if river[base + 5] == river[base + 3] && river[base + 6] == river[base + 3] {
+            river[base] = 0.0
+            river[2] -= 1.0
+        }
+    }
+    batch
+}
+
+pub fn RiverBatch.write_patch(batch: RiverBatch, garden: [u8], mut packet: [u8]) -> u32 {
+    for i in 0..batch.slots.len() { patch_record(mut packet, i, batch.slots[i], garden) }
+    patch_header(mut packet, batch.slots.len(), (batch.decoded * 15).to_u32())
+}
+
+pub fn carve_spring(x: f32, y: f32, mut e: GardenEngine) -> Vec<u8> {
+    e.rivers.tick = 0
+    e.telemetry.train_ms = 0.0
+    if start_spring(x, y, e.rivers.drain, mut e.rivers.river, e.rivers.river_owner) is .Some(i) {
+        return e.river_tick(0.0, i, 1)
     }
     let packet = Vec.filled<u8>(16, 0)
     let _ = patch_header(mut packet, 0, 0)
     packet
 }
 
-fn GardenEngine.step_river(mut e: GardenEngine) -> Vec<u8> {
-    let first = e.rivers.river[1].to_u64()
-    e.rivers.river[1] = ((first + 1) % 8).to_f32()
+pub fn GardenEngine.step_river(mut e: GardenEngine) -> Vec<u8> {
+    let first = next_front(mut e.rivers.river)
     e.rivers.tick = (e.rivers.tick + 1) % 4
     e.river_tick(0.05, first, 8)
 }
 
 priv fn GardenEngine.river_tick(mut e: GardenEngine, dt: f32, first: u64, fronts: u64) -> Vec<u8> {
     let start = std.perf.now_ns()
-    let batch = RiverBatch.new(e.rivers.river, first, fronts, dt)
-    for k in 0..fronts {
-        let base = 16 + ((first + k) % 8) * FRONT_SIZE
-        if e.rivers.river[base] == 0.0 { continue }
-        if !batch.advance(dt, mut e.rivers.river.slice_mut(base, base + FRONT_SIZE), mut e.rivers.river_owner,
-            mut e.terrain_override, mut e.garden_buf) { break }
+    let batch = advance_river(dt, first, fronts, e.generation, e.weights, e.masks, mut e.terrain_override,
+        mut e.ground_field, mut e.parentage_buf, mut e.garden_buf, mut e.rivers.river, mut e.rivers.river_owner)
+    if batch.wet_cells != 0 { e.ground_dirty = true }
+    for slot in batch.quenched { quench(mut e.fire_buf, slot) }
+    for slot in batch.cleared {
+        e.pollen_buf[slot * 2] = 0
+        e.pollen_buf[slot * 2 + 1] = 0
     }
-    if !batch.slots.is_empty() { e.ground_dirty = true }
-    batch.arrive(e.terrain_override, mut e.garden_buf, mut e.fire_buf, mut e.ground_field, mut e.pollen_buf,
-        mut e.parentage_buf, mut e.alive_plants)
-    let decoder = Decoder.new(e.layout, e.weights)
-    let species = flora_species()
-    for k in 0..fronts {
-        let base = 16 + ((first + k) % 8) * FRONT_SIZE
-        if e.rivers.river[base] == 0.0 { continue }
-        for trees in [true, false] {
-            batch.germinate(mut e.rivers.river.slice_mut(base, base + FRONT_SIZE), trees, e.rivers.river_owner,
-                e.terrain_override, mut e.garden_buf, mut e.ground_field, mut e.pollen_buf, mut e.parentage_buf,
-                mut decoder, e.masks, species, std.num.max(e.generation, 1u8), mut e.alive_plants)
-        }
-        let n = e.rivers.river[base + 3]
-        if e.rivers.river[base + 5] == n && e.rivers.river[base + 6] == n {
-            e.rivers.river[base] = 0.0
-            e.rivers.river[2] -= 1.0
-        }
-    }
+    for slot in batch.slots { e.update_habitat(slot) }
+    e.alive_plants = e.alive_plants - batch.deaths + batch.births
     let packet = Vec.filled<u8>(16 + batch.slots.len() * 20, 0)
-    for i in 0..batch.slots.len() {
-        let slot = batch.slots[i]
-        e.update_habitat(slot)
-        patch_record(mut packet, i, slot, e.garden_buf)
-    }
-    let tokens = batch.decoded * 15
-    let _ = patch_header(mut packet, batch.slots.len(), tokens.to_u32())
-    e.record_decode(start, tokens)
+    let _ = batch.write_patch(e.garden_buf, mut packet)
+    e.record_decode(start, batch.decoded * 15)
     e.telemetry.train_ms = 0.0
     packet
 }

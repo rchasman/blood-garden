@@ -1,6 +1,9 @@
 Package {
     name: "blood_engine"
     src: "src"
+    deps: [
+        Dep { name: "garden_core", source: .Path { path: "../core" }, caps: [] }
+    ]
     ffi: Ffi { symbols: [
         "eng_bridge_init",
         "eng_bridge_slice",

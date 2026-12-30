@@ -4,11 +4,7 @@ Package {
     src: "src"
     entry: "naturgemalde.main"
     deps: [
+        Dep { name: "garden_core", source: .Path { path: "./core" }, caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    ]
-    grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

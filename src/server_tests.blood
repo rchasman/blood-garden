@@ -54,7 +54,7 @@ priv fn request_garden(mut h: GardenHandler, request: str) -> std.bytes.Bytes ne
 }
 
 test "ecology query invalid step requests return 400 before training or decoding" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     h.engine.generation = 1
     provide { std.tasks.PoolTasks } {
@@ -67,7 +67,7 @@ test "ecology query invalid step requests return 400 before training or decoding
 }
 
 test "ecology query malformed controls cannot mutate the active garden" {
-    let engine = GardenEngine.new(.WetlandSurge, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.WetlandSurge, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
         for request in ["POST /api/grow/start?climate=inf", "POST /api/evolve?climate=bad",
@@ -80,7 +80,7 @@ test "ecology query malformed controls cannot mutate the active garden" {
 }
 
 test "ecology HTTP method errors and preflights advertise only methods for that resource" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
         for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve", "/api/fire/ignite", "/api/fire/step",
@@ -106,7 +106,7 @@ test "ecology HTTP method errors and preflights advertise only methods for that 
 
 @timeout(ms: 180000)
 test "ecology HTTP POST routes return full gardens and inherit the current controls" {
-    let engine = GardenEngine.new(.AlpineRadiation, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.AlpineRadiation, garden_core.MODEL_SEED)
     engine.telemetry.climate_shift_c = 1.5
     engine.telemetry.canopy_shade = 2
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
@@ -137,7 +137,7 @@ test "ecology HTTP POST routes return full gardens and inherit the current contr
 }
 
 test "ecology fire POST routes return sparse BGFR updates and reject invalid controls" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     engine.generation = 1
     engine.garden_buf[15] = 1
     engine.telemetry.total_tokens_decoded = 123
@@ -154,13 +154,16 @@ test "ecology fire POST routes return sparse BGFR updates and reject invalid con
             assert head.starts_with("HTTP/1.1 200 ")
             assert head.contains("Content-Type: application/octet-stream\r\n")
             assert head.contains("X-Total-Tokens: 123\r\n")
-            assert check_fire_packet(reply.view_of()[reply.len() - 24..], 1).0 == 1
+            let packet = reply.view_of()[reply.len() - 24..]
+            assert std.bytes.load_u32_le(packet, 0) == 0x52464742
+            assert std.bytes.load_u32_le(packet, 4) == 1 && std.bytes.load_u32_le(packet, 8) == 0
+            assert std.bytes.load_u32_le(packet, 12) == 1
         }
     }
 }
 
 test "ecology HTTP HEAD keeps the GET length without sending a body" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     engine.garden_buf = [0, 255, 5]
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     let head = provide { std.tasks.PoolTasks } { request_garden(mut h, "HEAD /api/garden.bin")?.to_str()? }
@@ -174,7 +177,7 @@ test "ecology HTTP HEAD keeps the GET length without sending a body" {
 }
 
 test "ecology HTTP garden response exposes measured legality and growth counters and frames binary data" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     engine.telemetry.unmasked_legal_pct = 95.5
     engine.telemetry.masked_legal_pct = 100.0
     engine.train_step = 8000
@@ -190,7 +193,7 @@ test "ecology HTTP garden response exposes measured legality and growth counters
     assert head.contains("X-Unmasked-Legal-Pct: 95.5\r\n")
     assert head.contains("X-Params: 7456\r\n")
     assert head.contains("X-Step: 8000\r\n")
-    assert head.contains("X-Total-Steps: $TRAIN_STEPS\r\n")
+    assert head.contains("X-Total-Steps: ${garden_core.TRAIN_STEPS}\r\n")
     assert head.contains("X-Alive-Plants: 500695\r\n")
     assert head.contains("X-Total-Tokens: 15728640\r\n")
     let expose = head.split("Access-Control-Expose-Headers: ")[1].split("\r\n")[0]
@@ -202,220 +205,8 @@ test "ecology HTTP garden response exposes measured legality and growth counters
 }
 
 @timeout(ms: 180000)
-test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let _ = carve_spring(900.0, 250.0, mut e)
-    assert e.rivers.active() == 1
-    e.terrain_override[0] = 7
-    e.garden_buf[15] = 1
-    let _ = e.ignite_fire(0.0, 0.0, 2.0)
-    assert e.fire_buf[4] == 1
-    provide { std.tasks.PoolTasks } {
-        e.grow_start(1.0, 2, .Balanced)
-    }
-    assert e.rivers.active() == 0 && e.rivers.river_owner[250 * WORLD_W + 900] == 0
-    assert e.terrain_override[0] == 255
-    assert e.fire_buf[4] == 0 && e.fire_buf[0] == 0
-    assert e.train_step == 0 && e.total_steps == TRAIN_STEPS
-    assert e.seed == MODEL_SEED.to_u32() + 1009
-    assert e.telemetry.loss == 4.64
-    assert e.alive_plants < PLANT_COUNT / 20
-    assert e.telemetry.total_tokens_decoded == 7864320
-    let alive = 0u64
-    for slot in 0..PLANT_COUNT {
-        let at = slot * 16
-        if e.garden_buf[at + 15] != 0 {
-            assert e.garden_buf[at + 15] == 1
-            alive += 1
-        } else if slot % 509 == 0 {
-            let habitat = transect_habitat(slot % WORLD_W, slot / WORLD_W, 1.0, 2)
-            for k in 0..4u64 {
-                assert e.garden_buf[at + k] == habitat[k]
-                assert e.habitat_buf[slot * 4 + k] == habitat[k]
-            }
-        }
-    }
-    assert alive == e.alive_plants
-    assert e.telemetry.unmasked_legal_pct == alive.to_f64() * 100.0 / 524288.0
-}
-
-@timeout(ms: 300000)
-test "ecology growth learns legal plants across checkpoints and finishes fully masked" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    provide { std.tasks.PoolTasks } {
-        e.grow_start(0.0, 0, .Balanced, .Some(MODEL_SEED.to_u32()))
-        let initial_loss = e.telemetry.loss
-        e.grow_step(8000, false)
-        assert e.train_step == 8000
-        assert e.telemetry.loss < initial_loss
-        assert e.telemetry.train_ms > 0.0
-        assert e.alive_plants > PLANT_COUNT / 2
-        assert e.alive_plants < PLANT_COUNT
-        let counted = 0u64
-        for slot in 0..PLANT_COUNT {
-            if e.garden_buf[slot * 16 + 15] != 0 { counted += 1 }
-        }
-        assert counted == e.alive_plants
-        assert e.telemetry.unmasked_legal_pct == counted.to_f64() * 100.0 / 524288.0
-        e.grow_step(TRAIN_STEPS, true)
-    }
-    assert e.train_step == TRAIN_STEPS
-    assert e.weights == e.trainer.weights
-    let alive = 0u64
-    assert e.telemetry.unmasked_legal_pct <= e.telemetry.masked_legal_pct
-    assert e.telemetry.masked_legal_pct == 100.0
-    assert e.telemetry.total_tokens_decoded == 23592960
-    assert e.telemetry.epoch == 3
-    let trees = 0u64
-    for slot in 0..PLANT_COUNT {
-        let clear = open_at(e.garden_buf, e.terrain_override, slot)
-        if clear { assert e.garden_buf[slot * 16 + 15] == 0; continue }
-        alive += 1
-        assert e.garden_buf[slot * 16 + 15] == 3
-        let token = e.garden_buf[slot * 16 + 4]
-        if (token >= 64 && token <= 71) || token == 113 || token == 122 {
-            trees += 1
-            assert e.ground_field[slot * 4] == 7
-            assert crowns_near(e.garden_buf, slot, 4) == 0
-        }
-    }
-    assert trees > 0 && alive == e.alive_plants && alive < PLANT_COUNT
-}
-
-@timeout(ms: 120000)
-test "trained mid-elevation chunk preserves habitat and genus diversity" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    e.train(TRAIN_STEPS)
-    let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: DRIFT_SEED }
-    let start = 228 * WORLD_W + 396
-    let count = 23 * WORLD_W + 32
-    let chunk = Vec.filled<u8>(count * 16, 0)
-    assert decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, start, mut chunk) == count
-    let species = flora_species()
-    let counts = Vec.filled<u64>(NUM_GENERA, 0)
-    let legal = 0u64
-    let distinct = 0u64
-    let peak = 0u64
-    for y in 0..24u64 {
-        for x in 0..32u64 {
-            let at = (y * WORLD_W + x) * 16
-            let habitat = transect_habitat(396 + x, 228 + y, 0.0, 0)
-            let genus = chunk[at + 4].to_u64() - GENUS_OFFSET
-            assert chunk[at + 15] == 1 && land_genus(genus)
-            for sp in species {
-                if sp.genus_id == genus && matches_habitat(sp, habitat) { legal += 1; break }
-            }
-            for k in 0..NUM_TRAITS {
-                assert permits_trait(e.masks[genus * NUM_TRAITS + k], chunk[at + 5 + k].to_u64())
-            }
-            if counts[genus] == 0 { distinct += 1 }
-            counts[genus] += 1
-            peak = std.num.max(peak, counts[genus])
-        }
-    }
-    assert peak * 2 <= 32 * 24
-    assert distinct >= 6
-    assert legal == 32 * 24
-}
-
-test "ecology parallel decode matches sequential records across a chunk boundary" {
-    let model = GardenEngine.new(.Balanced, MODEL_SEED)
-    let conditions = Conditions { climate_shift_c: -0.5, canopy_shade: 2, generation: 17, drift_seed: 901 }
-    let bytes = Vec.filled<u8>((CHUNK_PLANTS + 3) * 16, 0)
-    provide { std.tasks.PoolTasks } {
-        decode_chunks(model.layout, model.weights, model.masks, conditions, model.terrain_override, mut bytes)
-    }
-    let sequential = Vec.filled<u8>(bytes.len(), 0)
-    let boundary = CHUNK_PLANTS * 16
-    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
-        0, mut sequential.slice_mut(0, boundary))
-    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
-        CHUNK_PLANTS, mut sequential.slice_mut(boundary, bytes.len()))
-    assert bytes == sequential
-    assert bytes[1023 * 16 + 15] == 17
-}
-
-@timeout(ms: 120000)
-test "ecology warming reuses weights, shifts the elevation bands and wraps generation" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let original = e.weights.clone()
-    e.generation = 255
-    e.telemetry.epoch = 255
-    provide { std.tasks.PoolTasks } {
-        e.evolve(2.0, 0, .Balanced, false)
-    }
-    assert e.telemetry.epoch == 256
-    assert e.generation == 1
-    assert e.telemetry.train_ms == 0.0
-    assert e.weights == original
-    assert e.garden_buf.len() == 8388608
-    assert e.habitat_buf.len() == 2097152
-    for x in 0..WORLD_W {
-        let before = transect_habitat(x, 0, 0.0, 0)
-        let after = transect_habitat(x, 0, 2.0, 0)
-        if before[0] > 0 { assert after[0] < before[0] }
-        for k in 0..FORCED_PREFIX {
-            if k > 0 { assert before[k] == after[k] }
-            if k < 3 { assert e.garden_buf[x * 16 + k] == after[k] }
-            assert e.habitat_buf[x * 4 + k] == e.garden_buf[x * 16 + k]
-        }
-        let clear = is_water_habitat(after) && open_water(after, x, 0, false)
-        assert e.garden_buf[x * 16 + 15] == (if clear { 0u8 } else { 1u8 })
-    }
-    assert e.garden_buf[8388607] == 1
-    let status = std.json.Cursor.new(e.status_json())
-    assert status.field("epoch")?.as_u64()? == 256
-    assert status.field("climateShiftC")?.as_f64()? == 2.0
-    assert status.field("canopyShade")?.as_u64()? == 0
-    assert status.field("selectionMode")?.as_str()? == "balanced"
-    assert status.field("params")?.as_u64()? == 7456
-    assert status.field("trainMs")?.as_f64()? == 0.0
-    assert status.field("decodeMs")?.as_f64()? > 0.0
-    assert status.field("tokPerSec")?.as_f64()? > 0.0
-    assert status.field("loss")?.as_f64()? == 0.0
-    assert status.field("unmaskedLegalPct")?.as_f64()? <= 100.0
-    assert status.field("maskedLegalPct")?.as_f64()? == 100.0
-    assert status.field("step")?.as_u64()? == 0
-    assert status.field("totalSteps")?.as_u64()? == TRAIN_STEPS
-    assert status.field("alivePlants")?.as_u64()? == e.alive_plants && e.alive_plants < PLANT_COUNT
-    assert status.field("totalTokens")?.as_u64()? == 7864320
-}
-
-@timeout(ms: 180000)
-test "ecology burst advances the odometer and varies genomes without training" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    provide { std.tasks.PoolTasks } {
-        e.burst_decode()
-        let epoch = e.telemetry.epoch
-        let tokens = e.telemetry.total_tokens_decoded
-        let before = e.garden_buf.slice(16 * 400, 16 * 464)
-        let alive = e.alive_plants
-        e.burst_decode()
-        assert e.telemetry.epoch == epoch + 1
-        assert e.telemetry.total_tokens_decoded == tokens + 7864320
-        assert e.telemetry.train_ms == 0.0 && e.train_step == 0
-        assert e.alive_plants == alive && alive < PLANT_COUNT
-        let changed = false
-        for i in 0..64u64 {
-            if before[i * 16 + 4] != e.garden_buf[(400 + i) * 16 + 4] { changed = true }
-            assert e.garden_buf[(400 + i) * 16 + 15] == 2
-        }
-        assert changed
-    }
-}
-
-fn check_living_genome(g: [u8], masks: [u16]) {
-    assert g[15] != 0 && g[4] >= 16 && g[4] < 128
-    let base = (g[4].to_u64() - 16) * 10
-    for k in 0..10u64 {
-        assert g[5 + k] < 16
-        assert (masks[base + k] & (1u16 << g[5 + k].to_u16())) != 0
-    }
-}
-
-@timeout(ms: 180000)
 test "ecology breed returns local BGPT descendants and preserves fire, water and global training" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     h.engine.generation = 1
     h.engine.telemetry.epoch = 1
@@ -423,10 +214,10 @@ test "ecology breed returns local BGPT descendants and preserves fire, water and
     let old = h.engine.weights.clone()
     let docs = h.engine.corpus_docs.clone()
     let loss = h.engine.telemetry.loss
-    let _ = carve_spring(100.0, 50.0, mut h.engine)
-    let water = h.engine.garden_buf.slice(50 * WORLD_W * 16, (50 * WORLD_W + 110) * 16)
+    let _ = garden_core.carve_spring(100.0, 50.0, mut h.engine)
+    let water = h.engine.garden_buf.slice(50 * garden_core.WORLD_W * 16, (50 * garden_core.WORLD_W + 110) * 16)
     let tokens = h.engine.telemetry.total_tokens_decoded
-    let center = 50 * WORLD_W + 800
+    let center = 50 * garden_core.WORLD_W + 800
     for slot in center - 5..center + 6 {
         h.engine.garden_buf[slot * 16 + 4] = if slot == center { 16 } else { 19 }
         h.engine.garden_buf[slot * 16 + 15] = 1
@@ -434,7 +225,7 @@ test "ecology breed returns local BGPT descendants and preserves fire, water and
     let _ = h.engine.ignite_fire(800.0, 50.0, 2.0)
     let fire = h.engine.fire_buf.clone()
     let tx = provide { std.tasks.PoolTasks } { request_garden(mut h, "POST /api/breed?x=800&y=50&radius=16")? }
-    let e: view GardenEngine = h.engine
+    let e: view garden_core.GardenEngine = h.engine
     let n = (e.telemetry.total_tokens_decoded - tokens) / 15
     assert n > 0 && n <= 16384 && tx.len() < 400000
     let offset = tx.len() - 16 - n * 20
@@ -450,25 +241,25 @@ test "ecology breed returns local BGPT descendants and preserves fire, water and
         let at = 16 + 20 * i
         let slot = std.bytes.load_u32_le(packet, at).to_u64()
         assert slots.insert(slot) && fire[slot * 5 + 4] != 1
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
+        let x = slot % garden_core.WORLD_W
+        let y = slot / garden_core.WORLD_W
         assert x > 770 && x < 836 && y > 26 && y < 74
         if x > 800 { east += 1 }
         assert e.parentage_buf[slot] >> 24 == 1
         let g = packet[at + 4..at + 20]
-        check_living_genome(g, e.masks)
+        check_packet_genome(g, e.masks)
         for k in 0..16u64 { assert g[k] == e.garden_buf[slot * 16 + k] }
     }
     assert east > n / 2
     assert e.fire_buf == fire && e.fire_buf[center * 5 + 4] == 1
-    assert e.garden_buf.slice(50 * WORLD_W * 16, (50 * WORLD_W + 110) * 16) == water
+    assert e.garden_buf.slice(50 * garden_core.WORLD_W * 16, (50 * garden_core.WORLD_W + 110) * 16) == water
     assert e.weights == old && e.trainer.weights == old && e.corpus_docs == docs
-    assert e.train_step == 2 && e.total_steps == TRAIN_STEPS && e.telemetry.loss == loss
+    assert e.train_step == 2 && e.total_steps == garden_core.TRAIN_STEPS && e.telemetry.loss == loss
     assert e.telemetry.epoch == 2 && e.generation == 2
 }
 
 test "ecology HTTP brush routes validate controls and frame binary patches" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     h.engine.generation = 1
     provide { std.tasks.PoolTasks } {
@@ -511,20 +302,8 @@ test "ecology HTTP brush routes validate controls and frame binary patches" {
     }
 }
 
-test "ecology pioneer regrowth preserves an overridden bank after fire" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let bank: [u8; 4] = [3, 6, 6, 5]
-    for k in 0..4u64 { e.terrain_override[k] = bank[k] }
-    e.fire_buf[4] = 2
-    e.fire_buf[1] = 95
-    let packet = e.step_fire(0.0, 0.0)
-    assert std.bytes.load_u32_le(packet, 8) == 1
-    assert e.garden_buf[2] == 6 && e.habitat_buf[2] == 6
-    check_living_genome(e.garden_buf.view_of()[..16], e.masks)
-}
-
 test "ecology HTTP accepts bounded tick and slot controls and returns JSON arrays and packed lineage" {
-    let engine = GardenEngine.new(.Balanced, MODEL_SEED)
+    let engine = garden_core.GardenEngine.new(.Balanced, garden_core.MODEL_SEED)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     h.engine.generation = 1
     h.engine.garden_buf[4] = 67
@@ -532,7 +311,7 @@ test "ecology HTTP accepts bounded tick and slot controls and returns JSON array
     h.engine.garden_buf[15] = 1
     let daisy = [2u8, 4, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
     for k in 0..16u64 { h.engine.garden_buf[32 + k] = daisy[k] }
-    init_world(h.engine.garden_buf, mut h.engine.ground_field, mut h.engine.pollen_buf, mut h.engine.parentage_buf,
+    garden_core.init_world(h.engine.garden_buf, mut h.engine.ground_field, mut h.engine.pollen_buf, mut h.engine.parentage_buf,
         mut h.engine.fauna_buf, mut h.engine.seeds_buf, h.engine.seed)
     provide { std.tasks.PoolTasks } {
         for path in ["eco/step", "eco/step?tick=-1", "eco/step?tick=4294967296", "eco/step?tick=1&wx=nan",
@@ -572,12 +351,12 @@ test "ecology HTTP accepts bounded tick and slot controls and returns JSON array
         let child = request_garden(mut h, "POST /api/lineage?slot=2")?.to_str()?.split("\r\n\r\n")
         assert std.json.Cursor.new(child[1]).field("parentage")?.as_u64()? == 0x04000000
         assert h.engine.garden_buf[35] == 4 && h.engine.garden_buf[47] == 2
-        check_living_genome(h.engine.garden_buf.view_of()[32..48], h.engine.masks)
+        check_packet_genome(h.engine.garden_buf.view_of()[32..48], h.engine.masks)
     }
 }
 
 test "ecology starts at epoch zero until grow or evolve initializes a world" {
-    let engine = GardenEngine.new(.Balanced, 42)
+    let engine = garden_core.GardenEngine.new(.Balanced, 42)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
         for path in ["lineage?slot=0", "eco/step?tick=0", "grow/step?steps=1", "burst", "spring?x=0&y=0", "ground", "river/step?dt=0.05",
@@ -591,23 +370,10 @@ test "ecology starts at epoch zero until grow or evolve initializes a world" {
     }
 }
 
-test "hydrochory follows a bend while active fronts defer empty-bank launches and silt moves four units" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let target = 2u64
-    let parent = WORLD_W * 15 + 13
-    for x in target..12u64 { e.ground_field[x * 4 + 2] = 104 }
-    for y in 0..16u64 { e.ground_field[(y * WORLD_W + 12) * 4 + 3] = 104 }
-    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
-    for k in 0..16u64 { e.garden_buf[parent * 16 + k] = plant[k] }
-    e.garden_buf[3 * 16 + 1] = 7
-    assert upstream_parent(target, e.garden_buf, e.ground_field, e.fire_buf, 28) == parent
-    let stats = [0u32; 5]
-    let packet = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
-    for tick in 0..2u32 {
-        let _ = eco_step(1 - tick, tick, 1.0, 0.0, 0, 0.0, 0.0, 1, e.weights, e.masks, e.terrain_override,
-            mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
-            mut e.garden_buf, mut e.alive_plants, mut packet, mut stats)
-        if tick == 0 { assert e.ground_field[target * 4 + 1] == 132 && e.ground_field[3 * 4 + 1] == 124 && stats[1] == 0 }
+priv fn check_packet_genome(g: [u8], masks: [u16]) {
+    assert g[15] != 0 && g[4] >= 16 && g[4] < 128
+    let base = (g[4].to_u64() - garden_core.GENUS_OFFSET) * garden_core.NUM_TRAITS
+    for k in 0..garden_core.NUM_TRAITS {
+        assert g[5 + k] < 16 && garden_core.permits_trait(masks[base + k], g[5 + k].to_u64())
     }
-    assert stats[1] > 0 && e.seeds_buf[7] == 3.0 && e.seeds_buf[2] == 13.0 && e.seeds_buf[3] == 15.0
 }

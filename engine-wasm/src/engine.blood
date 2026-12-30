@@ -2,25 +2,25 @@ namespace blood_engine
 
 @export("eng_constants")
 pub fn eng_constants(mut out: [u32]) {
-    out[0] = VOCAB_SIZE.to_u32()
-    out[1] = NUM_GENERA.to_u32()
-    out[2] = Layout.new(VOCAB_SIZE).total.to_u32()
-    out[3] = (NUM_GENERA * NUM_TRAITS).to_u32()
-    out[4] = PLANT_COUNT.to_u32()
-    out[5] = 44000
+    out[0] = garden_core.VOCAB_SIZE.to_u32()
+    out[1] = garden_core.NUM_GENERA.to_u32()
+    out[2] = garden_core.Layout.new(garden_core.VOCAB_SIZE).total.to_u32()
+    out[3] = (garden_core.NUM_GENERA * garden_core.NUM_TRAITS).to_u32()
+    out[4] = garden_core.PLANT_COUNT.to_u32()
+    out[5] = garden_core.CORPUS_DOCS.to_u32()
     out[6] = 32000
 }
 
 @export("eng_init_masks")
 pub fn eng_init_masks(mut masks: [u16]) {
-    let values = build_genus_masks()
+    let values = garden_core.build_genus_masks()
     for i in 0..values.len() { masks[i] = values[i] }
 }
 
 @export("eng_init_weights")
 pub fn eng_init_weights(seed: u32, mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) {
-    let rng = Rng.new(seed.to_u64())
-    let values = init_params(Layout.new(VOCAB_SIZE), mut rng)
+    let rng = garden_core.Rng.new(seed.to_u64())
+    let values = garden_core.init_params(garden_core.Layout.new(garden_core.VOCAB_SIZE), mut rng)
     for i in 0..values.len() {
         weights[i] = values[i]
         adam_m[i] = 0.0
@@ -28,167 +28,77 @@ pub fn eng_init_weights(seed: u32, mut weights: [f32], mut adam_m: [f32], mut ad
     }
 }
 
+// FFI rows are raw IDs; the native corpus has a binary alphabet and a newline per row.
+priv fn pack_corpus(docs: [u8], mut out: [u8]) {
+    for row in 0..docs.len() / 16 {
+        for j in 0..15u64 { out[row * 15 + j] = garden_core.byte_to_sym(docs[row * 16 + j]).to_u8() }
+    }
+}
+
 @export("eng_gen_corpus")
 pub fn eng_gen_corpus(seed: u32, num_docs: u32, mode: u32, mut corpus_out: [u8]) -> u32 {
-    let selection: SelectionMode = match mode {
+    let selection: garden_core.SelectionMode = match mode {
         1 => .PollinatorLoss,
         2 => .AlpineRadiation,
         3 => .WetlandSurge,
         4 => .MeadowFire,
         _ => .Balanced,
     }
-    generate_botanical_corpus(seed.to_u64(), num_docs.to_u64(), selection, mut corpus_out)
+    let docs = garden_core.generate_botanical_corpus(seed.to_u64(), num_docs.to_u64(), selection)
+    pack_corpus(docs, mut corpus_out)
     num_docs
 }
 
 @export("eng_breed_corpus")
 pub fn eng_breed_corpus(garden: [u8], cx: f32, cy: f32, radius: f32, seed: u32, num_docs: u32,
                         mut corpus_out: [u8], mut focus_out: [u8]) -> u32 {
-    let living = harvest(garden, cx, cy, radius.clamp(8.0, 64.0))
-    brush_corpus(garden, living, seed.to_u64(), num_docs.to_u64(), mut corpus_out)
-    let name = breed_focus(garden, living)
+    let living = garden_core.harvest(garden, cx, cy, radius.clamp(8.0, 64.0))
+    let docs = garden_core.brush_corpus(garden, garden_core.build_genus_masks(), living, seed.to_u64(), num_docs.to_u64())
+    pack_corpus(docs, mut corpus_out)
+    let name = garden_core.breed_focus(garden, living)
     for i in 0..name.len() { focus_out[i] = name.byte(i) }
     name.len().to_u32()
-}
-
-priv fn read_row(corpus: [u8], row: u64) -> [u64; 16] {
-    let tokens = [BOS; 16]
-    for j in 0..15u64 { tokens[j + 1] = corpus[row * 15 + j].to_u64() }
-    tokens
 }
 
 @export("eng_train_steps")
 pub fn eng_train_steps(corpus: [u8], num_docs: u32, start_step: u32, num_steps: u32, total_steps: u32,
                        mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) -> f32 {
     if num_docs == 0 || start_step >= total_steps || num_steps == 0 { return 0.0 }
-    let trainer = Trainer.new(VOCAB_SIZE)
     let first = start_step.to_u64()
     let total = total_steps.to_u64()
-    let loss = 0.0f32
-    for step in first..std.num.min(first + num_steps.to_u64(), total) {
-        let row = step * 2 % num_docs.to_u64()
-        let a = read_row(corpus, row)
-        let b = read_row(corpus, (row + 1) % num_docs.to_u64())
-        let loss_a = trainer.loss_masked(a, FORCED_PREFIX, weights)
-        trainer.backward_masked(a, FORCED_PREFIX, weights)
-        let loss_b = trainer.step_botanical(b, step, total, mut weights, mut adam_m, mut adam_v)
-        let mean = (loss_a + loss_b) * 0.5
-        if step == first { loss = mean } else { loss += (mean - loss) / 128.0 }
-    }
-    loss
-}
-
-// The local index bounds every backward offset, even for chunks that start mid-row.
-priv fn genus_neighbours(chunk: [u8], i: u64, x: u64) -> [u8; 6] {
-    let tokens = [0u8; 6]
-    if x > 0 && i >= 1 { tokens[0] = chunk[(i - 1) * 16 + 4] }
-    if i >= WORLD_W { tokens[1] = chunk[(i - WORLD_W) * 16 + 4] }
-    if x > 0 && i > WORLD_W { tokens[2] = chunk[(i - WORLD_W - 1) * 16 + 4] }
-    if x + 1 < WORLD_W && i >= WORLD_W - 1 { tokens[3] = chunk[(i - (WORLD_W - 1)) * 16 + 4] }
-    if x >= 2 && i >= 2 { tokens[4] = chunk[(i - 2) * 16 + 4] }
-    if i >= 2 * WORLD_W { tokens[5] = chunk[(i - 2 * WORLD_W) * 16 + 4] }
-    tokens
+    garden_core.train_packed(corpus[..num_docs.to_u64() * 15], first, std.num.min(first + num_steps.to_u64(), total),
+        total, mut weights, mut adam_m, mut adam_v)
 }
 
 @export("eng_decode_chunk")
 pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32, count: u32,
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
-    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
-    let pools = DecodePools.new()
-    let alive = 0u32
-    for i in 0..count.to_u64() {
-        let slot = start_slot.to_u64() + i
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
-        let water = is_water_habitat(habitat)
-        let u = spatial_genus_u(x, y, drift_seed.to_u64(), 0.72)
-        let rng = Rng.new(flora_hash(x, y, drift_seed.to_u64()))
-        let at = i * 16
-        let pool = pools.at(habitat, overrides, slot, enforce_masks != 0)
-        let neighbours: Option<[u8; 6]> = if enforce_masks != 0 && !water && pool.len() >= 2 {
-            .Some(genus_neighbours(out_garden, i, x))
-        } else { .None }
-        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, enforce_masks != 0,
-            generation.to_u8(), mut out_garden[at..at + 16], .Some(pool), neighbours)
-        if (water && open_water(habitat, x, y, overrides[slot * 4] != 255)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
-        if out_garden[at + 15] != 0 { alive += 1 }
+    let conditions = garden_core.Conditions {
+        climate_shift_c: climate_c, canopy_shade: canopy.to_u64(), generation: generation.to_u8(),
+        drift_seed: drift_seed.to_u64(), enforce_masks: enforce_masks != 0, bare_if_illegal: bare_if_illegal != 0,
     }
-    alive
+    let result = garden_core.decode_range(garden_core.Layout.new(garden_core.VOCAB_SIZE), weights, masks, conditions, overrides,
+        start_slot.to_u64(), mut out_garden[..count.to_u64() * 16])
+    result.1.to_u32()
 }
 
 @export("eng_settle_canopy")
 pub fn eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32) {
-    settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64())
+    garden_core.settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64())
 }
 
 @export("eng_breed_patch")
 pub fn eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32, weights: [f32], masks: [u16],
                        overrides: [u8], mut ground_field: [u8], fire_buf: [u8], mut pollen_buf: [u32],
                        mut parentage_buf: [u32], mut seeds_buf: [f32], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
-    let slots = breed_sites(cx, cy, radius.clamp(8.0, 64.0), seed.to_u64(), garden, overrides, fire_buf)
-    let count = std.num.min(slots.len(), 16384u64)
-    let rng = Rng.new(seed.to_u64())
-    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
-    let species = flora_species()
-    let woody = Vec.new<u64>()
-    // Sample without replacement so the record limit never clips one side of the patch.
-    for i in 0..count {
-        let j = i + rng.next() % (slots.len() - i)
-        let slot = slots[j]
-        slots[j] = slots[i]
-        slots[i] = slot
-        let at = slot * 16
-        let before = life_form(garden[at..at + 16])
-        let h = habitat_at(slot, garden, overrides, light_for(garden, slot, 0))
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let form = if canopy_site(garden, overrides, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
-        let pool: Vec<u64> = if riverside_candidate(overrides, slot) && crown_space(garden, overrides, slot) {
-            [RIVER_TREE]
-        } else { site_genera(species, h, [0, form]) }
-        let u = rng.uniform().to_f32()
-        let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation.to_u8(),
-            mut garden[at..at + 16], .Some(pool[..]))
-        assert legal
-        if before >= 2 || life_form(garden[at..at + 16]) >= 2 { woody.push(slot) }
-        ground_field[slot * 4] = h[3]
-        pollen_buf[slot * 2] = 0
-        pollen_buf[slot * 2 + 1] = 0
-        let dx = x.to_f32() - cx
-        let dy = y.to_f32() - cy
-        let d = (dx * dx + dy * dy).sqrt().round().to_u32()
-        parentage_buf[slot] = (1u32 << 24) | (d << 16) | garden[at + 4].to_u32()
-        patch_record(mut patch_out, i, slot, garden)
-    }
-    for slot in woody { refresh_canopy(garden, slot, mut ground_field) }
-    breed_flight(cx, cy, slots[..count], mut seeds_buf)
-    let alive = 0u32
-    for slot in 0..PLANT_COUNT { if garden[slot * 16 + 15] != 0 { alive += 1 } }
-    stats_out[0] = count.to_u32()
-    stats_out[1] = (count * 15).to_u32()
-    stats_out[2] = alive
-    patch_header(mut patch_out, count, stats_out[1])
+    garden_core.breed_patch(cx, cy, radius, generation.to_u8(), seed.to_u64(), weights, masks, overrides,
+        mut ground_field, fire_buf, mut pollen_buf, mut parentage_buf, mut seeds_buf, mut garden, mut patch_out, mut stats_out)
 }
 
 @export("eng_unmasked_legality")
 pub fn eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> f32 {
-    if samples == 0 { return 0.0 }
-    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
-    let cells = Rng.new(0x5eedcafe)
-    let record = [0u8; 16]
-    let legal = 0u32
-    for _ in 0..samples {
-        let slot = cells.next() % PLANT_COUNT
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let habitat = transect_habitat(x, y, 0.0, 0)
-        let u = spatial_genus_u(x, y, seed.to_u64(), 0.72)
-        let rng = Rng.new(flora_hash(x, y, seed.to_u64()))
-        if decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, false, 1, mut record) { legal += 1 }
-    }
-    100.0 * legal.to_f32() / samples.to_f32()
+    garden_core.sample_unmasked(weights, masks, seed.to_u64(), samples.to_u64()).to_f32()
 }
 
 @export("eng_clear_sim")
@@ -197,79 +107,92 @@ pub fn eng_clear_sim(mut overrides: [u8], mut fire_buf: [u8]) {
     for b in mut fire_buf { b = 0 }
 }
 
-fn put_word(mut out: [u8], at: u64, value: u32) {
-    for i in 0..4u64 { out[at + i] = ((value >> (8 * i).to_u32()) & 255).to_u8() }
+@export("eng_river_init")
+pub fn eng_river_init(mut drain: [u8]) {
+    garden_core.init_drain(mut drain)
+}
+
+@export("eng_river_clear")
+pub fn eng_river_clear(mut river: [f32], mut river_owner: [u16]) {
+    garden_core.clear_river(mut river, mut river_owner)
+}
+
+// A five-byte fire record always spans two little-endian words in the river ABI.
+priv fn quench(mut words: [u32], slot: u64) {
+    let at = slot * 5 / 4
+    let shift = slot * 5 % 4 * 8
+    let pair = words[at].to_u64() | (words[at + 1].to_u64() << 32)
+    if (pair >> shift) & 255 == 0 { return }
+    let steam = (4u64 << 32) | (230u64 << 16)
+    let updated = (pair & (std.u64.MAX ^ (0xffffffffffu64 << shift))) | (steam << shift)
+    words[at] = (updated & 0xffffffff).to_u32()
+    words[at + 1] = (updated >> 32).to_u32()
+}
+
+priv fn river_tick(dt: f32, first: u64, fronts: u64, generation: u32, weights: [f32], masks: [u16],
+              mut overrides: [u8], mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32],
+              mut garden: [u8], mut river: [f32], mut owner: [u16], mut packet: [u8], mut stats: [u32]) -> u32 {
+    let batch = garden_core.advance_river(dt, first, fronts, generation.to_u8(), weights, masks, mut overrides,
+        mut ground, mut parentage, mut garden, mut river, mut owner)
+    for slot in batch.quenched { quench(mut fire, slot) }
+    for slot in batch.cleared { pollen[slot] = 0 }
+    stats[0] = batch.slots.len().to_u32()
+    stats[1] = (batch.decoded * 15).to_u32()
+    stats[2] = river[2].to_u32()
+    stats[3] = batch.wet_cells.to_u32()
+    batch.write_patch(garden, mut packet)
 }
 
 @export("eng_spring_flow")
 pub fn eng_spring_flow(x: f32, y: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
                        mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
                        drain: [u8], mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32 {
-    let source = cell_at(x.round(), y.round())
-    if river_owner[source] == 0 && river[0] <= 65535.0 {
-        for i in 0..8u64 {
-            let base = 16 + i * FRONT_SIZE
-            if river[base] != 0.0 { continue }
-            let serial = std.num.max(river[0].to_u16(), 1u16)
-            plan_river(source, drain, mut river[base..base + FRONT_SIZE], serial)
-            river[0] = serial.to_f32() + 1.0
-            river[2] += 1.0
-            return river_tick(0.0, i, 1, generation, weights, masks, mut overrides, mut ground, mut fire, mut pollen,
-                mut parentage, mut garden, mut river, mut river_owner, mut patch_out, mut stats)
-        }
+    if garden_core.start_spring(x, y, drain, mut river, river_owner) is .Some(i) {
+        return river_tick(0.0, i, 1, generation, weights, masks, mut overrides, mut ground, mut fire, mut pollen,
+            mut parentage, mut garden, mut river, mut river_owner, mut patch_out, mut stats)
     }
     stats[0] = 0
     stats[1] = 0
     stats[2] = river[2].to_u32()
     stats[3] = 0
-    patch_header(mut patch_out, 0, 0)
+    garden_core.patch_header(mut patch_out, 0, 0)
 }
 
 @export("eng_river_step")
 pub fn eng_river_step(dt: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
                       mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
                       mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32 {
-    let first = river[1].to_u64()
-    river[1] = ((first + 1) % 8).to_f32()
+    let first = garden_core.next_front(mut river)
     river_tick(dt.clamp(0.0, 0.05), first, 8, generation, weights, masks, mut overrides, mut ground, mut fire,
         mut pollen, mut parentage, mut garden, mut river, mut river_owner, mut patch_out, mut stats)
 }
 
-fn patch_header(mut packet: [u8], count: u64, tokens: u32) -> u32 {
-    put_word(mut packet, 0, 0x54504742)
-    put_word(mut packet, 4, count.to_u32())
-    put_word(mut packet, 8, tokens)
-    put_word(mut packet, 12, 1)
-    (16 + count * 20).to_u32()
-}
-
-fn patch_record(mut packet: [u8], index: u64, slot: u64, garden: [u8]) {
-    let offset = 16 + index * 20
-    put_word(mut packet, offset, slot.to_u32())
-    for k in 0..16u64 { packet[offset + 4 + k] = garden[slot * 16 + k] }
-}
-
 @export("eng_fire_ignite")
 pub fn eng_fire_ignite(cx: f32, cy: f32, radius: f32, mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8]) -> u32 {
-    let f = FireSim.scan(fire_buf)
-    let r = std.num.clamp(radius, 2.0, 28.0)
-    let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
-    let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
-    let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
-    let y1 = std.num.clamp(cy + r + 1.0, 0.0, WORLD_H.to_f32()).to_u64()
-    let before = f.active.len()
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let dx = x.to_f32() - cx
-            let dy = y.to_f32() - cy
-            let d2 = dx * dx + dy * dy
-            let slot = y * WORLD_W + x
-            if d2 > r * r || fire_buf[slot * 5 + 4] != 0 || f.active.len() >= FIRE_LIMIT { continue }
-            let props = fuel_of(garden[slot * 16..slot * 16 + 16])
-            if !props.2 && props.1 == 0 { continue }
-            f.activate(mut fire_buf, slot, props.0, if props.2 { 240 } else { 0 }, d2 > r * r * 0.64)
-            write_cell(fire_buf, slot, 0, mut packet_out, f.active.len() - before - 1)
-        }
-    }
-    fire_header(mut packet_out, f.active.len() - before, 0, f.active.len())
+    garden_core.ignite(cx, cy, radius, mut fire_buf, garden, mut packet_out)
+}
+
+@export("eng_fire_step")
+pub fn eng_fire_step(_dt: f32, wind_x: f32, wind_y: f32, generation: u32, weights: [f32], masks: [u16],
+                     overrides: [u8], ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut packet_out: [u8], mut tokens_out: [u32]) -> u32 {
+    let size = garden_core.fire_step(wind_x, wind_y, generation, weights, masks, overrides, ground_field,
+        mut fire_buf, mut garden, mut packet_out)
+    tokens_out[0] = std.bytes.load_u32_le(packet_out, 8) * 15
+    size
+}
+
+@export("eng_init_world")
+pub fn eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32], mut parentage_buf: [u32],
+                      mut fauna_buf: [f32], mut seeds_buf: [f32], seed: u32) {
+    garden_core.init_world(garden, mut ground_field, mut pollen_buf, mut parentage_buf, mut fauna_buf, mut seeds_buf, seed)
+}
+
+@export("eng_eco_step")
+pub fn eng_eco_step(tick: u32, wind_x: f32, wind_y: f32, lantern_active: u32, lantern_x: f32, lantern_y: f32,
+                    generation: u32, weights: [f32], masks: [u16], overrides: [u8], mut ground_field: [u8], mut fire_buf: [u8],
+                    mut pollen_buf: [u32], mut parentage_buf: [u32], mut fauna_buf: [f32], mut seeds_buf: [f32],
+                    mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
+    garden_core.eco_step(stats_out[5], tick, wind_x, wind_y, lantern_active, lantern_x, lantern_y, generation,
+        weights, masks, overrides, mut ground_field, mut fire_buf, mut pollen_buf, mut parentage_buf, mut fauna_buf,
+        mut seeds_buf, mut garden, mut patch_out, mut stats_out).0
 }

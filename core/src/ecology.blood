@@ -1,16 +1,16 @@
-namespace naturgemalde
+namespace garden_core
 
-const TRAIN_STEPS: u64 = 20000
-const CORPUS_DOCS: u64 = 44000
-const LOCAL_STEPS: u64 = 8000
-const LOCAL_DOCS: u64 = 16000
-const BREED_LIMIT: u64 = 16384
-const MODEL_SEED: u64 = 123456
-const DRIFT_SEED: u64 = 0xc0a57a1
-const INV_TEMP: f32 = 1.0 / 0.40
-const LEGALITY_SAMPLES: u64 = 2000
-const CHUNK_PLANTS: u64 = 4096
-const DECODE_TOKENS: u64 = PLANT_COUNT * 15
+pub const TRAIN_STEPS: u64 = 20000
+pub const CORPUS_DOCS: u64 = 44000
+priv const LOCAL_STEPS: u64 = 3200
+priv const LOCAL_DOCS: u64 = 16000
+priv const BREED_LIMIT: u64 = 16384
+pub const MODEL_SEED: u64 = 123456
+pub const DRIFT_SEED: u64 = 0xc0a57a1
+priv const INV_TEMP: f32 = 1.0 / 0.40
+priv const LEGALITY_SAMPLES: u64 = 2000
+pub const CHUNK_PLANTS: u64 = 4096
+priv const DECODE_TOKENS: u64 = PLANT_COUNT * 15
 
 pub struct Telemetry {
     epoch: u64
@@ -56,7 +56,7 @@ pub struct GardenEngine {
     alive_plants: u64
 }
 
-fn selection_name(mode: SelectionMode) -> str {
+priv fn selection_name(mode: SelectionMode) -> str {
     match mode {
         .Balanced => "balanced",
         .PollinatorLoss => "pollinator_loss",
@@ -66,7 +66,7 @@ fn selection_name(mode: SelectionMode) -> str {
     }
 }
 
-fn GardenEngine.new(mode: SelectionMode, seed: u64) -> GardenEngine {
+pub fn GardenEngine.new(mode: SelectionMode, seed: u64) -> GardenEngine {
     GardenEngine.with_rivers(mode, seed, RiverSim.new())
 }
 
@@ -93,11 +93,11 @@ priv fn GardenEngine.with_rivers(mode: SelectionMode, seed: u64, move rivers: Ri
     }
 }
 
-fn GardenEngine.update_habitat(mut e: GardenEngine, slot: u64) {
+pub fn GardenEngine.update_habitat(mut e: GardenEngine, slot: u64) {
     for k in 0..4u64 { e.habitat_buf[slot * 4 + k] = e.garden_buf[slot * 16 + k] }
 }
 
-struct Conditions {
+pub struct Conditions {
     climate_shift_c: f32, canopy_shade: u64, generation: u8, drift_seed: u64,
     enforce_masks: bool = true, bare_if_illegal: bool = false,
     pools: DecodePools = DecodePools.new(),
@@ -115,10 +115,11 @@ priv fn genus_neighbours(chunk: [u8], i: u64, x: u64) -> [u8; 6] {
     tokens
 }
 
-fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
-                first_slot: u64, mut chunk: [u8]) -> u64 {
+pub fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
+                first_slot: u64, mut chunk: [u8]) -> (u64, u64) {
     let decoder = Decoder.new(layout, weights)
     let legal_count = 0u64
+    let alive = 0u64
     for local_i in 0..chunk.len() / 16 {
         let slot = first_slot + local_i
         let x = slot % WORLD_W
@@ -141,23 +142,25 @@ fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, ove
             // The decoder already wrote the habitat and genome. Only hide the bloom.
             chunk[at + 15] = 0
         }
+        if chunk[at + 15] != 0 { alive += 1 }
     }
-    legal_count
+    (legal_count, alive)
 }
 
-fn decode_chunks(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
+pub fn decode_chunks(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
                  mut garden: [u8]) -> u64 needs { std.tasks.Tasks } {
     let total = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut garden, CHUNK_PLANTS * 16) { idx, mut chunk =>
         let count = decode_range(layout, weights, masks, c, overrides, idx * CHUNK_PLANTS, mut chunk)
-        let _ = total.fetch_add(count, .Relaxed)
+        let _ = total.fetch_add(count.0, .Relaxed)
     }
     std.sync.Atomic.into_inner(move total)
 }
 
 // Sample the same reference transect as the browser worker.
-fn GardenEngine.sample_unmasked(e: GardenEngine, drift_seed: u64, samples: u64) -> f64 {
-    let decoder = Decoder.new(e.layout, e.weights)
+pub fn sample_unmasked(weights: [f32], masks: [u16], drift_seed: u64, samples: u64) -> f64 {
+    if samples == 0 { return 0.0 }
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
     let cells = Rng.new(0x5eedcafe)
     let record: [u8; 16] = [0; 16]
     let legal = 0u64
@@ -168,7 +171,7 @@ fn GardenEngine.sample_unmasked(e: GardenEngine, drift_seed: u64, samples: u64) 
         let habitat = transect_habitat(x, y, 0.0, 0)
         let u = spatial_genus_u(x, y, drift_seed, 0.72)
         let rng = Rng.new(flora_hash(x, y, drift_seed))
-        if decoder.generate_plant(habitat, e.masks, INV_TEMP, u, mut rng, false, 1, mut record) { legal += 1 }
+        if decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, false, 1, mut record) { legal += 1 }
     }
     100.0 * legal.to_f64() / samples.to_f64()
 }
@@ -197,7 +200,7 @@ priv fn GardenEngine.decode_garden_with_mode(mut e: GardenEngine, climate_shift_
     if enforce_masks {
         assert legal_count == PLANT_COUNT
         e.telemetry.masked_legal_pct = legal_pct
-        e.telemetry.unmasked_legal_pct = e.sample_unmasked(drift_seed, samples)
+        e.telemetry.unmasked_legal_pct = sample_unmasked(e.weights, e.masks, drift_seed, samples)
     } else {
         // No masked pass was performed at this checkpoint.
         e.telemetry.masked_legal_pct = 0.0
@@ -215,7 +218,7 @@ pub fn GardenEngine.grow_start(mut e: GardenEngine, climate_shift_c: f32, canopy
     e.decode_garden_with_mode(climate_shift_c, canopy_shade, DRIFT_SEED, 0, false, true)
 }
 
-fn GardenEngine.train(mut e: GardenEngine, steps: u64) {
+pub fn GardenEngine.train(mut e: GardenEngine, steps: u64) {
     // Cap the increment before adding so even a maximum-size request is safe.
     let stop = e.train_step + std.num.min(steps, e.total_steps - e.train_step)
     if stop == e.train_step {
@@ -235,7 +238,7 @@ pub fn GardenEngine.grow_step(mut e: GardenEngine, steps: u64, is_final: bool) n
                               DRIFT_SEED, LEGALITY_SAMPLES, is_final, !is_final)
 }
 
-fn GardenEngine.benchmark() -> GardenEngine needs { std.tasks.Tasks } {
+pub fn GardenEngine.benchmark() -> GardenEngine needs { std.tasks.Tasks } {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
     // The native legality benchmark trains longer than the browser's growth animation.
     e.total_steps = 56000
@@ -292,18 +295,18 @@ pub fn GardenEngine.status_json(e: GardenEngine) -> str {
     w.finish()
 }
 
-fn slot_habitat(habitats: [u8], slot: u64) -> [u8; 4] {
+priv fn slot_habitat(habitats: [u8], slot: u64) -> [u8; 4] {
     let at = slot * 4
     [habitats[at], habitats[at + 1], habitats[at + 2], habitats[at + 3]]
 }
 
-fn effective_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64, overrides: [u8]) -> [u8; 4] {
+priv fn effective_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64, overrides: [u8]) -> [u8; 4] {
     let slot = y * WORLD_W + x
     if overrides[slot * 4] == 255 { return transect_habitat(x, y, climate_shift_c, canopy_shade) }
     slot_habitat(overrides, slot)
 }
 
-fn brush_slots(cx: f32, cy: f32, r: f32) -> Vec<u32> {
+priv fn brush_slots(cx: f32, cy: f32, r: f32) -> Vec<u32> {
     let x0 = std.num.clamp(cx - r, 0.0, WORLD_W.to_f32()).to_u64()
     let y0 = std.num.clamp(cy - r, 0.0, WORLD_H.to_f32()).to_u64()
     let x1 = std.num.clamp(cx + r + 1.0, 0.0, WORLD_W.to_f32()).to_u64()
@@ -326,21 +329,30 @@ fn GardenEngine.record_decode(mut e: GardenEngine, start: u64, tokens: u64) {
     e.telemetry.tok_per_sec = tokens.to_f64() * 1e9 / ns.to_f64()
 }
 
-fn Trainer.train_rows(mut t: Trainer, docs: [u8], mut tokens: Vec<u64>, first: u64, stop: u64,
-                      total: u64) -> f32 {
-    let loss = 0.0f32
-    let batch_bytes = 2 * BLOCK_SIZE
-    let batches = docs.len() / batch_bytes
-    for step in first..stop {
-        // Accumulate two rows per Adam update, omitting the EOS target. The
-        // corpus cursor, Adam moments and cosine schedule span requests.
-        let at = (step % batches) * batch_bytes
+// Native documents use the binary alphabet and a newline. The worker ABI uses 15 raw token IDs.
+priv fn training_row(docs: [u8], row: u64, packed: bool, mut tokens: Vec<u64>) {
+    if packed {
+        tokens.clear()
+        tokens.push(BOS)
+        for j in 0..15u64 { tokens.push(docs[row * 15 + j].to_u64()) }
+    } else {
+        let at = row * BLOCK_SIZE
         encode_genome_bytes(docs[at..at + BLOCK_SIZE - 1], mut tokens)
+    }
+}
+
+fn Trainer.train_rows(mut t: Trainer, docs: [u8], mut tokens: Vec<u64>, first: u64, stop: u64,
+                      total: u64, packed: bool = false) -> f32 {
+    let loss = 0.0f32
+    let rows = docs.len() / (if packed { 15u64 } else { BLOCK_SIZE })
+    for step in first..stop {
+        // Two rows per Adam update. The prefix and EOS are excluded from the loss.
+        let row = step * 2 % rows
+        training_row(docs, row, packed, mut tokens)
         let first_row = tokens.view_of()[..BLOCK_SIZE]
         let loss_a = t.loss_masked(first_row, FORCED_PREFIX)
         t.backward_masked(first_row, FORCED_PREFIX)
-        at += BLOCK_SIZE
-        encode_genome_bytes(docs[at..at + BLOCK_SIZE - 1], mut tokens)
+        training_row(docs, (row + 1) % rows, packed, mut tokens)
         let loss_b = t.step_botanical(tokens.view_of()[..BLOCK_SIZE], step, total)
         let mean = (loss_a + loss_b) * 0.5
         if step == first { loss = mean } else { loss += (mean - loss) / 128.0 }
@@ -348,7 +360,18 @@ fn Trainer.train_rows(mut t: Trainer, docs: [u8], mut tokens: Vec<u64>, first: u
     loss
 }
 
-priv fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
+pub fn train_packed(docs: [u8], first: u64, stop: u64, total: u64,
+                    mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) -> f32 {
+    let trainer = Trainer.from_state(Layout.new(VOCAB_SIZE), weights.to_vec(), adam_m.to_vec(), adam_v.to_vec())
+    let tokens = Vec.with_capacity<u64>(BLOCK_SIZE)
+    let loss = trainer.train_rows(docs, mut tokens, first, stop, total, true)
+    let _ = std.slice.copy_from(mut weights, trainer.weights)
+    let _ = std.slice.copy_from(mut adam_m, trainer.adam_m)
+    let _ = std.slice.copy_from(mut adam_v, trainer.adam_v)
+    loss
+}
+
+pub fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
     let r = radius
     let living = Vec.new<u32>()
     while true {
@@ -362,7 +385,7 @@ priv fn harvest(garden: [u8], cx: f32, cy: f32, radius: f32) -> Vec<u32> {
     living
 }
 
-priv fn breed_focus(garden: [u8], living: [u32]) -> str {
+pub fn breed_focus(garden: [u8], living: [u32]) -> str {
     if living.is_empty() { return "" }
     let counts = Vec.filled<u64>(NUM_GENERA, 0)
     let best = 0u64
@@ -375,8 +398,7 @@ priv fn breed_focus(garden: [u8], living: [u32]) -> str {
     genera[best].name.clone()
 }
 
-priv fn GardenEngine.brush_corpus(e: GardenEngine, living: [u32], seed: u64) -> Vec<u8> {
-    let count = LOCAL_DOCS
+pub fn brush_corpus(garden: [u8], masks: [u16], living: [u32], seed: u64, count: u64) -> Vec<u8> {
     let docs = generate_botanical_corpus(seed, count, .Balanced)
     if living.is_empty() { return docs }
     let rng = Rng.new(seed)
@@ -387,18 +409,18 @@ priv fn GardenEngine.brush_corpus(e: GardenEngine, living: [u32], seed: u64) -> 
         remaining -= 1
         let slot = living[rng.next() % living.len()].to_u64()
         let at = slot * 16
-        let genus = e.garden_buf[at + 4].to_u64()
+        let genus = garden[at + 4].to_u64()
         let partner = donor[genus]
         donor[genus] = slot
-        for j in 0..5u64 { docs[row * 16 + j] = sym_to_byte(e.garden_buf[at + j].to_u64()) }
+        for j in 0..5u64 { docs[row * 16 + j] = sym_to_byte(garden[at + j].to_u64()) }
         for k in 0..NUM_TRAITS {
             let cross = partner != PLANT_COUNT && rng.next() % 4 == 0
             let parent = if cross { partner } else { slot }
-            let trait_value = e.garden_buf[parent * 16 + 5 + k]
+            let trait_value = garden[parent * 16 + 5 + k]
             if k >= 8 && rng.next() % 4 == 0 {
                 let delta = if rng.next() % 2 == 0 { 1i32 } else { -1i32 }
                 let variant = std.num.clamp(trait_value.to_i32() + delta, 0, 15).to_u8()
-                let mask = e.masks[(genus - GENUS_OFFSET) * NUM_TRAITS + k]
+                let mask = masks[(genus - GENUS_OFFSET) * NUM_TRAITS + k]
                 if permits_trait(mask, variant.to_u64()) { trait_value = variant }
             }
             docs[row * 16 + 5 + k] = sym_to_byte(trait_value.to_u64())
@@ -412,19 +434,33 @@ pub fn GardenEngine.breed(mut e: GardenEngine, cx: f32, cy: f32, radius: f32) ->
     let r = radius.clamp(8.0, 64.0)
     let living = harvest(e.garden_buf, cx, cy, r)
     e.telemetry.breed_focus = breed_focus(e.garden_buf, living)
-    let docs = e.brush_corpus(living, seed)
-    let model_rng = Rng.new(seed)
-    let local = Trainer.new(VOCAB_SIZE, mut model_rng)
+    let docs = brush_corpus(e.garden_buf, e.masks, living, seed, LOCAL_DOCS)
+    let local = Trainer.from_state(e.layout, e.weights.clone(), Vec.filled(e.layout.total, 0.0), Vec.filled(e.layout.total, 0.0))
     let tokens = Vec.with_capacity<u64>(BLOCK_SIZE + 1)
     let _ = local.train_rows(docs, mut tokens, 0, LOCAL_STEPS, LOCAL_STEPS)
     e.generation = if e.generation == 255 { 1 } else { e.generation + 1 }
     e.telemetry.epoch += 1
     e.telemetry.train_ms = 0.0
-    let slots = breed_sites(cx, cy, r, seed, e.garden_buf, e.terrain_override, e.fire_buf)
+    let packet = Vec.filled<u8>(16 + BREED_LIMIT * 20, 0)
+    let stats = [0u32; 3]
+    let size = breed_patch(cx, cy, r, e.generation, seed, local.weights, e.masks, e.terrain_override,
+        mut e.ground_field, e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.seeds_buf,
+        mut e.garden_buf, mut packet, mut stats)
+    packet.truncate(size.to_u64())
+    for i in 0..stats[0].to_u64() { e.update_habitat(std.bytes.load_u32_le(packet, 16 + i * 20).to_u64()) }
+    e.alive_plants = stats[2].to_u64()
+    e.ground_dirty = true
+    e.telemetry.total_tokens_decoded += stats[1].to_u64()
+    packet
+}
+
+pub fn breed_patch(cx: f32, cy: f32, radius: f32, generation: u8, seed: u64, weights: [f32], masks: [u16],
+                       overrides: [u8], mut ground_field: [u8], fire_buf: [u8], mut pollen_buf: [u32],
+                       mut parentage_buf: [u32], mut seeds_buf: [f32], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
+    let slots = breed_sites(cx, cy, radius.clamp(8.0, 64.0), seed, garden, overrides, fire_buf)
     let count = std.num.min(slots.len(), BREED_LIMIT)
-    let packet = Vec.filled<u8>(16 + count * 20, 0)
     let rng = Rng.new(seed)
-    let decoder = Decoder.new(e.layout, local.weights)
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
     let species = flora_species()
     let woody = Vec.new<u64>()
     // Sample without replacement so the record limit never clips one side of the patch.
@@ -434,35 +470,34 @@ pub fn GardenEngine.breed(mut e: GardenEngine, cx: f32, cy: f32, radius: f32) ->
         slots[j] = slots[i]
         slots[i] = slot
         let at = slot * 16
-        let before = life_form(e.garden_buf.view_of()[at..at + 16])
-        let h = habitat_at(slot, e.garden_buf, e.terrain_override, light_for(e.garden_buf, slot, 0))
+        let before = life_form(garden[at..at + 16])
+        let h = habitat_at(slot, garden, overrides, light_for(garden, slot, 0))
         let x = slot % WORLD_W
         let y = slot / WORLD_W
-        let form = if canopy_site(e.garden_buf, e.terrain_override, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
-        let pool: Vec<u64> = if riverside_candidate(e.terrain_override, slot) && crown_space(e.garden_buf, e.terrain_override, slot) {
+        let form = if canopy_site(garden, overrides, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
+        let pool: Vec<u64> = if riverside_candidate(overrides, slot) && crown_space(garden, overrides, slot) {
             [RIVER_TREE]
         } else { site_genera(species, h, [0, form]) }
         let u = rng.uniform().to_f32()
-        let legal = decoder.generate_plant(h, e.masks, INV_TEMP, u, mut rng, true, e.generation,
-            mut e.garden_buf.slice_mut(at, at + 16), .Some(pool[..]))
+        let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation,
+            mut garden[at..at + 16], .Some(pool[..]))
         assert legal
-        if before >= 2 || life_form(e.garden_buf.view_of()[at..at + 16]) >= 2 { woody.push(slot) }
-        e.ground_field[slot * 4] = h[3]
-        e.pollen_buf[slot * 2] = 0
-        e.pollen_buf[slot * 2 + 1] = 0
+        if before >= 2 || life_form(garden[at..at + 16]) >= 2 { woody.push(slot) }
+        ground_field[slot * 4] = h[3]
+        pollen_buf[slot * 2] = 0
+        pollen_buf[slot * 2 + 1] = 0
         let dx = x.to_f32() - cx
         let dy = y.to_f32() - cy
         let d = (dx * dx + dy * dy).sqrt().round().to_u32()
-        e.parentage_buf[slot] = (1u32 << 24) | (d << 16) | e.garden_buf[at + 4].to_u32()
-        e.update_habitat(slot)
-        patch_record(mut packet, i, slot, e.garden_buf)
+        parentage_buf[slot] = (1u32 << 24) | (d << 16) | garden[at + 4].to_u32()
+        patch_record(mut patch_out, i, slot, garden)
     }
-    for slot in woody { refresh_canopy(e.garden_buf, slot, mut e.ground_field) }
-    breed_flight(cx, cy, slots[..count], mut e.seeds_buf)
-    e.alive_plants = 0
-    for slot in 0..PLANT_COUNT { if e.garden_buf[slot * 16 + 15] != 0 { e.alive_plants += 1 } }
-    e.ground_dirty = true
-    e.telemetry.total_tokens_decoded += count * 15
-    let _ = patch_header(mut packet, count, (count * 15).to_u32())
-    packet
+    for slot in woody { refresh_canopy(garden, slot, mut ground_field) }
+    breed_flight(cx, cy, slots[..count], mut seeds_buf)
+    let alive = 0u32
+    for slot in 0..PLANT_COUNT { if garden[slot * 16 + 15] != 0 { alive += 1 } }
+    stats_out[0] = count.to_u32()
+    stats_out[1] = (count * 15).to_u32()
+    stats_out[2] = alive
+    patch_header(mut patch_out, count, stats_out[1])
 }

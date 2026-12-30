@@ -1,4 +1,4 @@
-namespace blood_engine
+namespace garden_core
 
 // Adapted from https://github.com/vixhal-baraiya/microgpt-blood (4047c58).
 // MIT License
@@ -23,17 +23,17 @@ namespace blood_engine
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-pub const N_EMBD: u64 = 16
-pub const N_HEAD: u64 = 4
-pub const N_LAYER: u64 = 1
-pub const BLOCK_SIZE: u64 = 16
-pub const HEAD_DIM: u64 = N_EMBD / N_HEAD
-pub const MLP_DIM: u64 = 4 * N_EMBD
-pub const ATTN_SCALE: f32 = 0.5
+priv const N_EMBD: u64 = 16
+priv const N_HEAD: u64 = 4
+priv const N_LAYER: u64 = 1
+priv const BLOCK_SIZE: u64 = 16
+priv const HEAD_DIM: u64 = N_EMBD / N_HEAD
+priv const MLP_DIM: u64 = 4 * N_EMBD
+priv const ATTN_SCALE: f32 = 0.5
 pub const FORCED_PREFIX: u64 = 4
 pub const GENUS_OFFSET: u64 = 16
 pub const NUM_GENERA: u64 = 112
-pub const BOS: u64 = GENUS_OFFSET + NUM_GENERA
+priv const BOS: u64 = GENUS_OFFSET + NUM_GENERA
 pub const VOCAB_SIZE: u64 = BOS + 1
 pub const NUM_TRAITS: u64 = 10
 
@@ -59,9 +59,43 @@ pub fn Rng.gauss(mut r: Rng, std_dev: f32) -> f32 {
     std_dev * ((-2.0 * u1.ln()).sqrt() * (std.f64.TAU * u2).cos()).to_f32()
 }
 
-const ATTN_SIZE: u64 = N_EMBD * N_EMBD
-const FC_SIZE: u64 = MLP_DIM * N_EMBD
-const LAYER_SIZE: u64 = 4 * ATTN_SIZE + 2 * FC_SIZE
+// Corpus rows are binary: 62 ASCII symbols followed by bytes 128..193.
+// Plant records contain raw token IDs instead.
+priv const SYMBOLS: str = "0123456789abcdefABCDEFGHIJKLMNOPQRSTUVWXYZghijklmnopqrstuvwxyz"
+
+priv fn sym_to_byte(tok: u64) -> u8 requires tok < BOS {
+    if tok < SYMBOLS.len() { SYMBOLS.byte(tok) } else { (128 + tok - SYMBOLS.len()).to_u8() }
+}
+
+pub fn byte_to_sym(b: u8) -> u64 {
+    let c = b.to_u64()
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 97 + 10 }
+    if c >= 65 && c <= 90 { return c - 65 + GENUS_OFFSET }
+    if c >= 103 && c <= 122 { return c - 103 + 42 }
+    if c >= 128 && c < 128 + BOS - SYMBOLS.len() { return c - 128 + SYMBOLS.len() }
+    BOS
+}
+
+priv fn encode_genome_bytes(doc: [u8], mut out: Vec<u64>) requires doc.len() == BLOCK_SIZE - 1 {
+    out.clear()
+    out.push(BOS)
+    for b in doc {
+        let tok = byte_to_sym(b)
+        assert tok != BOS
+        out.push(tok)
+    }
+    out.push(BOS)
+}
+
+// Core SIMD128 has vector multiply and add, but no fused operation.
+@inline(always) priv fn mul_add4(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> {
+    a * b + c
+}
+
+priv const ATTN_SIZE: u64 = N_EMBD * N_EMBD
+priv const FC_SIZE: u64 = MLP_DIM * N_EMBD
+priv const LAYER_SIZE: u64 = 4 * ATTN_SIZE + 2 * FC_SIZE
 
 @derive(Copy)
 pub struct Layout { vocab: u64, wpe: u64, lm_head: u64, layers: u64, total: u64 }
@@ -99,11 +133,6 @@ pub fn init_params(l: Layout, mut rng: Rng) -> Vec<f32> {
         for _ in 0..FC_SIZE { w.push(rng.gauss(0.0)) }
     }
     w
-}
-
-// Core SIMD128 has vector multiply and add, but no fused operation.
-@inline(always) priv fn mul_add4(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> {
-    a * b + c
 }
 
 @inline(always) priv fn zero4() -> simd<f32, 4> { std.simd.f32x4.splat(0.0) }
@@ -171,14 +200,14 @@ pub fn init_params(l: Layout, mut rng: Rng) -> Vec<f32> {
     for i in 0..16u64 { dx[i] += scale * dout[i] - coeff * x[i] }
 }
 
-@inline(always) @overflow(wrap) pub fn fast_exp(x: f32) -> f32 {
+@inline(always) @overflow(wrap) priv fn fast_exp(x: f32) -> f32 {
     // Softmax inputs are non-positive. Saturate underflow at the bits of +0.
     let scaled = (x * EXP_SCALE).max(-1065353216.0)
     std.f32.from_bits((scaled.to_i32() + EXP_BIAS).to_u32())
 }
 
-const EXP_SCALE: f32 = 12102203.1615614
-const EXP_BIAS: i32 = 1065353216
+priv const EXP_SCALE: f32 = 12102203.1615614
+priv const EXP_BIAS: i32 = 1065353216
 
 priv fn softmax(logits: [f32], mut probs: [f32]) {
     let mx = logits[0]
@@ -214,7 +243,10 @@ pub struct PosActs {
 
 pub struct Trainer {
     layout: Layout
+    weights: Vec<f32>
     grads: Vec<f32>
+    priv adam_m: Vec<f32>
+    priv adam_v: Vec<f32>
     priv keys: Vec<f32>
     priv vals: Vec<f32>
     priv d_keys: Vec<f32>
@@ -226,12 +258,20 @@ pub struct Trainer {
     priv d_logits: Vec<f32>
 }
 
-pub fn Trainer.new(vocab: u64) -> Trainer {
+pub fn Trainer.new(vocab: u64, mut rng: Rng) -> Trainer {
     let layout = Layout.new(vocab)
+    Trainer.from_state(layout, init_params(layout, mut rng), Vec.filled(layout.total, 0.0), Vec.filled(layout.total, 0.0))
+}
+
+fn Trainer.from_state(layout: Layout, move weights: Vec<f32>, move adam_m: Vec<f32>, move adam_v: Vec<f32>) -> Trainer {
+    let vocab = layout.vocab
     let kv = N_LAYER * BLOCK_SIZE * N_EMBD
     Trainer {
         layout,
+        weights: move weights,
         grads: Vec.filled(layout.total, 0.0),
+        adam_m: move adam_m,
+        adam_v: move adam_v,
         keys: Vec.filled(kv, 0.0),
         vals: Vec.filled(kv, 0.0),
         d_keys: Vec.filled(kv, 0.0),
@@ -244,8 +284,9 @@ pub fn Trainer.new(vocab: u64) -> Trainer {
     }
 }
 
-pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64, w: [f32]) {
+pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64) {
     let l = t.layout
+    let w = t.weights.view_of()
     let x: [f32; 16] = [0.0; 16]
     for i in 0..N_EMBD { x[i] = w[token * N_EMBD + i] + w[l.wpe + pos * N_EMBD + i] }
     let xn: [f32; 16] = [0.0; 16]
@@ -313,13 +354,13 @@ pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64, w: [f32]) {
 
 // Position p consumes tokens[p] and predicts tokens[p+1]. The prefix still
 // supplies keys and values, but only the remaining targets enter the mean.
-pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64, w: [f32]) -> f32
+pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64) -> f32
     requires tokens.len() > 0 && tokens.len() <= BLOCK_SIZE + 1 {
     let n = tokens.len() - 1
     let vocab = t.layout.vocab
     let total: f32 = 0.0
     for pos in 0..n {
-        t.forward(tokens[pos], pos, w)
+        t.forward(tokens[pos], pos)
         // Retain probabilities for the whole trace, independent of the loss mask.
         let from = pos * vocab
         softmax(t.logits.view_of()[from..from + vocab], mut t.probs.slice_mut(from, from + vocab))
@@ -332,12 +373,13 @@ pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64, w: [
 }
 
 // Accumulate from the last loss pass on these tokens. Adam clears gradients.
-pub fn Trainer.backward_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64, w: [f32])
+pub fn Trainer.backward_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64)
     requires tokens.len() > 0 && tokens.len() <= BLOCK_SIZE + 1 {
     let l = t.layout
     let n = tokens.len() - 1
     if skip_prefix >= n { return }
     let inv_n = 1.0 / (n - skip_prefix).to_f32()
+    let w = t.weights.view_of()
     for x in mut t.d_keys { x = 0.0 }
     for x in mut t.d_vals { x = 0.0 }
 
@@ -426,7 +468,7 @@ pub fn Trainer.clip_grads(mut t: Trainer) {
     }
 }
 
-pub fn Trainer.adam_step(mut t: Trainer, step: u64, lr: f32, mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) {
+pub fn Trainer.adam_step(mut t: Trainer, step: u64, lr: f32) {
     let b1: f32 = 0.9
     let b2: f32 = 0.999
     let done = (step + 1).to_f32()
@@ -439,26 +481,25 @@ pub fn Trainer.adam_step(mut t: Trainer, step: u64, lr: f32, mut weights: [f32],
     let eps = std.simd.f32x4.splat(1e-8)
     let v_lr = std.simd.f32x4.splat(lr)
     let i: u64 = 0
-    while i < weights.len() {
+    while i < t.weights.len() {
         let g = load4(t.grads, i)
-        let m = v_b1 * load4(adam_m, i) + v_a1 * g
-        let v = v_b2 * load4(adam_v, i) + v_a2 * g * g
-        let w = load4(weights, i) - v_lr * (m / fix1) / (std.simd.f32x4.sqrt(v / fix2) + eps)
-        std.simd.f32x4.store_slice(m, mut adam_m, i)
-        std.simd.f32x4.store_slice(v, mut adam_v, i)
-        std.simd.f32x4.store_slice(w, mut weights, i)
+        let m = v_b1 * load4(t.adam_m, i) + v_a1 * g
+        let v = v_b2 * load4(t.adam_v, i) + v_a2 * g * g
+        let w = load4(t.weights, i) - v_lr * (m / fix1) / (std.simd.f32x4.sqrt(v / fix2) + eps)
+        std.simd.f32x4.store_slice(m, mut t.adam_m, i)
+        std.simd.f32x4.store_slice(v, mut t.adam_v, i)
+        std.simd.f32x4.store_slice(w, mut t.weights, i)
         std.simd.f32x4.store_slice(zero4(), mut t.grads, i)
         i += 4
     }
 }
 
-pub fn Trainer.step_botanical(mut t: Trainer, tokens: [u64], step: u64, num_steps: u64,
-                          mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) -> f32 {
-    let loss = t.loss_masked(tokens, FORCED_PREFIX, weights)
-    t.backward_masked(tokens, FORCED_PREFIX, weights)
+pub fn Trainer.step_botanical(mut t: Trainer, tokens: [u64], step: u64, num_steps: u64) -> f32 {
+    let loss = t.loss_masked(tokens, FORCED_PREFIX)
+    t.backward_masked(tokens, FORCED_PREFIX)
     t.clip_grads()
     let progress = step.to_f32() / num_steps.to_f32()
-    t.adam_step(step, 3e-3 * 0.5 * (1.0 + (std.f32.PI * progress).cos()), mut weights, mut adam_m, mut adam_v)
+    t.adam_step(step, 3e-3 * 0.5 * (1.0 + (std.f32.PI * progress).cos()))
     loss
 }
 
@@ -553,8 +594,8 @@ pub struct Strip { cols: [simd<f32, 4>; 16] }
     t.half(0, x.a, x.c) + t.half(4, x.b, x.d)
 }
 
-const INTERLEAVED: [u64; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
-const IN_ORDER: [u64; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+priv const INTERLEAVED: [u64; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+priv const IN_ORDER: [u64; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
 pub struct Prefix { x_in: V16, q: V16, k: V16, v: V16 }
 
@@ -738,7 +779,7 @@ fn Decoder.forward_strips(mut m: Decoder, token: u64, pos: u64, first: u64, end:
     }
 }
 
-@inline fn permits_trait(mask: u16, v: u64) -> bool {
+@inline pub fn permits_trait(mask: u16, v: u64) -> bool {
     (mask & (1u16 << v.to_u16())) != 0
 }
 
