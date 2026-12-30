@@ -99,7 +99,7 @@ priv fn eco_request(mut e: GardenEngine, query: str) -> Option<std.bytes.Bytes> 
     let .Some(t) = tick else { return .None }
     let patch = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
     let stats = Vec.filled<u32>(5, 0)
-    let size = eco_step(t, wx, wy, la, lx, ly, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
+    let size = eco_step(e.rivers.active(), t, wx, wy, la, lx, ly, e.generation.to_u32(), e.weights, e.masks, e.terrain_override,
         mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
         mut e.garden_buf, mut e.alive_plants, mut patch, mut stats)
     patch.truncate(size.to_u64())
@@ -206,8 +206,11 @@ priv fn load_assets(dir: str, mut assets: Map<str, Vec<u8>>) needs { std.sys.Fs 
     }
 }
 
+@derive(Copy)
+priv enum PatchKind { None, Breed, River }
+
 priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u8],
-               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "", breed: bool = false) {
+               date: [u8], close: bool, engine: Option<view GardenEngine>, head: bool = false, allow: str = "", patch: PatchKind = .None) {
     let r = http.begin_response(mut tx, status, date)
     r.header(mut tx, "Access-Control-Allow-Origin", "*")
     if close { r.header(mut tx, "Connection", "close") }
@@ -222,8 +225,12 @@ priv fn write_reply(mut tx: std.bytes.Bytes, status: u16, mime: str, payload: [u
     r.header(mut tx, "Cache-Control", "no-store")
     if engine is .Some(e) {
         let t: view Telemetry = e.telemetry
-        r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens, X-Breed-Focus")
-        if breed { r.header(mut tx, "X-Breed-Focus", t.breed_focus) }
+        r.header(mut tx, "Access-Control-Expose-Headers", "X-Epoch, X-Train-Ms, X-Decode-Ms, X-Tok-Per-Sec, X-Loss, X-Unmasked-Legal-Pct, X-Masked-Legal-Pct, X-Params, X-Climate-Shift-C, X-Canopy-Shade, X-Selection-Mode, X-Step, X-Total-Steps, X-Alive-Plants, X-Total-Tokens, X-Breed-Focus, X-Rivers, X-Ground-Sync")
+        if patch is .River {
+            r.header(mut tx, "X-Rivers", "${e.rivers.active()}")
+            if e.rivers.tick == 0 || e.rivers.active() == 0 { r.header(mut tx, "X-Ground-Sync", "1") }
+        }
+        if patch is .Breed { r.header(mut tx, "X-Breed-Focus", t.breed_focus) }
         r.header(mut tx, "X-Epoch", "${t.epoch}")
         r.header(mut tx, "X-Train-Ms", "${t.train_ms}")
         r.header(mut tx, "X-Decode-Ms", "${t.decode_ms}")
@@ -312,7 +319,7 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
     let fire = path == "/api/fire/ignite" || path == "/api/fire/step"
     let breed = path == "/api/breed"
     let brush = breed || path == "/api/spring"
-    let post_only = fire || brush || path == "/api/eco/step" || path == "/api/lineage" || path == "/api/evolve"
+    let post_only = fire || brush || path == "/api/ground" || path == "/api/river/step" || path == "/api/eco/step" || path == "/api/lineage" || path == "/api/evolve"
         || path == "/api/grow/start" || path == "/api/grow/step" || path == "/api/burst"
     let status = path == "/api/status"
     let allow = if status { "GET, HEAD, POST, OPTIONS" } else if post_only { "POST, OPTIONS" } else { "GET, HEAD, OPTIONS" }
@@ -348,13 +355,30 @@ fn dispatch_garden(mut h: GardenHandler, req: http.WireRequest, rx: [u8], date: 
             write_reply(mut tx, 200, "application/json", data, date, close, .Some(h.engine))
             return
         }
+        if path == "/api/ground" {
+            write_reply(mut tx, 200, "application/octet-stream", h.engine.ground_field, date, close, .Some(h.engine))
+            return
+        }
+        if path == "/api/river/step" {
+            let dt = 0.0f64
+            for pair in http.Form.parse(query) {
+                if pair.0 == "dt" { dt = std.num.parse_f64(pair.1) ?? 0.0 }
+            }
+            if !dt.is_finite() || dt <= 0.0 {
+                write_reply(mut tx, 400, "text/plain", "Invalid river controls", date, close, .None)
+                return
+            }
+            let packet = h.engine.step_river()
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine), false, "", .River)
+            return
+        }
         if brush {
             let .Some(b) = parse_brush(query) else {
                 write_reply(mut tx, 400, "text/plain", "Invalid brush controls", date, close, .None)
                 return
             }
             let packet = if breed { h.engine.breed(b.x, b.y, b.radius) } else { carve_spring(b.x, b.y, mut h.engine) }
-            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine), false, "", breed)
+            write_reply(mut tx, 200, "application/octet-stream", packet, date, close, .Some(h.engine), false, "", if breed { .Breed } else { .River })
             return
         }
         if fire {

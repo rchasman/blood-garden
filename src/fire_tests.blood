@@ -173,3 +173,23 @@ test "fire burn times scale from grass to shrub, pine and oak at fixed 50 ms tic
         assert e.garden_buf[15] == 0 && e.alive_plants == 0
     }
 }
+
+test "river arrival preserves a marsh and quenches only when the front reaches the fire" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let source = 250 * WORLD_W + 900
+    e.garden_buf[(source + 4) * 16 + 1] = 6
+    assert carve_spring(900.0, 250.0, mut e).len() > 16
+    assert e.terrain_override[(source + 4) * 4 + 1] == 6 && e.garden_buf[(source + 4) * 16 + 1] == 6
+    let point = 32u64 + 100 * 8
+    let slot = cell_at(e.rivers.river[point].round(), e.rivers.river[point + 1].round())
+    let at = slot * 5
+    e.fire_buf[at] = 205
+    e.fire_buf[at + 4] = 1
+    assert e.step_river().len() > 16 && e.fire_buf[at] == 205
+    for _ in 0..60 {
+        if e.garden_buf[slot * 16 + 1] >= 6 { break }
+        assert e.step_river().len() > 16
+    }
+    let steam = [0u8, 0, 230, 0, 4]
+    for i in 0..5u64 { assert e.fire_buf[at + i] == steam[i] }
+}

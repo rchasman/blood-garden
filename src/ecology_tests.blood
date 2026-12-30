@@ -84,7 +84,7 @@ test "ecology HTTP method errors and preflights advertise only methods for that 
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
         for path in ["/api/grow/start", "/api/grow/step", "/api/burst", "/api/evolve", "/api/fire/ignite", "/api/fire/step",
-                     "/api/breed", "/api/spring", "/api/eco/step", "/api/lineage"] {
+                     "/api/breed", "/api/spring", "/api/river/step", "/api/ground", "/api/eco/step", "/api/lineage"] {
             let denied = request_garden(mut h, "GET $path")?.to_str()?
             assert denied.starts_with("HTTP/1.1 405 ")
             assert denied.contains("\r\nAllow: POST, OPTIONS\r\n")
@@ -204,6 +204,8 @@ test "ecology HTTP garden response exposes measured legality and growth counters
 @timeout(ms: 180000)
 test "ecology growth starts with bare soil and preserves habitat in dormant slots" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let _ = carve_spring(900.0, 250.0, mut e)
+    assert e.rivers.active() == 1
     e.terrain_override[0] = 7
     e.garden_buf[15] = 1
     let _ = e.ignite_fire(0.0, 0.0, 2.0)
@@ -211,6 +213,7 @@ test "ecology growth starts with bare soil and preserves habitat in dormant slot
     provide { std.tasks.PoolTasks } {
         e.grow_start(1.0, 2, .Balanced)
     }
+    assert e.rivers.active() == 0 && e.rivers.river_owner[250 * WORLD_W + 900] == 0
     assert e.terrain_override[0] == 255
     assert e.fire_buf[4] == 0 && e.fire_buf[0] == 0
     assert e.train_step == 0 && e.total_steps == TRAIN_STEPS
@@ -265,7 +268,7 @@ test "ecology growth learns legal plants across checkpoints and finishes fully m
     assert e.telemetry.epoch == 3
     let trees = 0u64
     for slot in 0..PLANT_COUNT {
-        let clear = is_water_habitat(slot_habitat(e.habitat_buf, slot)) && is_open_water(slot % WORLD_W, slot / WORLD_W)
+        let clear = open_at(e.garden_buf, e.terrain_override, slot)
         if clear { assert e.garden_buf[slot * 16 + 15] == 0; continue }
         alive += 1
         assert e.garden_buf[slot * 16 + 15] == 3
@@ -318,7 +321,7 @@ test "ecology warming reuses weights, shifts the elevation bands and wraps gener
             if k < 3 { assert e.garden_buf[x * 16 + k] == after[k] }
             assert e.habitat_buf[x * 4 + k] == e.garden_buf[x * 16 + k]
         }
-        let clear = is_water_habitat(after) && is_open_water(x, 0)
+        let clear = is_water_habitat(after) && open_water(after, x, 0, false)
         assert e.garden_buf[x * 16 + 15] == (if clear { 0u8 } else { 1u8 })
     }
     assert e.garden_buf[8388607] == 1
@@ -435,12 +438,38 @@ test "ecology HTTP brush routes validate controls and frame binary patches" {
             let bad = request_garden(mut h, "POST /api/$path")?.to_str()?
             assert bad.starts_with("HTTP/1.1 400 ")
         }
-        let tx = request_garden(mut h, "POST /api/spring?x=40.5&y=0")?
-        let length = 16 + h.engine.telemetry.total_tokens_decoded / 15 * 20
-        let head = std.text.from_utf8_slice(tx.view_of()[..tx.len() - length])?
-        assert head.starts_with("HTTP/1.1 200 ") && head.contains("X-Total-Tokens: ${h.engine.telemetry.total_tokens_decoded}\r\n")
-        assert head.contains("X-Decode-Ms: ") && head.contains("X-Tok-Per-Sec: ")
-        assert std.bytes.load_u32_le(tx.view_of(), tx.len() - length) == 0x54504742
+        for path in ["river/step", "river/step?dt=0", "river/step?dt=-1", "river/step?dt=nan"] {
+            assert request_garden(mut h, "POST /api/$path")?.to_str()?.starts_with("HTTP/1.1 400 ")
+        }
+        let completed = false
+        for tick in 0..100u64 {
+            let url = if tick == 0 { "spring?x=510&y=256" } else { "river/step?dt=0.05" }
+            let tx = request_garden(mut h, "POST /api/$url")?
+            let bytes = tx.view_of()
+            let offset = 4u64
+            while offset < bytes.len() && std.bytes.load_u32_le(bytes, offset - 4) != 0x0a0d0a0d { offset += 1 }
+            let head = std.text.from_utf8_slice(bytes[..offset])?
+            assert head.starts_with("HTTP/1.1 200 ") && head.contains("X-Total-Tokens: ${h.engine.telemetry.total_tokens_decoded}\r\n")
+            assert head.contains("X-Decode-Ms: ") && head.contains("X-Tok-Per-Sec: ")
+            assert std.bytes.load_u32_le(bytes, offset) == 0x54504742
+            let records = std.bytes.load_u32_le(bytes, offset + 4).to_u64()
+            assert bytes.len() == offset + 16 + 20 * records
+            if tick == 0 { assert records > 0 && records < 500 && h.engine.telemetry.total_tokens_decoded == 0 }
+            completed = head.contains("X-Rivers: 0\r\n")
+            assert completed || head.contains("X-Rivers: 1\r\n")
+            let sync = head.contains("X-Ground-Sync: 1\r\n")
+            assert sync == (tick % 4 == 0 || completed)
+            if sync && tick > 0 {
+                let ground = request_garden(mut h, "POST /api/ground")?
+                let start = ground.len() - 2097152
+                let headers = std.text.from_utf8_slice(ground.view_of()[..start])?
+                assert headers.contains("Content-Type: application/octet-stream\r\n") && headers.ends_with("\r\n\r\n")
+                assert !headers.contains("X-Rivers:")
+                for i in 0..2097152u64 { assert ground.view_of()[start + i] == h.engine.ground_field[i] }
+            }
+            if completed { assert tick > 4; break }
+        }
+        assert completed
     }
 }
 
@@ -513,7 +542,7 @@ test "ecology starts at epoch zero until grow or evolve initializes a world" {
     let engine = GardenEngine.new(.Balanced, 42)
     let h = GardenHandler { engine, assets: Map.new<str, Vec<u8>>() }
     provide { std.tasks.PoolTasks } {
-        for path in ["lineage?slot=0", "eco/step?tick=0", "grow/step?steps=1", "burst", "spring?x=0&y=0",
+        for path in ["lineage?slot=0", "eco/step?tick=0", "grow/step?steps=1", "burst", "spring?x=0&y=0", "ground", "river/step?dt=0.05",
                      "breed?x=0&y=0", "fire/ignite?x=0&y=0", "fire/step?dt=0.05"] {
             let reply = request_garden(mut h, "POST /api/$path")?
             assert std.text.from_utf8_slice(reply.view_of()[..12])? == "HTTP/1.1 400"
@@ -522,4 +551,25 @@ test "ecology starts at epoch zero until grow or evolve initializes a world" {
         let _ = request_garden(mut h, "POST /api/evolve?climate=0")?
         assert h.engine.train_step == 20000 && h.engine.telemetry.epoch == 1
     }
+}
+
+test "hydrochory follows a bend while active fronts defer empty-bank launches and silt moves four units" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let target = 2u64
+    let parent = WORLD_W * 15 + 13
+    for x in target..12u64 { e.ground_field[x * 4 + 2] = 104 }
+    for y in 0..16u64 { e.ground_field[(y * WORLD_W + 12) * 4 + 3] = 104 }
+    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for k in 0..16u64 { e.garden_buf[parent * 16 + k] = plant[k] }
+    e.garden_buf[3 * 16 + 1] = 7
+    assert upstream_parent(target, e.garden_buf, e.ground_field, e.fire_buf, 28) == parent
+    let stats = [0u32; 5]
+    let packet = Vec.filled<u8>(16 + 20 * RECRUITS, 0)
+    for tick in 0..2u32 {
+        let _ = eco_step(1 - tick, tick, 1.0, 0.0, 0, 0.0, 0.0, 1, e.weights, e.masks, e.terrain_override,
+            mut e.ground_field, mut e.fire_buf, mut e.pollen_buf, mut e.parentage_buf, mut e.fauna_buf, mut e.seeds_buf,
+            mut e.garden_buf, mut e.alive_plants, mut packet, mut stats)
+        if tick == 0 { assert e.ground_field[target * 4 + 1] == 132 && e.ground_field[3 * 4 + 1] == 124 && stats[1] == 0 }
+    }
+    assert stats[1] > 0 && e.seeds_buf[7] == 3.0 && e.seeds_buf[2] == 13.0 && e.seeds_buf[3] == 15.0
 }

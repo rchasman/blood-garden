@@ -1,109 +1,33 @@
 namespace naturgemalde
 
-test "water spring crosses the transect in bends, quenches fire and returns a legal BGPT corridor" {
+test "spring head flows immediately with a fast channel and directional banks" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let source = 250 * WORLD_W + 800
-    let habitat = transect_habitat(800, 250, 0.0, 0)
-    for k in 0..4u64 { e.garden_buf[source * 16 + k] = habitat[k] }
-    e.garden_buf[source * 16 + 15] = 1
-    e.alive_plants = 1
-    let _ = e.ignite_fire(800.0, 250.0, 2.0)
-    assert e.fire_buf[source * 5] > 0
-    let p = carve_spring(800.0, 250.0, mut e)
-    assert e.fire_buf[source * 5] == 0 && e.fire_buf[source * 5 + 2] == 230 && e.fire_buf[source * 5 + 4] == 4
-    assert std.bytes.load_u32_le(p, 0) == 0x54504742
-    let count = std.bytes.load_u32_le(p, 4).to_u64()
-    assert count <= 28000 && p.len() == 16 + count * 20
-    assert std.bytes.load_u32_le(p, 8).to_u64() == count * 15 && std.bytes.load_u32_le(p, 12) == 1
-    assert e.telemetry.total_tokens_decoded == count * 15 && e.telemetry.decode_ms > 0.0 && e.telemetry.tok_per_sec > 0.0
-    let seen = Vec.filled<u8>(PLANT_COUNT, 0)
-    let min_x = WORLD_W
-    let banks = 0u64
-    let open = 0u64
-    let plants = 0u64
-    let lilies = false
-    let lotuses = false
-    let low_y = WORLD_H
-    let high_y = 0u64
-    for i in 0..count {
-        let at = 16 + i * 20
-        let slot = std.bytes.load_u32_le(p, at).to_u64()
-        assert seen[slot] == 0
-        seen[slot] = 1
-        let g = p.view_of()[at + 4..at + 20]
-        for k in 0..16u64 { assert e.garden_buf[slot * 16 + k] == g[k] }
-        for k in 0..4u64 { assert e.habitat_buf[slot * 4 + k] == g[k] && e.terrain_override[slot * 4 + k] == g[k] }
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let natural = transect_habitat(x, y, 0.0, 0)
-        assert g[0] == natural[0] && g[2] == natural[2]
-        if g[15] != 0 { check_living_genome(g, e.masks) }
-        if g[1] == 7 || (g[1] == 6 && g[0] <= 1) {
-            if g[15] == 0 {
-                assert g[3] == 6
-                open += 1
-                min_x = std.num.min(min_x, x)
-                low_y = std.num.min(low_y, y)
-                high_y = std.num.max(high_y, y)
-            } else {
-                assert g[4] == 88 || g[4] == 120
-                if g[4] == 88 { lilies = true }
-                if g[4] == 120 { lotuses = true }
-                plants += 1
-            }
-        } else {
-            assert g[1] >= 4 && g[1] <= 6 && g[3] <= 7 && g[15] != 0
-            banks += 1
-        }
-    }
-    assert lilies && lotuses
-    assert min_x <= 24 && high_y > low_y + 20
-    let braided = 0u64
-    let rises = 0u64
-    let falls = 0u64
-    let last = 0u64
-    for x in 24u64..801u64 {
-        let runs = 0u64
-        let first = WORLD_H
-        let wet = false
-        for y in 0..WORLD_H {
-            let water = e.terrain_override[(y * WORLD_W + x) * 4 + 1] == 7
-            if water && !wet { runs += 1; first = std.num.min(first, y) }
-            wet = water
-        }
-        assert runs > 0
-        if runs > 1 { braided += 1 }
-        if x >= 580 && x % 20 == 0 {
-            if x > 580 && first > last + 2 { rises += 1 }
-            if x > 580 && first + 2 < last { falls += 1 }
-            last = first
-        }
-    }
-    assert braided > 20 && rises > 0 && falls > 0
-    assert open > 1000 && open * 100 >= (open + plants) * 85 && banks > 6000 && e.alive_plants == count - open
-    let repeat = carve_spring(800.0, 250.0, mut e)
-    assert repeat.len() == 16 && e.telemetry.total_tokens_decoded == count * 15
-}
-
-test "water capillary banks taper to dry ground and preserve existing marsh moisture" {
-    let e = GardenEngine.new(.Balanced, MODEL_SEED)
-    let source = 50 * WORLD_W + 42
-    for slot in source..source + 8 { e.garden_buf[slot * 16 + 15] = 1 }
-    e.alive_plants = 8
-    e.garden_buf[(source + 5) * 16 + 1] = 6
-    let _ = carve_spring(42.0, 50.0, mut e)
-    assert e.ground_field[source * 4 + 2] == 64 && e.ground_field[source * 4 + 3] == 128
-    assert e.ground_field[(source + 3) * 4 + 2] == 116 && e.ground_field[(source + 4) * 4 + 2] == 128
-    let expected = [7u8, 7, 6, 5, 4, 6]
-    for i in 0..expected.len() {
-        assert e.terrain_override[(source + i) * 4 + 1] == expected[i]
-        assert e.garden_buf[(source + i) * 16 + 1] == expected[i]
+    let size = carve_spring(990.0, 250.0, mut e)
+    check_river_patch(e, size)
+    assert size.len() > 416 && e.rivers.active() == 1 && e.telemetry.total_tokens_decoded == 0
+    let source = 250 * WORLD_W + 990
+    assert e.terrain_override[source * 4 + 1] == 7 && e.terrain_override[source * 4 + 3] == 3
+    assert e.garden_buf[source * 16 + 1] == 7 && e.garden_buf[source * 16 + 15] == 0
+    assert e.terrain_override[(source - 20) * 4] == 255
+    for i in 0..4u64 {
+        let at = (source + i) * 4
+        let vx = e.ground_field[at + 2].to_f32() - 128.0
+        let vy = e.ground_field[at + 3].to_f32() - 128.0
+        let speed = (vx * vx + vy * vy).sqrt()
+        if i < 2 { assert speed > 80.0 && vx < 0.0 }
+        else if i == 2 { assert (speed - 24.0).abs() < 1.0 }
+        else { assert (speed - 12.0).abs() < 1.0 }
     }
 }
 
 test "natural lagoons and spring channels keep floating pads and clear shorelines" {
     let e = GardenEngine.new(.Balanced, MODEL_SEED)
     let _ = carve_spring(500.0, 250.0, mut e)
+    for _ in 0..100 {
+        if e.rivers.active() == 0 { break }
+        let _ = e.step_river()
+    }
+    assert e.rivers.active() == 0
     let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: 42 }
     let _ = decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, 0, mut e.garden_buf.slice_mut(0, 8 * WORLD_W * 16))
     check_water_cells(e.garden_buf, e.terrain_override, false)
@@ -133,7 +57,7 @@ fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
             totals[kind] += 1
             if garden[at + 15] == 0 { bare[kind] += 1 }
         }
-        if garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
+        if (kind == 0 || moist == 7) && garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
         if !settled { continue }
         assert !living_tree(garden, slot)
         if slot % WORLD_W > 0 { assert !living_tree(garden, slot - 1) }
@@ -145,4 +69,264 @@ fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
     for i in 0..2u64 {
         assert totals[i] > 100 && bare[i] < totals[i] && bare[i] * 100 >= totals[i] * 85
     }
+}
+
+test "terrain preserves every transect byte across the unshifted map and a shaded warm climate" {
+    let digest = 0u64
+    for y in 0..WORLD_H {
+        for x in 0..WORLD_W {
+            for h in [transect_habitat(x, y, 0.0, 0), transect_habitat(x, y, 1.75, 3)] {
+                for band in h { digest = digest.wrapping_mul(1099511628211) ^ band.to_u64() }
+            }
+        }
+    }
+    assert digest == 16512112057693013309
+    assert terrain_metres(0, 511) == 0.0 && terrain_metres(1023, 0) == 2400.0
+}
+
+test "D8 flood drains every cell to the coast without cycles" {
+    let drain = build_drain()
+    let visit = Vec.filled<u8>(PLANT_COUNT, 0)
+    let chain = Vec.new<u64>()
+    for start in 0..PLANT_COUNT {
+        let slot = start
+        chain.clear()
+        while visit[slot] == 0 {
+            visit[slot] = 1
+            chain.push(slot)
+            if slot % WORLD_W == 0 { assert drain[slot] == 8; break }
+            assert drain[slot] < 8
+            let next = d8(slot, drain[slot])
+            assert next < PLANT_COUNT && visit[next] != 1
+            slot = next
+        }
+        for cell in chain { visit[cell] = 2 }
+    }
+    assert std.slice.all(visit[..]) { mark => mark == 2 }
+}
+
+test "256 springs including corners and pits stay connected to the coast and form three mouths" {
+    let drain = build_drain()
+    let front = Vec.filled<f32>(FRONT_SIZE, 0.0)
+    let pits = Vec.new<u64>()
+    for slot in 1..PLANT_COUNT {
+        if slot % WORLD_W == 0 { continue }
+        let z = terrain_metres(slot % WORLD_W, slot / WORLD_W)
+        let pit = true
+        for dir in 0..8u8 {
+            let n = d8(slot, dir)
+            if n < PLANT_COUNT && terrain_metres(n % WORLD_W, n / WORLD_W) <= z { pit = false; break }
+        }
+        if pit { pits.push(slot) }
+        if pits.len() == 8 { break }
+    }
+    assert !pits.is_empty()
+    let corners = [0u64, 1023, PLANT_COUNT - WORLD_W, PLANT_COUNT - 1]
+    for trial in 0..256u64 {
+        let slot = if trial < 4 { corners[trial] } else if trial < 4 + pits.len() { pits[trial - 4] }
+            else { flora_hash(trial, 7, 42) % PLANT_COUNT }
+        plan_river(slot, drain, mut front, 1)
+        let count = front[3].to_u64()
+        assert count > 0 && count <= 3072
+        assert front[16] == (slot % WORLD_W).to_f32() && front[17] == (slot / WORLD_W).to_f32()
+        let mouths = [-1.0f32; 3]
+        let last = [0u64; 3]
+        let arrival = 0.0f32
+        for i in 0..count {
+            let at = 16 + i * 8
+            let arm = front[at + 7].to_u64()
+            assert front[at + 3] >= arrival && front[at + 3] <= 3.00001
+            arrival = front[at + 3]
+            assert front[at] >= 0.0 && front[at] <= 1023.0 && front[at + 1] >= 0.0 && front[at + 1] <= 511.0
+            if arm == 0 && i == front[7].to_u64() { last[1] = at; last[2] = at }
+            if i > 0 {
+                let dx = front[at] - front[last[arm]]
+                let dy = front[at + 1] - front[last[arm] + 1]
+                assert dx * dx + dy * dy <= 1.0001
+            }
+            last[arm] = at
+            if front[at] == 0.0 { mouths[arm] = front[at + 1] }
+        }
+        assert mouths[0] >= 0.0
+        if slot % WORLD_W >= 130 {
+            assert mouths[1] >= 0.0 && mouths[2] >= 0.0
+            assert mouths[1] < mouths[0] && mouths[2] > mouths[0]
+        }
+    }
+}
+
+fn check_river_patch(e: GardenEngine, packet: [u8]) {
+    let count = std.bytes.load_u32_le(packet, 4).to_u64()
+    let tokens = std.bytes.load_u32_le(packet, 8)
+    assert std.bytes.load_u32_le(packet, 0) == 0x54504742 && std.bytes.load_u32_le(packet, 12) == 1
+    assert tokens % 15 == 0 && packet.len() == 16 + 20 * count
+    assert count <= 4192 && tokens <= 96 * 15
+    let seen = Set.new<u64>()
+    for i in 0..count {
+        let at = 16 + i * 20
+        let slot = std.bytes.load_u32_le(packet, at).to_u64()
+        assert seen.insert(slot)
+        for k in 0..16u64 { assert packet[at + 4 + k] == e.garden_buf[slot * 16 + k] }
+        for k in 0..4u64 { assert packet[at + 4 + k] == e.habitat_buf[slot * 4 + k] }
+        if packet[at + 19] != 0 { check_living_genome(packet[at + 4..at + 20], e.masks) }
+    }
+}
+
+test "a self-meandering alpine river takes 30 to 60 ticks, widens and repopulates by zone" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let head = carve_spring(960.0, 240.0, mut e)
+    check_river_patch(e, head)
+    let tokens = 0u64
+    let ticks = 0u64
+    while e.rivers.active() != 0 && ticks < 150 {
+        let size = e.step_river()
+        check_river_patch(e, size)
+        tokens += std.bytes.load_u32_le(size, 8).to_u64()
+        ticks += 1
+    }
+    assert tokens > 0 && e.telemetry.total_tokens_decoded == tokens
+    assert ticks <= 60
+    assert ticks >= 30 && e.rivers.active() == 0
+    let trunk = 0u64
+    let coast = 0u64
+    for i in 0..e.rivers.river[19].to_u64() {
+        let at = 32 + i * 8
+        let slot = cell_at(e.rivers.river[at].round(), e.rivers.river[at + 1].round())
+        assert e.rivers.river_owner[slot] == 1 && e.terrain_override[slot * 4 + 1] >= 6
+        if e.rivers.river[at + 7] != 0.0 { continue }
+        trunk += 1
+        if e.rivers.river[at] > 900.0 { assert e.rivers.river[at + 2] < 1.8 }
+        if e.rivers.river[at] < 90.0 && e.rivers.river[at + 2] > 3.0 { coast += 1 }
+    }
+    assert trunk > 1060 && coast > 40
+    let banks = [0u64; 3]
+    let pads = 0u64
+    let calm = 0u64
+    let trees = 0u64
+    let living = 0u64
+    for slot in 0..PLANT_COUNT {
+        if e.rivers.river_owner[slot] == 0 { continue }
+        let h = slot_habitat(e.terrain_override, slot)
+        let alive = e.garden_buf[slot * 16 + 15] != 0
+        if alive { living += 1 }
+        if h[1] == 7 {
+            if h[0] > 2 || h[3] < 4 { assert !alive }
+            else { calm += 1; if alive { pads += 1 } }
+        }
+        if h[1] == 6 && alive {
+            let zone = if h[0] >= 5 { 2u64 } else if h[0] >= 2 { 1u64 } else { 0u64 }
+            banks[zone] += 1
+        }
+        if living_tree(e.garden_buf, slot) {
+            assert e.garden_buf[slot * 16 + 4] == 71 && dry_rooting(e.garden_buf, e.terrain_override, slot) && crowns_near(e.garden_buf, slot, 4) == 0
+            trees += 1
+        }
+    }
+    assert living == e.alive_plants
+    assert calm > 100 && pads * 100 >= calm * 6 && pads * 100 <= calm * 12
+    assert banks[0] > 10 && banks[1] > 10 && banks[2] > 10 && trees > 10
+    assert carve_spring(960.0, 240.0, mut e).len() == 16
+    assert e.rivers.active() == 0
+}
+
+test "eight concurrent springs share one bounded packet and the ninth waits for a free front" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    for i in 0..8u64 {
+        let y = (30 + 63 * i).to_f32()
+        let size = carve_spring(1010.0, y, mut e)
+        assert size.len() > 16 && e.rivers.active() == (i + 1).to_u32()
+    }
+    assert carve_spring(600.0, 150.0, mut e).len() == 16
+    assert e.rivers.active() == 8 && e.rivers.river_owner[150 * WORLD_W + 600] == 0
+    let merged = false
+    let ocean = false
+    for tick in 0..500u64 {
+        let size = e.step_river()
+        check_river_patch(e, size)
+        if tick == 7 {
+            for i in 0..8u64 { assert e.rivers.river[20 + i * FRONT_SIZE] > 1.0 }
+        }
+        if e.rivers.active() == 0 { break }
+    }
+    assert e.rivers.active() == 0
+    for i in 0..8u64 {
+        let base = 16 + i * FRONT_SIZE
+        if e.rivers.river[base + 3] < e.rivers.river[base + 7] { merged = true }
+    }
+    for y in 0..WORLD_H { if e.rivers.river_owner[y * WORLD_W] != 0 { ocean = true } }
+    assert merged && ocean
+    e.rivers.clear()
+    assert e.rivers.river[0] == 1.0 && e.rivers.river[2] == 0.0 && e.rivers.river_owner[30 * WORLD_W + 1010] == 0
+}
+
+test "a confluence leaves the older river intact and ends the incoming trunk before its delta" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    for source in [[512.0f32, 256.0], [790.0f32, 410.0]] {
+        assert carve_spring(source[0], source[1], mut e).len() > 16
+        let original = e.rivers.river[19]
+        for _ in 0..100 {
+            if e.rivers.active() == 0 { break }
+            let _ = e.step_river()
+        }
+        assert e.rivers.active() == 0
+        if source[0] == 512.0 { assert e.rivers.river[19] == original }
+        else {
+            assert e.rivers.river[19] < e.rivers.river[23] && e.rivers.river[19] < original
+            let join = 32 + 8 * e.rivers.river[19].to_u64()
+            assert e.rivers.river_owner[cell_at(e.rivers.river[join].round(), e.rivers.river[join + 1].round())] == 1
+        }
+    }
+    assert e.rivers.river_owner[490 * WORLD_W] == 1 && e.rivers.river_owner[410 * WORLD_W + 790] == 2
+}
+
+test "tree rooting rejects each diagonal and axial neighbour and river arrival topples the wet crown" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let slot = 250 * WORLD_W + 900
+    for dir in 0..8u8 {
+        let other = d8(slot, dir)
+        e.garden_buf[other * 16 + 1] = 7
+        assert !dry_rooting(e.garden_buf, e.terrain_override, slot)
+        e.garden_buf[other * 16 + 1] = 0
+    }
+    assert dry_rooting(e.garden_buf, e.terrain_override, slot)
+    let tree = slot + WORLD_W + 2
+    e.garden_buf[tree * 16 + 4] = 67
+    e.garden_buf[tree * 16 + 15] = 1
+    e.alive_plants = 1
+    e.pollen_buf[tree * 2] = 321
+    e.pollen_buf[tree * 2 + 1] = 123
+    e.parentage_buf[tree] = 222
+    assert carve_spring(900.0, 250.0, mut e).len() > 16
+    assert e.garden_buf[tree * 16 + 15] == 0 && e.garden_buf[tree * 16 + 1] != 7
+    assert e.pollen_buf[tree * 2] == 0 && e.pollen_buf[tree * 2 + 1] == 0
+    assert e.parentage_buf[tree] == 0 && e.alive_plants == 0
+}
+
+test "chunk decode separates rapid, alpine, lily, emergent and elevated bank guilds" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    let plants = [0u64; 7]
+    let guilds: Vec<Vec<u8>> = [[89, 90, 61, 46, 79, 63], [46, 79, 76, 77, 37, 23, 19, 25],
+        [37, 84, 94, 23, 92, 80, 81, 90, 79, 87]]
+    let zones = [[2u8, 7, 4, 3], [3u8, 7, 4, 6], [1u8, 7, 4, 6], [0u8, 6, 4, 6],
+        [3u8, 6, 4, 6], [7u8, 6, 4, 6], [3u8, 5, 4, 5]]
+    for zone in 0..zones.len() {
+        for x in 0..WORLD_W {
+            for k in 0..4u64 { e.terrain_override[(zone * WORLD_W + x) * 4 + k] = zones[zone][k] }
+        }
+    }
+    let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: 42 }
+    let _ = decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, 0, mut e.garden_buf.slice_mut(0, 7168 * 16))
+    for slot in 0..7168u64 {
+        let zone = slot / WORLD_W
+        let at = slot * 16
+        if e.garden_buf[at + 15] == 0 { continue }
+        let token = e.garden_buf[at + 4]
+        if zone == 2 { assert token == 88 || token == 120 }
+        if zone >= 3 && zone <= 5 { assert guilds[zone - 3].contains(token) }
+        if zone != 6 || token == 71 { plants[zone] += 1 }
+    }
+    assert plants[0] == 0 && plants[1] == 0
+    assert plants[2] >= 62 && plants[2] <= 122 && plants[3] >= 500 && plants[3] <= 630
+    assert plants[4] == 1024 && plants[5] == 1024
+    assert plants[6] >= 280 && plants[6] <= 410
 }
