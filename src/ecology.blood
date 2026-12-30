@@ -97,22 +97,27 @@ fn GardenEngine.update_habitat(mut e: GardenEngine, slot: u64) {
     for k in 0..4u64 { e.habitat_buf[slot * 4 + k] = e.garden_buf[slot * 16 + k] }
 }
 
-@derive(Copy)
 struct Conditions {
     climate_shift_c: f32, canopy_shade: u64, generation: u8, drift_seed: u64,
     enforce_masks: bool = true, bare_if_illegal: bool = false,
+    pools: DecodePools = DecodePools.new(),
+}
+
+// The local index bounds every backward offset, even for chunks that start mid-row.
+priv fn genus_neighbours(chunk: [u8], i: u64, x: u64) -> [u8; 6] {
+    let tokens = [0u8; 6]
+    if x > 0 && i >= 1 { tokens[0] = chunk[(i - 1) * 16 + 4] }
+    if i >= WORLD_W { tokens[1] = chunk[(i - WORLD_W) * 16 + 4] }
+    if x > 0 && i > WORLD_W { tokens[2] = chunk[(i - WORLD_W - 1) * 16 + 4] }
+    if x + 1 < WORLD_W && i >= WORLD_W - 1 { tokens[3] = chunk[(i - (WORLD_W - 1)) * 16 + 4] }
+    if x >= 2 && i >= 2 { tokens[4] = chunk[(i - 2) * 16 + 4] }
+    if i >= 2 * WORLD_W { tokens[5] = chunk[(i - 2 * WORLD_W) * 16 + 4] }
+    tokens
 }
 
 fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
                 first_slot: u64, mut chunk: [u8]) -> u64 {
     let decoder = Decoder.new(layout, weights)
-    let land = land_genera()
-    let species = flora_species()
-    let banks = Vec.with_capacity<Vec<u64>>(512)
-    let alder = [RIVER_TREE]
-    for i in 0..512u64 {
-        banks.push(wet_pool(species, [(i / 64).to_u8(), 6, (i / 8 % 8).to_u8(), (i % 8).to_u8()]))
-    }
     let legal_count = 0u64
     for local_i in 0..chunk.len() / 16 {
         let slot = first_slot + local_i
@@ -123,11 +128,12 @@ fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, ove
         let u_genus = spatial_genus_u(x, y, c.drift_seed, 0.72)
         let slot_rng = Rng.new(flora_hash(x, y, c.drift_seed))
         let at = local_i * 16
-        let key = habitat[0].to_u64() * 64 + habitat[2].to_u64() * 8 + habitat[3].to_u64()
-        let pool = if wet_bank(habitat, overrides[slot * 4] != 255) { banks[key][..] }
-            else if water { AQUATIC[..] } else if riverside_candidate(overrides, slot) { alder[..] } else { land[..] }
+        let pool = c.pools.at(habitat, overrides, slot, c.enforce_masks)
+        let neighbours: Option<[u8; 6]> = if c.enforce_masks && !water && pool.len() >= 2 {
+            .Some(genus_neighbours(chunk, local_i, x))
+        } else { .None }
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u_genus, mut slot_rng,
-            c.enforce_masks, c.generation, mut chunk[at..at + 16], .Some(pool))
+            c.enforce_masks, c.generation, mut chunk[at..at + 16], .Some(pool), neighbours)
         if water && open_water(habitat, x, y, overrides[slot * 4] != 255) { chunk[at + 15] = 0 }
         if legal {
             legal_count += 1

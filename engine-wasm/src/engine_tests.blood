@@ -67,7 +67,7 @@ test "packed training rows contain legal traits in every selection mode" {
     }
 }
 
-test "worker boundaries preserve slot seeds and write local records" {
+test "worker boundaries reset masked neighbours and preserve unmasked slot seeds" {
     let masks = [0u16; 1120]
     let weights = Vec.filled<f32>(7456, 0.0)
     let terrain = [3u8; 32]
@@ -76,7 +76,53 @@ test "worker boundaries preserve slot seeds and write local records" {
     eng_init_masks(mut masks)
     assert eng_decode_chunk(weights, masks, terrain, 0, 8, 0.0, 0, 3, 42, 1, 0, mut whole) == 8
     assert eng_decode_chunk(weights, masks, terrain, 4, 4, 0.0, 0, 3, 42, 1, 0, mut part) == 4
+    assert part[4] != whole[68]
+    assert eng_decode_chunk(weights, masks, terrain, 0, 8, 0.0, 0, 3, 42, 0, 0, mut whole) == 8
+    assert eng_decode_chunk(weights, masks, terrain, 4, 4, 0.0, 0, 3, 42, 0, 0, mut part) == 4
     for i in 0..64u64 { assert part[i] == whole[i + 64] }
+}
+
+@timeout(ms: 120000)
+test "trained mid-elevation chunk preserves habitat and genus diversity" {
+    let weights = Vec.filled<f32>(7456, 0.0)
+    let m = Vec.filled<f32>(weights.len(), 0.0)
+    let v = Vec.filled<f32>(weights.len(), 0.0)
+    let docs = Vec.filled<u8>(44000 * 15, 0)
+    let masks = build_genus_masks()
+    let terrain = Vec.filled<u8>(PLANT_COUNT * 4, 255)
+    eng_init_weights(MODEL_SEED.to_u32(), mut weights, mut m, mut v)
+    assert eng_gen_corpus(MODEL_SEED.to_u32(), 44000, 0, mut docs) == 44000
+    let _ = eng_train_steps(docs, 44000, 0, 20000, 20000, mut weights, mut m, mut v)
+    let start = 228 * WORLD_W + 396
+    let count = 23 * WORLD_W + 32
+    let chunk = Vec.filled<u8>(count * 16, 0)
+    let _ = eng_decode_chunk(weights, masks, terrain, start.to_u32(), count.to_u32(), 0.0, 0, 1,
+        DRIFT_SEED.to_u32(), 1, 0, mut chunk)
+    let species = flora_species()
+    let counts = Vec.filled<u64>(NUM_GENERA, 0)
+    let legal = 0u64
+    let distinct = 0u64
+    let peak = 0u64
+    for y in 0..24u64 {
+        for x in 0..32u64 {
+            let at = (y * WORLD_W + x) * 16
+            let habitat = transect_habitat(396 + x, 228 + y, 0.0, 0)
+            let genus = chunk[at + 4].to_u64() - GENUS_OFFSET
+            assert chunk[at + 15] == 1 && land_genus(genus)
+            for sp in species {
+                if sp.genus_id == genus && matches_habitat(sp, habitat) { legal += 1; break }
+            }
+            for k in 0..NUM_TRAITS {
+                assert permits_trait(masks[genus * NUM_TRAITS + k], chunk[at + 5 + k].to_u64())
+            }
+            if counts[genus] == 0 { distinct += 1 }
+            counts[genus] += 1
+            peak = std.num.max(peak, counts[genus])
+        }
+    }
+    assert peak * 2 <= 32 * 24
+    assert distinct >= 6
+    assert legal == 32 * 24
 }
 
 test "fire sends heat and steam in separate BGFR cells" {

@@ -282,6 +282,42 @@ test "ecology growth learns legal plants across checkpoints and finishes fully m
     assert trees > 0 && alive == e.alive_plants && alive < PLANT_COUNT
 }
 
+@timeout(ms: 120000)
+test "trained mid-elevation chunk preserves habitat and genus diversity" {
+    let e = GardenEngine.new(.Balanced, MODEL_SEED)
+    e.train(TRAIN_STEPS)
+    let c = Conditions { climate_shift_c: 0.0, canopy_shade: 0, generation: 1, drift_seed: DRIFT_SEED }
+    let start = 228 * WORLD_W + 396
+    let count = 23 * WORLD_W + 32
+    let chunk = Vec.filled<u8>(count * 16, 0)
+    assert decode_range(e.layout, e.weights, e.masks, c, e.terrain_override, start, mut chunk) == count
+    let species = flora_species()
+    let counts = Vec.filled<u64>(NUM_GENERA, 0)
+    let legal = 0u64
+    let distinct = 0u64
+    let peak = 0u64
+    for y in 0..24u64 {
+        for x in 0..32u64 {
+            let at = (y * WORLD_W + x) * 16
+            let habitat = transect_habitat(396 + x, 228 + y, 0.0, 0)
+            let genus = chunk[at + 4].to_u64() - GENUS_OFFSET
+            assert chunk[at + 15] == 1 && land_genus(genus)
+            for sp in species {
+                if sp.genus_id == genus && matches_habitat(sp, habitat) { legal += 1; break }
+            }
+            for k in 0..NUM_TRAITS {
+                assert permits_trait(e.masks[genus * NUM_TRAITS + k], chunk[at + 5 + k].to_u64())
+            }
+            if counts[genus] == 0 { distinct += 1 }
+            counts[genus] += 1
+            peak = std.num.max(peak, counts[genus])
+        }
+    }
+    assert peak * 2 <= 32 * 24
+    assert distinct >= 6
+    assert legal == 32 * 24
+}
+
 test "ecology parallel decode matches sequential records across a chunk boundary" {
     let model = GardenEngine.new(.Balanced, MODEL_SEED)
     let conditions = Conditions { climate_shift_c: -0.5, canopy_shade: 2, generation: 17, drift_seed: 901 }
@@ -289,11 +325,13 @@ test "ecology parallel decode matches sequential records across a chunk boundary
     provide { std.tasks.PoolTasks } {
         decode_chunks(model.layout, model.weights, model.masks, conditions, model.terrain_override, mut bytes)
     }
-    let sequential = Vec.filled<u8>(6 * 16, 0)
-    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override, CHUNK_PLANTS - 3, mut sequential)
-    for i in 0..sequential.len() {
-        assert bytes[(CHUNK_PLANTS - 3) * 16 + i] == sequential[i]
-    }
+    let sequential = Vec.filled<u8>(bytes.len(), 0)
+    let boundary = CHUNK_PLANTS * 16
+    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
+        0, mut sequential.slice_mut(0, boundary))
+    decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
+        CHUNK_PLANTS, mut sequential.slice_mut(boundary, bytes.len()))
+    assert bytes == sequential
     assert bytes[1023 * 16 + 15] == 17
 }
 

@@ -798,8 +798,26 @@ pub fn Decoder.sample_masked_u(m: Decoder, mut logits: Logits, inv_t: f32, u: f3
     last
 }
 
+// Accumulate repeated genera before the softmax temperature scales their logits.
+priv fn Logits.janzen_connell(mut logits: Logits, neighbours: [u8; 6]) {
+    let tokens = neighbours
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token == 0 { continue }
+        let penalty = 0.0f32
+        for j in i..tokens.len() {
+            if tokens[j] == token {
+                penalty += if j < 4 { 1.25 } else { 0.55 }
+                tokens[j] = 0
+            }
+        }
+        logits.vals[token.to_u64()] -= penalty.min(3.0)
+    }
+}
+
 pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], inv_t: f32,
-    u_genus: f32, mut rng: Rng, enforce_masks: bool, generation: u8, mut out16: [u8], allowed_genera: Option<[u64]> = .None) -> bool
+    u_genus: f32, mut rng: Rng, enforce_masks: bool, generation: u8, mut out16: [u8],
+    allowed_genera: Option<[u64]> = .None, neighbours: Option<[u8; 6]> = .None) -> bool
     requires m.vocab == VOCAB_SIZE && masks.len() >= NUM_GENERA * NUM_TRAITS && out16.len() >= 16 {
     let logits = Logits {}
     let prev = BOS
@@ -812,6 +830,7 @@ pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], in
     // Position 4 consumes the last habitat symbol and predicts the genus.
     m.forward_strips(prev, FORCED_PREFIX, GENUS_OFFSET / 4, BOS / 4, mut logits)
     let genus = if allowed_genera is .Some(genera) {
+        if neighbours is .Some(tokens) { logits.janzen_connell(tokens) }
         let allowed = Logits {}
         for i in 0..genera.len() { allowed.vals[i] = logits.vals[GENUS_OFFSET + genera[i]] }
         GENUS_OFFSET + genera[m.sample_masked_u(mut allowed, inv_t, u_genus, 0, genera.len(), 0, false)]

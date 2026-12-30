@@ -78,18 +78,24 @@ pub fn eng_train_steps(corpus: [u8], num_docs: u32, start_step: u32, num_steps: 
     loss
 }
 
+// The local index bounds every backward offset, even for chunks that start mid-row.
+priv fn genus_neighbours(chunk: [u8], i: u64, x: u64) -> [u8; 6] {
+    let tokens = [0u8; 6]
+    if x > 0 && i >= 1 { tokens[0] = chunk[(i - 1) * 16 + 4] }
+    if i >= WORLD_W { tokens[1] = chunk[(i - WORLD_W) * 16 + 4] }
+    if x > 0 && i > WORLD_W { tokens[2] = chunk[(i - WORLD_W - 1) * 16 + 4] }
+    if x + 1 < WORLD_W && i >= WORLD_W - 1 { tokens[3] = chunk[(i - (WORLD_W - 1)) * 16 + 4] }
+    if x >= 2 && i >= 2 { tokens[4] = chunk[(i - 2) * 16 + 4] }
+    if i >= 2 * WORLD_W { tokens[5] = chunk[(i - 2 * WORLD_W) * 16 + 4] }
+    tokens
+}
+
 @export("eng_decode_chunk")
 pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32, count: u32,
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
-    let land = land_genera()
-    let species = flora_species()
-    let banks = Vec.with_capacity<Vec<u64>>(512)
-    let alder = [RIVER_TREE]
-    for i in 0..512u64 {
-        banks.push(wet_pool(species, [(i / 64).to_u8(), 6, (i / 8 % 8).to_u8(), (i % 8).to_u8()]))
-    }
+    let pools = DecodePools.new()
     let alive = 0u32
     for i in 0..count.to_u64() {
         let slot = start_slot.to_u64() + i
@@ -100,11 +106,12 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
         let u = spatial_genus_u(x, y, drift_seed.to_u64(), 0.72)
         let rng = Rng.new(flora_hash(x, y, drift_seed.to_u64()))
         let at = i * 16
-        let key = habitat[0].to_u64() * 64 + habitat[2].to_u64() * 8 + habitat[3].to_u64()
-        let pool = if wet_bank(habitat, overrides[slot * 4] != 255) { banks[key][..] }
-            else if water { AQUATIC[..] } else if riverside_candidate(overrides, slot) { alder[..] } else { land[..] }
+        let pool = pools.at(habitat, overrides, slot, enforce_masks != 0)
+        let neighbours: Option<[u8; 6]> = if enforce_masks != 0 && !water && pool.len() >= 2 {
+            .Some(genus_neighbours(out_garden, i, x))
+        } else { .None }
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, enforce_masks != 0,
-            generation.to_u8(), mut out_garden[at..at + 16], .Some(pool))
+            generation.to_u8(), mut out_garden[at..at + 16], .Some(pool), neighbours)
         if (water && open_water(habitat, x, y, overrides[slot * 4] != 255)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
         if out_garden[at + 15] != 0 { alive += 1 }
     }

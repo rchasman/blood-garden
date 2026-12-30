@@ -1,7 +1,7 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const url = new URL('./blood_engine.wasm?v=12', import.meta.url);
+  const url = new URL('./blood_engine.wasm?v=13', import.meta.url);
   if (url.protocol === 'file:') url.search = '';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);

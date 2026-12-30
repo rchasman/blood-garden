@@ -25,10 +25,34 @@ fn land_genus(genus: u64) -> bool {
     genus != 30 && genus != 45 && genus != 73 && genus != 74
 }
 
-fn land_genera() -> Vec<u64> {
-    let pool = Vec.with_capacity<u64>(NUM_GENERA)
-    for genus in 0..NUM_GENERA { if land_genus(genus) { pool.push(genus) } }
-    pool
+struct DecodePools {
+    land: Vec<u64>,
+    habitats: Vec<Vec<u64>>,
+    aquatic: [u64; 2] = AQUATIC,
+    alder: [u64; 1] = [RIVER_TREE]
+}
+
+fn DecodePools.new() -> DecodePools {
+    let species = flora_species()
+    let land = Vec.with_capacity<u64>(NUM_GENERA)
+    for genus in 0..NUM_GENERA { if land_genus(genus) { land.push(genus) } }
+    let habitats = Vec.with_capacity<Vec<u64>>(3584)
+    for i in 0..3584u64 {
+        let h = [(i / 64 % 8).to_u8(), (i / 512).to_u8(), (i / 8 % 8).to_u8(), (i % 8).to_u8()]
+        habitats.push(site_genera(species, h, [0, 3]))
+    }
+    DecodePools { land, habitats }
+}
+
+fn DecodePools.at(p: DecodePools, h: [u8; 4], overrides: [u8], slot: u64, masked: bool) -> [u64] {
+    if !wet_bank(h, overrides[slot * 4] != 255) {
+        if is_water_habitat(h) { return p.aquatic[..] }
+        if riverside_candidate(overrides, slot) { return p.alder[..] }
+        if !masked { return p.land[..] }
+    }
+    let key = h[1].to_u64() * 512 + h[0].to_u64() * 64 + h[2].to_u64() * 8 + h[3].to_u64()
+    if p.habitats[key].is_empty() { return p.land[..] }
+    p.habitats[key][..]
 }
 
 fn wet_pool(species: [SpeciesSpec], h: [u8; 4]) -> Vec<u64> {
