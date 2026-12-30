@@ -35,7 +35,10 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   wasm.bg_set_uploading(...state, 1);
   wasm.bg_set_uploading(...state, 0);
   wasm.bg_play_wave(...state, 200, 0.01, 1);
-  expect(wasm.bg_tick(...state, 1 / 60, 1, frame, 304, placement, 4, event, 25) & 12).toBe(12);
+  wasm.bg_set_turnover(...state, 3);
+  expect(wasm.bg_tick(...state, 0.005, 1, frame, 304, placement, 4, event, 25) & 12).toBe(4);
+  expect(words(frame + 272, 1)[0]).toBe(3);
+  expect(wasm.bg_tick(...state, 1 / 60, 1, frame, 304, placement, 4, event, 25) & 8).toBe(8);
   expect(words(frame + 276, 1)[0]).toBe(200);
   expect(new Float32Array(wasm.memory.buffer, placement, 4)[2]).toBe(1);
 
@@ -93,6 +96,9 @@ test('garden entry point loads the import-free Blood client and its WebGPU shade
   expect(wasm.bg_parse_patch(patch, 36, slots, 1, pioneer, 16, summaryOut, 3)).toBe(1);
   expect(words(slots, 1)[0]).toBe(33);
   expect([...words(summaryOut, 3)]).toEqual([1, 15, 1]);
+  expect(wasm.bg_apply_patch_flags(slots, 1, 1, 1, fire, 524288, summaryOut, 2)).toBe(1);
+  expect(words(fire, 34)[33]).toBe(0x06000000);
+  expect([...words(summaryOut, 2)]).toEqual([33, 33]);
   const text = length => new TextDecoder().decode(bytes(html, length));
   const line = text(wasm.bg_format_tape_line(pioneer, 16, html, 96));
   expect(line).toMatch(/^.{15} · Leucanthemum vulgare$/);
@@ -449,7 +455,9 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
     const landscapeBytes = plants.length*16*16*4;
     const sceneBytes = (scenes.length*3+overviewSteps.length*2+2)*screenBytes;
     const patchBytes = 6*buffers[1].size;
-    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+habitats.length*stripBytes+112*4+patchBytes+32,
+    const censusBytes = 112*4*4; // Guild flags, area, ivory count and maximum ink.
+    const transitionBytes = 9*16+8;
+    const stage = device.createBuffer({ size: sampleBytes+8*buffers[3].size+buffers[14].size+landscapeBytes+sceneBytes+habitats.length*stripBytes+censusBytes+transitionBytes+patchBytes+32,
       usage: B.MAP_READ | B.COPY_DST });
     let offset = 0;
     function capture(index, size = buffers[index].size) {
@@ -536,6 +544,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
     // An older checkpoint can remain live past the herb lifespan. A local replacement is explicit.
     const state = new Uint32Array(512);
     const age = new Float32Array(state.buffer);
+    const previous = genomes.slice();
     for (const i of plants.keys()) {
       age[i*4] = 90;
       age[i*4+1] = 1;
@@ -543,8 +552,25 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
       genomes[i*16+1]++;
       genomes[i*16+15]++;
     }
+    f[67] = 1;
+    frame[68] = 3;
+    write(0,frame);
+    write(2,genomes);
+    write(3,state);
+    cull(1);
+    const refined = capture(1,32), refinedState = capture(3,32);
+    frame[68] = 1;
+    write(0,frame);
+    write(2,previous.subarray(0,32));
+    cull(1);
+    const climate = capture(3,16);
+    write(2,new Uint32Array(4));
+    write(14,new Uint32Array([0x06000000,0x06000000]));
+    cull(1);
+    const flooded = capture(1,32), washed = capture(3,32), consumed = capture(14,8);
     frame[68] = 0;
     write(0,frame);
+    write(1,previous);
     write(2,genomes);
     write(3,state);
     cull(1);
@@ -621,18 +647,52 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
       resolve(160,8);
       return capture(13,stripBytes);
     });
+    // Rung six fits 32 plates per atlas row. Count only plant hits, under fixed daylight.
+    const audit = pass(sources.resolve_dither + `
+      @group(0) @binding(17) var<storage, read_write> counts: array<atomic<u32>>;
+      @compute @workgroup_size(8,8)
+      fn audit(@builtin(global_invocation_id) id: vec3u) {
+        let v = views[id.z];
+        let d = vec2i(id.xy);
+        if samplePlant(id.z,v,d).ink==0u { return; }
+        let ink = plantInk(v.origin+d,id.z,0u,Light(1.,0.));
+        atomicAdd(&counts[id.z*3u],1u);
+        atomicAdd(&counts[id.z*3u+1u],u32(ink==12u));
+        atomicMax(&counts[id.z*3u+2u],ink);
+      }`, 'audit', [0,1,2,4,9,10,11,12,14,16,17]);
+    frame.fill(0);
+    frame[8] = 6;
+    frame[10] = 0xffffffff;
+    frame[68] = 2;
+    frame[70] = 32;
+    f[3] = 8.9;
+    const census = [16,48,80,112].map(first => {
+      const count = Math.min(32,128-first);
+      const batch = new Uint8Array(128*16);
+      for (let i = 0; i < count; i++) batch.set([2,4,5,6,first+i,1,4,8,0,4,8,1,8,8,8,1],i*16);
+      write(2,batch);
+      f[2] = 1;
+      write(0,frame);
+      cull(1);
+      bake(256,count);
+      f[2] = 64;
+      write(0,frame);
+      write(17,new Uint32Array(count*3));
+      audit(40,40,count);
+      return capture(17,count*12);
+    });
     const scatter = pass(sources.splat_vis,'scatterPatch',[1,17,18,19,20,21]);
-    const scattered = (clear, published, uploading) => {
-      write(19,new Uint32Array([2,clear,published,uploading]));
+    const scattered = (published, uploading) => {
+      write(19,new Uint32Array([2,0,published,uploading]));
       scatter(1);
       return [capture(1),capture(20),capture(21)];
     };
     write(1,new Uint32Array(512).fill(1));
     write(17,new Uint32Array([127,3,4]));
     write(18,new Uint32Array([2,3,4,5,6,7,8,9,10,11,12,13]));
-    const breed = scattered(0,1,0);
+    const breed = scattered(1,0);
     write(18,new Uint32Array([14,15,16,17,18,19,20,21]));
-    const spring = scattered(1,0,1);
+    const spring = scattered(0,1);
     await stage.mapAsync(GPUMapMode.READ);
     const readback = stage.getMappedRange().slice(0);
     stage.destroy();
@@ -649,8 +709,7 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
     assert.deepEqual(breed[2](),patched);
     patched.set([14,15,16,17],127*4);
     patched.set([18,19,20,21],3*4);
-    active.fill(0,127*4).fill(0,3*4,4*4);
-    assert.deepEqual(spring[0](),active);
+    assert.deepEqual(spring[0](),active,'cull consumes the scour cause after upload');
     assert.deepEqual(spring[1](),patched);
     assert.deepEqual(spring[2](),patched);
     for (const [i, read] of floors.entries()) {
@@ -719,6 +778,12 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
       [49,50,51,79,89,90],[76,77,78],[80,81,82],[88,120],[83,84,85,86,87,117]];
     for (const [genus,packed] of guilds().entries()) {
       const token = genus+16;
+      const start = genus%32*3;
+      const [area,ivory,maxInk] = census[genus >> 5]().subarray(start,start+3);
+      assert(area >= 16, `genus ${token}: only ${area} pixels`);
+      assert(maxInk < 32, `genus ${token}: off-palette ink ${maxInk}`);
+      const limit = packed & 0x30 ? 0.35 : 0.70;
+      assert(ivory <= area*limit, `genus ${token}: ${ivory}/${area} ivory pixels exceeds ${limit*100}%`);
       const kind = groups.findIndex(group => group.includes(token))+1 || 10;
       const form = 16*Number(trees.includes(token))+32*Number(woody.includes(token) && !trees.includes(token));
       assert.equal(packed,kind | form,`guild and wood flags ${token}`);
@@ -775,6 +840,14 @@ async function checkWoodland(gpu, globals, sources, assert, wasm, checkTurf) {
       assert.equal(ash()[i*4+3],0,'ash clears the plant');
     }
     assert(mature[0].findIndex(Boolean) < mature[trees.length-1].findIndex(Boolean) - 32*128);
+    assert.deepEqual(refined(),new Uint32Array(genomes.buffer,0,8),'training replaces woody genomes');
+    assert.equal(refinedState()[3],513,'training revises the plate without wilt');
+    assert.equal(new Float32Array(refinedState().buffer,refinedState().byteOffset)[1],1,'training retains mature growth');
+    assert(climate()[3] & 2,'climate starts woody senescence');
+    assert.deepEqual(flooded().subarray(0,4),new Uint32Array(4),'scour clears a wilting tree immediately');
+    assert.deepEqual(flooded().subarray(4),new Uint32Array(previous.buffer,16,4),'scour replaces a tree with a shoot');
+    assert.deepEqual([...washed()],[0,0,0,513,0,0,0,769],'scour clears age, growth and wilt');
+    assert(!consumed().some(Boolean),'scour and landing flags consumed');
     assert.deepEqual(plants.map((_,i) => !!(aged()[i*4+3] & 2)),plants.map((_,i) => i >= woody.length));
     assert(woody.every((_,i) => landed()[i*4+3] & 2));
     assert(!fire().some(Boolean), 'landing flags consumed');

@@ -10,7 +10,7 @@ const message = (text, duration) => {
 };
 
 async function loadClient() {
-  const response = await fetch('/blood_client.wasm?v=9');
+  const response = await fetch('/blood_client.wasm?v=10');
   if (!response.ok) throw new Error(`Blood client: HTTP ${response.status}`);
   try {
     return (await WebAssembly.instantiateStreaming(response.clone())).instance.exports;
@@ -381,7 +381,8 @@ async function boot() {
     ready = false;
     cancel();
   }
-  const pace = () => wasm.bg_set_turnover(...state, ecology.querySelector('[value=snap]').checked ? 2 : 0);
+  const snap = ecology.querySelector('[value=snap]');
+  const pace = () => wasm.bg_set_turnover(...state, snap.checked ? 2 : 0);
   function cancel() {
     stream?.abort();
     upload?.reject(stream.signal.reason);
@@ -413,6 +414,10 @@ async function boot() {
       upload = { data, headers, id, offset: 0, resolve, reject };
     });
   }
+  function playWave(id) {
+    wasm.bg_wave_params(id, waveOut, 2);
+    wasm.bg_play_wave(...state, id, ...floats(waveOut, 2));
+  }
   function stageChunk() {
     const { data, headers, id, offset } = upload;
     const done = wasm.bg_chunk_step(offset, data.byteLength, chunkOut, 2);
@@ -429,11 +434,13 @@ async function boot() {
       sample.set(new Uint8Array(data, Math.floor(i * COUNT / 24) * 16, 16), i * 16);
     }
     tape(tapeScanBuf, sample.length);
-    if (id === undefined) upload.resolve();
-    else {
+    if (id === undefined) {
+      if (!snap.checked) playWave(total);
+      upload.resolve();
+    } else {
       message(id === 0 ? 'Step 0 · Bare soil' : '');
-      wasm.bg_wave_params(id, waveOut, 2);
-      wasm.bg_play_wave(...state, id, ...floats(waveOut, 2));
+      playWave(id);
+      wasm.bg_set_turnover(...state, 3);
       wave = { resolve: upload.resolve, reject: upload.reject };
     }
     upload = null;
@@ -514,17 +521,19 @@ async function boot() {
       dst[at + 3] = src[i * 4 + 3];
     }
   }
+  const pendingCauses = [];
   function publishPatch(count, headers, mode) {
     if (count > patchCapacity) throw new Error('Garden patch exceeds GPU capacity');
     if (mode !== undefined && wasm.bg_apply_patch_flags(patchSlots, count, count, mode, fireState, COUNT, dirtyOut, 2)) {
       uploadFire(...words(dirtyOut, 2));
+      pendingCauses.push(words(patchSlots, count).slice());
     }
     if (count) {
       if (upload) patchSource(upload.data, count);
       if (prefetched) patchSource(prefetched, count);
       write(patchSlotsGpu, patchSlots, count * 4);
       write(patchGenomesGpu, patchGenomes, count * 16);
-      device.queue.writeBuffer(scatterMeta, 0, new Uint32Array([count, Number(mode === 1), published, Number(!!upload)]));
+      device.queue.writeBuffer(scatterMeta, 0, new Uint32Array([count, 0, published, Number(!!upload)]));
       const encoder = device.createCommandEncoder();
       const { label, pipeline, groups } = passes.scatter;
       const pass = encoder.beginComputePass({ label });
@@ -808,6 +817,14 @@ async function boot() {
     const flags = wasm.bg_tick(...state, dt, time / 1000, frameOut, frameLen, placementOut, 4, eventOut, eventLen);
     updateElevation();
     draw(time);
+    // Mirror cull's one-shot flags so a later fire upload cannot replay an old patch.
+    if (!upload && pendingCauses.length) {
+      const fireWords = words(fireState, COUNT);
+      for (const batch of pendingCauses) {
+        for (const slot of batch) fireWords[slot] &= ~0x06000000;
+      }
+      pendingCauses.length = 0;
+    }
     if (flags & 8) {
       wave?.resolve();
       wave = null;

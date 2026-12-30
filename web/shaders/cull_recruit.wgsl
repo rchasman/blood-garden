@@ -52,7 +52,8 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
     if state.flags == 0u { state = PlantState(0., 0., hash(slot + 1u), 1u); }
     let changed = any(current.xyz != next.xyz) || ((current.w ^ next.w) & 0xffffffu) != 0u;
     let landed = (fireState[slot] & 0x02000000u)!=0u;
-    if landed && frame.uploading==0u { fireState[slot] &= ~0x02000000u; }
+    let scour = (fireState[slot] & 0x04000000u)!=0u;
+    if (landed || scour) && frame.uploading==0u { fireState[slot] &= ~0x06000000u; }
     let snap = frame.turnover == 2u && frame.uploading == 0u;
     if snap {
         if changed || (old==0u && generation!=0u) { state.flags += 256u; }
@@ -78,15 +79,31 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             }
             state.age += select(frame.dt * frame.mortalityRate,frame.growthDt,(state.flags & 2u)!=0u);
         }
-        let wave = frame.turnover == 1u;
-        let candidate = landed || wave || generation==0u || newer(generation,old);
+        let refine = frame.turnover == 3u;
+        let climate = frame.turnover == 1u;
+        let wave = refine || climate;
+        let candidate = landed || scour || wave || generation==0u || newer(generation,old);
         var due = frame.uploading==0u && candidate;
-        if due && wave && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
+        if due && wave && !landed && !scour && ((old==0u)!=(generation==0u) || (old!=0u && changed)) {
             let u = 0.60*valueNoise(vec2f(cell)/56.) + 0.25*valueNoise(vec2f(cell)/13.) + 0.15*dna01(slot,31u);
             due = frame.waveAge >= frame.waveSpan*u && (old==0u || frame.waveShare>=1. || dna01(slot,frame.waveId)<frame.waveShare);
         }
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
-        if (state.flags & 2u)!=0u {
+        let replace = due && old!=0u && (changed || generation==0u);
+        let wilting = (state.flags & 2u)!=0u;
+        if replace && (scour || (refine && !landed)) {
+            state.flags &= ~2u;
+            if scour && generation==0u {
+                activeGenomes[slot] = vec4u(0u);
+            } else {
+                activeGenomes[slot] = next;
+                state.flags += 256u;
+            }
+            state.age = 0.;
+            if scour || generation==0u || isCanopy(current)!=isCanopy(next) || isShrub(current)!=isShrub(next) {
+                state.growth = 0.;
+            }
+        } else if wilting {
             if state.age>=lifecycle(current).z && frame.uploading==0u {
                 activeGenomes[slot] = vec4u(0u);
                 state.flags &= ~2u;
@@ -99,18 +116,10 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.growth = 0.;
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
-        } else if due && old!=0u && (changed || generation==0u) {
-            if woody && wave && !landed && generation!=0u {
-                activeGenomes[slot] = next;
-                state.flags += 256u;
-                state.flags &= ~2u;
-                if isCanopy(current) != isCanopy(next) { state.growth = 0.; }
-                state.age = 0.;
-            } else if landed || (woody && (wave || generation==0u)) ||
-                      (!woody && state.growth>=0.85 && (wave || state.age>=lifespan)) {
-                state.flags |= 2u;
-                state.age = 0.;
-            }
+        } else if replace && (landed || climate || (woody && generation==0u) ||
+                              (!woody && state.growth>=0.85 && state.age>=lifespan)) {
+            state.flags |= 2u;
+            state.age = 0.;
         }
     }
     plantState[slot] = state;
