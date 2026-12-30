@@ -934,55 +934,160 @@ fn shrubFlower(g: vec4u, genus: u32, q: vec2f, seed: u32, h: Habit) -> u32 {
     }
     return 0u;
 }
+fn quadPt(a: vec2f, b: vec2f, c: vec2f, t: f32) -> vec2f {
+    let u = 1.-t;
+    return u*u*a + 2.*u*t*b + t*t*c;
+}
 fn bush(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
-    var count = 6u+h.dna%2u;
-    var height = 80.;
-    var spread = 38.;
-    var radius = vec2f(19.,17.);
+    let cane = genus==6u || genus==56u;
     let heath = genus==57u || genus==58u;
     let fynbos = genus==80u || genus==81u;
+    var height = 78.;
+    var spread = 42.;
+    var radius = vec2f(20.,17.);
     switch genus {
-        case 6u: { radius = vec2f(14.,11.); height = 73.; spread = 46.; }
-        case 56u: { height = 94.; radius = vec2f(20.,23.); }
-        case 57u: { count = 12u; height = 33.; spread = 48.; radius = vec2f(12.,11.); }
-        case 58u: { count = 10u; height = 56.; radius = vec2f(13.,16.); }
-        case 59u: { height = 65.; radius = vec2f(19.,13.); }
-        case 80u,81u: { count = 4u; radius = vec2f(16.,14.); }
-        case 89u: { radius = vec2f(24.,22.); height = 76.; }
-        case 96u: { spread = 31.; height = 88.; radius = vec2f(21.,24.); }
-        case 103u: { count = 5u; height = 86.; }
+        case 6u: { radius = vec2f(17.,14.); height = 74.; spread = 47.; }
+        case 56u: { height = 90.; spread = 43.; radius = vec2f(21.,19.); }
+        case 57u: { height = 36.; spread = 48.; radius = vec2f(14.,11.); }
+        case 58u: { height = 54.; spread = 44.; radius = vec2f(15.,14.); }
+        case 59u: { height = 66.; spread = 42.; radius = vec2f(20.,15.); }
+        case 80u,81u: { height = 76.; spread = 38.; radius = vec2f(17.,15.); }
+        case 89u: { height = 76.; spread = 42.; radius = vec2f(23.,20.); }
+        case 96u: { height = 86.; spread = 34.; radius = vec2f(21.,22.); }
+        case 103u: { height = 84.; spread = 39.; radius = vec2f(19.,17.); }
         default: {}
     }
     var c: Woodcut;
-    for (var i=0u; i<count; i++) {
-        let seed = hash(h.dna^i);
-        let j = jitter(h.dna,i);
-        let u = 2.*f32(i)/f32(count-1u)-1.;
-        let tip = vec2f(spread*u+4.*j.z,-height*(1.-0.35*u*u)+select(19.,9.,heath)*j.x);
-        var knee = tip*0.44+vec2f(16.*j.y,5.);
-        if genus==6u || genus==56u { knee = tip*vec2f(0.62,0.84)+vec2f(6.*j.z,-14.*abs(u)); }
-        if fynbos { knee.x += 17.*j.x; }
-        let sideTip = mix(knee,tip,0.57)+vec2f(15.*sign(j.z),-3.);
-        let pen = max(h.pen,select(1.35,2.3,fynbos || genus==59u));
-        bakeGate = 0.1-0.005*p.y;
-        if twig(p,vec2f(0.),knee,pen*1.45) || twig(p,knee,tip,pen) || twig(p,knee,sideTip,h.pen) {
-            c.wood = specimenInk(1u,3u,158.+79.*j.z+32.*sin(2.4*p.x+0.26*p.y));
+    let j0 = jitter(h.dna, 0u);
+    bakeGate = 0.08 - 0.005*p.y;
+    if heath {
+        // Sprawling creeping woody heath base with dense low foliage and upright floral spikes.
+        let count = select(6u, 8u, genus==57u);
+        let leftBase = bark(p, vec2f(0.,-2.), vec2f(-12.,-5.), vec2f(-26.,-9.), 2.6, 1.1, genus, h);
+        let rightBase = bark(p, vec2f(0.,-2.), vec2f(12.,-5.), vec2f(26.,-9.), 2.6, 1.1, genus, h);
+        if leftBase!=0u { c.wood = leftBase; }
+        if rightBase!=0u { c.wood = rightBase; }
+        for (var i=0u; i<count; i++) {
+            let seed = hash(h.dna^(i*17u+3u));
+            let j = jitter(h.dna, i+1u);
+            let u = 2.*f32(i)/f32(count-1u)-1.;
+            let start = vec2f(24.*u, -4.-5.*abs(u));
+            let tip = vec2f(spread*u+4.*j.z, -height*(1.-0.36*u*u)+8.*j.x);
+            let ctrl = mix(start, tip, 0.48) + vec2f(7.*u+5.*j.y, 4.);
+            bakeGate = 0.14 - 0.005*p.y;
+            let stem = bark(p, start, ctrl, tip, 1.45, 0.72, genus, h);
+            if stem!=0u { c.wood = stem; }
+            let q = p - tip;
+            if genus==57u && q.y>= -19. && q.y<=0. && abs(q.x)<h.pen { c.wood = specimenInk(1u,3u,177.); }
+            let mid = quadPt(start, ctrl, tip, 0.55);
+            bakeGate = 0.48 + 0.35*j.z;
+            let lowLeaf = leafCloud(p - mid, radius*vec2f(1.05, 0.9), seed, genus);
+            if lowLeaf!=0u { c.leaves = lowLeaf; }
+            let topLeaf = leafCloud(q - vec2f(0., 3.), radius, seed+51u, genus);
+            if topLeaf!=0u { c.leaves = topLeaf; }
+            if abs(q.x)<=32. && q.y>= -28. && q.y<=40. {
+                let flower = shrubFlower(g, genus, q, seed, h);
+                if flower!=0u { c.fruit = flower; }
+            }
         }
-        if genus==6u {
-            let local = p-mix(knee,tip,0.45);
-            if twig(local,vec2f(0.),vec2f(-u*5.,4.),h.pen) { c.wood = specimenInk(1u,3u,211.); }
+        return overWood(c);
+    }
+    if cane {
+        // Champagnat's Model (Rosa canina, Corylus): gnarled basal root crown -> 3-4 arching primary
+        // renewal canes -> acrotonic lateral floriferous shoots from each cane's bending zone.
+        let crown = bole(p, vec2f(2.*j0.x, -6.), vec2f(3.*j0.y, -13.), 3.8, 2.2, genus, h);
+        if crown!=0u { c.wood = crown; }
+        let count = 3u + (h.dna & 1u);
+        for (var i=0u; i<count; i++) {
+            let seed = hash(h.dna^(i*31u+7u));
+            let j = jitter(h.dna, i+1u);
+            let u = 2.*f32(i)/f32(count-1u)-1.;
+            let base = vec2f(3.5*u + 1.5*j.y, -6. - 4.*(1.-abs(u)));
+            let apexY = -height*(0.88 - 0.14*u*u) + 9.*j.x;
+            // Arching cane: rises steeply then droops outward under gravity.
+            let ctrl = vec2f(spread*0.42*u + 7.*j.y, apexY*1.12);
+            let tip = vec2f(spread*u + 5.*j.z, apexY*(0.66 + 0.16*abs(j.x)));
+            bakeGate = 0.12 - 0.005*p.y;
+            let o1 = bark(p, base, ctrl, tip, 2.15, 0.85, genus, h);
+            if o1!=0u { c.wood = o1; }
+            // Two acrotonic O2 lateral floriferous shoots rising from the cane's bending zone.
+            let bendA = quadPt(base, ctrl, tip, 0.44);
+            let bendB = quadPt(base, ctrl, tip, 0.72);
+            let dirA = select(-1., 1., (i & 1u)==0u);
+            let latA = bendA + vec2f(14.*u + 9.*dirA + 4.*j.z, -18. - 10.*abs(j.y));
+            let latCtrlA = mix(bendA, latA, 0.5) + vec2f(4.*dirA, -5.);
+            let latB = bendB + vec2f(11.*u - 6.*dirA + 4.*j.x, -11. - 8.*abs(j.z));
+            let latCtrlB = mix(bendB, latB, 0.5) + vec2f(4.*u, -4.);
+            let o2a = bark(p, bendA, latCtrlA, latA, 1.35, 0.65, genus, h);
+            let o2b = bark(p, bendB, latCtrlB, latB, 1.20, 0.62, genus, h);
+            if o2a!=0u { c.wood = o2a; }
+            if o2b!=0u { c.wood = o2b; }
+            if genus==6u {
+                let thornBase = quadPt(base, ctrl, tip, 0.34);
+                if twig(p-thornBase, vec2f(0.), vec2f(-u*4.5, 3.5), h.pen) { c.wood = specimenInk(1u,3u,211.); }
+            }
+            // Layered foliage clothing the lower arch, bending zone, and outer tips (billowing mound).
+            bakeGate = 0.42 + 0.4*j.z;
+            let lowL = leafCloud(p - bendA + vec2f(0., -3.), radius*vec2f(1.15, 1.0), seed, genus);
+            if lowL!=0u { c.leaves = lowL; }
+            let midL = leafCloud(p - latA, radius*vec2f(1.08, 1.05), seed+29u, genus);
+            if midL!=0u { c.leaves = midL; }
+            let outL = leafCloud(p - tip + vec2f(0., 2.), radius*vec2f(0.98, 0.92), seed+61u, genus);
+            if outL!=0u { c.leaves = outL; }
+            let hiL = leafCloud(p - latB, radius*vec2f(0.95, 0.90), seed+97u, genus);
+            if hiL!=0u { c.leaves = hiL; }
+            // Staggered terminal flowers/rosehips on the lateral and arched outer shoots.
+            let f1 = shrubFlower(g, genus, p - latA, seed, h);
+            if f1!=0u { c.fruit = f1; }
+            let f2 = shrubFlower(g, genus, p - tip, seed+43u, h);
+            if f2!=0u { c.fruit = f2; }
+            if (i+h.dna)%2u==0u {
+                let f3 = shrubFlower(g, genus, p - latB, seed+83u, h);
+                if f3!=0u { c.fruit = f3; }
+            }
         }
-        let q = p-tip;
-        if genus==57u && q.y>= -21. && q.y<=0. && abs(q.x)<h.pen { c.wood = specimenInk(1u,3u,177.); }
-        if abs(q.x)>34. || q.y< -28. || q.y>58. { continue; }
-        bakeGate = 0.5+j.z;
-        let base = leafCloud(p-sideTip,radius,seed,genus);
-        if base!=0u { c.leaves = base; }
-        let offset = select(4.,17.,fynbos);
-        let top = leafCloud(q-vec2f(0.,offset),radius,seed+51u,genus);
-        if top!=0u { c.leaves = top; }
-        let flower = shrubFlower(g,genus,q,seed,h);
-        if flower!=0u { c.fruit = flower; }
+        return overWood(c);
+    }
+    // Sympodial short-trunk woody shrubs (Rhododendron, Hydrangea, Camellia, Hibiscus, Protea, Banksia):
+    // single gnarled basal trunk -> 3 curved primary boughs -> 2 secondary twigs each under domed foliage.
+    let forkY = select(17.+5.*abs(j0.x), 22.+5.*abs(j0.x), fynbos || genus==96u);
+    let fork = vec2f(3.5*j0.y, -forkY);
+    let trunk = bole(p, vec2f(2.5*j0.x, -forkY*0.48), fork, select(4.4, 5.0, fynbos), 2.6, genus, h);
+    if trunk!=0u { c.wood = trunk; }
+    let primaryCount = 3u;
+    for (var i=0u; i<primaryCount; i++) {
+        let seed = hash(h.dna^(i*37u+11u));
+        let j = jitter(h.dna, i+2u);
+        let u = f32(i)-1.; // -1, 0, +1
+        let mid = vec2f(spread*0.56*u + 6.*j.y, -forkY - (height-forkY)*(0.50 - 0.08*u*u) + 5.*j.x);
+        let ctrl1 = mix(fork, mid, 0.52) + vec2f(7.*u + 5.*j.z, 3.);
+        bakeGate = 0.14 - 0.005*p.y;
+        let b1 = bark(p, fork, ctrl1, mid, 2.35, 1.35, genus, h);
+        if b1!=0u { c.wood = b1; }
+        // Mid-canopy foliage nestled around the primary fork so the bush looks full, not leggy.
+        bakeGate = 0.45 + 0.35*j.z;
+        let midLeaf = leafCloud(p - mid + vec2f(0., -4.), radius*vec2f(1.08, 0.96), seed+19u, genus);
+        if midLeaf!=0u { c.leaves = midLeaf; }
+        // Two secondary sympodial O2 forks per primary bough.
+        for (var k=0u; k<2u; k++) {
+            let s = select(-1., 1., k==1u);
+            let jk = jitter(seed, k+1u);
+            let tipX = clamp(mid.x + s*(14.+7.*abs(jk.x)) + 6.*u, -50., 50.);
+            let tipY = -height*(0.96 - 0.22*(tipX/52.)*(tipX/52.)) + 9.*jk.y;
+            let tip = vec2f(tipX, min(tipY, mid.y - 10.));
+            let ctrl2 = mix(mid, tip, 0.5) + vec2f(5.*s, -4.);
+            bakeGate = 0.20 - 0.005*p.y;
+            let b2 = bark(p, mid, ctrl2, tip, 1.35, 0.72, genus, h);
+            if b2!=0u { c.wood = b2; }
+            let q = p - tip;
+            if abs(q.x)>36. || q.y< -30. || q.y>54. { continue; }
+            bakeGate = 0.52 + 0.35*jk.z;
+            let offset = select(5., 15., fynbos);
+            let topLeaf = leafCloud(q - vec2f(0., offset), radius, seed+51u+k*31u, genus);
+            if topLeaf!=0u { c.leaves = topLeaf; }
+            let flower = shrubFlower(g, genus, q, seed+k*73u, h);
+            if flower!=0u { c.fruit = flower; }
+        }
     }
     return overWood(c);
 }

@@ -181,34 +181,47 @@ fn vitality(w: vec2f) -> f32 {
     return mix(mix(vitalityCell(c),vitalityCell(c+vec2i(1,0)),f.x),
                mix(vitalityCell(c+vec2i(0,1)),vitalityCell(c+vec2i(1,1)),f.x),f.y);
 }
-fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light) -> u32 {
+fn tuftLayer(w: vec2f, n: f32, salt: u32, density: f32, tallBias: f32, moss: bool, alpine: f32, light: Light) -> u32 {
     let cell = floor(w*n);
-    let seed = hash(u32(cell.x) ^ (u32(cell.y)*747796405u));
-    if dna01(seed,1u)>=density { return 0u; }
+    let seed = hash((u32(cell.x) ^ (u32(cell.y)*747796405u)) ^ salt);
+    let thresh = dna01(seed,1u);
+    if thresh>=density { return 0u; }
     let jitter = vec2f(dna01(seed,2u),dna01(seed,3u))-0.5;
     let lamped = light.lamp>0.2;
     let dim = light.sun<0.55 && !lamped;
     if moss {
-        let d = (fract(w*n)-0.5-0.38*jitter)*vec2f(3.,4.6);
-        let r = dot(d,d)+0.34*(valueNoise(w*n*5.)-0.5);
+        let d = (fract(w*n)-0.5-0.46*jitter)*vec2f(2.5,3.8);
+        let r = dot(d,d)+0.38*(valueNoise(w*n*4.5+vec2f(f32(salt & 31u)))-0.5);
         if r>1. { return 0u; }
-        return select(2u,11u,!dim && r>0.62+0.2*d.y);
+        return select(2u,11u,!dim && r>0.58+0.2*d.y);
     }
-    let root = vec2f(0.5,0.78)+jitter*vec2f(0.38,0.42);
+    let root = vec2f(0.5,0.82)+jitter*vec2f(0.52,0.34);
     let d = fract(w*n)-root;
-    let sprout = smoothstep(0.,0.18,density-dna01(seed,1u));
-    let height = (0.42+0.15*dna01(seed,4u))*(1.-0.26*alpine)*mix(0.45,1.,sprout);
+    let sprout = smoothstep(0.,0.22,density-thresh);
+    let height = (0.34+0.34*dna01(seed,4u))*tallBias*(1.-0.28*alpine)*mix(0.42,1.,sprout);
     let h = -d.y/height;
     if h<0. || h>1. { return 0u; }
-    let bend = smoothstep(0.24,1.,h)*turfWind((cell+root)/n)*0.20*(1.-alpine);
-    let x = d.x-bend-h*(dna01(seed,5u)-0.5)*0.15;
-    let spread = 0.23*h*(1.6-0.6*h);
-    let width = max(0.46*n/frame.pitch,0.078-0.042*h);
-    let sideHeight = 0.68+0.14*sign(x)*(dna01(seed,6u)-0.5);
-    if abs(x)>width && (h>sideHeight || abs(abs(x)-spread)>width) { return 0u; }
+    let bend = smoothstep(0.24,1.,h)*turfWind((cell+root)/n)*0.22*(1.-alpine);
+    let lean = (dna01(seed,5u)-0.5)*0.24;
+    let x = d.x-bend-h*lean;
+    let spread = (0.24+0.12*dna01(seed,8u))*h*(1.65-0.65*h);
+    let outerSpread = spread*1.68;
+    let width = max(0.46*n/frame.pitch,0.084-0.044*h);
+    let sideHeight = 0.64+0.20*sign(x)*(dna01(seed,6u)-0.5);
+    let outerHeight = 0.42+0.16*dna01(seed,9u);
+    let hitCenter = abs(x)<=width;
+    let hitMid = h<=sideHeight && abs(abs(x)-spread)<=width;
+    let hitOuter = (seed & 3u)!=0u && h<=outerHeight && abs(abs(x)-outerSpread)<=width;
+    if !hitCenter && !hitMid && !hitOuter { return 0u; }
     if dim { return 2u; }
-    let gleam = select(0.18,0.32,lamped);
-    return select(11u,10u,alpine==0. && h>0.84 && dna01(seed,7u)<gleam);
+    let gleam = select(0.14,0.28,lamped);
+    return select(11u,10u,alpine==0. && h>0.86 && dna01(seed,7u)<gleam);
+}
+fn tuftInk(w: vec2f, n: f32, density: f32, moss: bool, alpine: f32, light: Light) -> u32 {
+    let a = tuftLayer(w,n,0u,density,1.,moss,alpine,light);
+    if a!=0u { return a; }
+    // Horizontal half-cell staggered understory layer breaks square-grid regularity while locking root rows.
+    return tuftLayer(w+vec2f(0.51,0.)/n,n,0x9e3779b9u,density*0.78,0.74,moss,alpine,light);
 }
 fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u32 {
     if shoreline>=0.42 || g.elev>=5.8 { return 0u; }
@@ -217,15 +230,18 @@ fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u
     if alive<=0. || ash>=12. { return 0u; }
     let alpine = smoothstep(4.,5.8,g.elev);
     let bank = smoothstep(3.5,4.5,g.moist)*smoothstep(0.06,0.14,shoreline);
-    let patchNoise = valueNoise(w*0.83+vec2f(4.2,7.6));
-    let moss = smoothstep(0.25,0.35,g.cover)>patchNoise;
+    // Broad 7-cell rolling meadow drifts + finer 1.7-cell clump variation eliminate uniform wallpaper.
+    let broadDrift = valueNoise(w*0.13+vec2f(1.9,6.4));
+    let clumpNoise = valueNoise(w*0.57+vec2f(4.2,7.6));
+    let meadowPatch = smoothstep(0.16,0.86,0.62*broadDrift+0.38*clumpNoise);
+    let moss = smoothstep(0.25,0.35,g.cover)>clumpNoise;
     let density = alive*(1.-smoothstep(2.,12.,ash))*(1.-alpine)*(1.-smoothstep(0.34,0.42,shoreline))
-        *min(1.,0.42+0.46*patchNoise+0.16*bank);
+        *min(1.,0.12+0.84*meadowPatch+0.22*bank);
     let detail = smoothstep(5.,8.,frame.pitch);
     if stipple(q,351u)>=detail {
         let dash = vec2i(q.x,(q.y & 63) >> 1u);
-        let paired = stipple(dash,731u)<0.08*density;
-        if !paired && stipple(q,182u)>=0.075*density { return 0u; }
+        let paired = stipple(dash,731u)<0.15*density;
+        if !paired && stipple(q,182u)>=0.13*density { return 0u; }
         let dim = light.sun<0.55 && light.lamp<=0.2;
         return select(11u,2u,dim || (moss && !paired));
     }
