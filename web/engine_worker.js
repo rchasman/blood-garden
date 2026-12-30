@@ -1,7 +1,7 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const url = new URL('./blood_engine.wasm?v=13', import.meta.url);
+  const url = new URL('./blood_engine.wasm?v=14', import.meta.url);
   if (url.protocol === 'file:') url.search = '';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
@@ -48,7 +48,7 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
   const corpus = alloc(DOCS * 15), fireBuf = alloc(SLOTS * 5), garden = alloc(SLOTS * 16);
   const localWeights = alloc(7456, Float32Array);
   const localM = alloc(7456, Float32Array), localV = alloc(7456, Float32Array);
-  const localDocs = 16000, localSteps = 8000, localCorpus = alloc(localDocs * 15);
+  const localDocs = 16000, localSteps = 3200, localCorpus = alloc(localDocs * 15);
   const groundField = alloc(SLOTS * 4), pollenBuf = alloc(SLOTS * 2, Uint32Array);
   const parentageBuf = alloc(SLOTS, Uint32Array), faunaBuf = alloc(4096 * 8, Float32Array);
   const seedsBuf = alloc(4096 * 8, Float32Array);
@@ -132,7 +132,10 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
       case 7: return reply({ parentage: words(parentageBuf)[a], ground: words([groundField[0], SLOTS])[a] });
       case 8: {
         const length = wasm.eng_breed_corpus(...garden, x, y, z, a, localDocs, ...localCorpus, ...focusOut);
-        wasm.eng_init_weights(a, ...localWeights, ...localM, ...localV);
+        // Fine-tune an isolated copy of the valley. Adam moments belong to this patch only.
+        new Float32Array(wasm.memory.buffer, ...localWeights).set(model());
+        new Float32Array(wasm.memory.buffer, ...localM).fill(0);
+        new Float32Array(wasm.memory.buffer, ...localV).fill(0);
         wasm.eng_train_steps(...localCorpus, localDocs, 0, localSteps, localSteps, ...localWeights, ...localM, ...localV);
         const size = wasm.eng_breed_patch(x, y, z, b, a, ...localWeights, ...masks, ...overrides,
           ...groundField, ...fireBuf, ...pollenBuf, ...parentageBuf, ...seedsBuf, ...garden, ...packetOut, ecoStats[0], 3);
