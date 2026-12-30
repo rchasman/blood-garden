@@ -251,6 +251,16 @@ fn turfInk(w: vec2f, q: vec2i, g: GroundCell, shoreline: f32, light: Light) -> u
     let fine = stipple(q,927u)<smoothstep(0.,1.,fract(octave));
     return tuftInk(w,select(n,2.*n,fine),density,moss,alpine,light);
 }
+fn flowNoise(w: vec2f, flow: vec2f) -> f32 {
+    let a = fract(frame.time * 0.9);
+    let b = fract(a + 0.5);
+    let zoom = clamp(8. / frame.pitch, 1., 6.);
+    let scale = vec2f(2.4, 4.8) / zoom;
+    // Reset each drifting layer only while the other has full weight.
+    let first = valueNoise((w - flow * (a - 0.5)) * scale);
+    let second = valueNoise((w - flow * (b - 0.5)) * scale + vec2f(17.3, 9.1));
+    return mix(first, second, abs(2. * a - 1.));
+}
 fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let w = worldAt(p);
     if studio() || !inGarden(w) { return 0u; }
@@ -261,14 +271,17 @@ fn litGround(p: vec2i, light: Light, grain: f32) -> u32 {
     let shoreline = g.water + (micro - 0.5) * 0.18;
     if shoreline > 0.50 {
         let speed = length(g.flow);
-        var ripple = sin(dot(w, vec2f(1.7, 5.3)) + frame.time * 2. + micro * 2.2);
+        var ripple: f32;
         if speed > 0.04 {
-            let phase = dot(w * min(frame.pitch, 12.), g.flow / speed) - frame.time * 14. * speed;
-            ripple = sin(phase * 0.55 + 1.8 * valueNoise(w * 0.9) + micro * 1.4);
-            if ripple > 0.84 && grain < 0.36 * light.sun { return 24u; }
+            let current = flowNoise(w, g.flow);
+            let rapid = smoothstep(1.05, 1.65, speed);
+            let crest = abs(current - 0.55 + (micro - 0.5) * 0.12);
+            if crest < 0.085 * rapid && grain < 0.72 * light.sun { return 24u; }
+            ripple = smoothstep(0.25, 0.75, current) * 2. - 1.;
+        } else {
+            ripple = sin(dot(w, vec2f(1.7, 5.3)) + frame.time * 2. + micro * 2.2);
         }
         if shoreline < 0.60 && grain < (0.60 - shoreline) * 7.5 { return select(1u, 7u, micro > 0.45); }
-        if test < 0.045 && ripple > 0.62 && light.sun > 0.65 { return 24u; }
         return select(7u, 1u, grain < 0.22 + 0.07 * ripple);
     }
     if frame.pitch >= 4.0 && g.nutrients > 0.54 && g.cover > 0.22 && g.moist >= 3.0 && g.elev < 5.5 && shoreline <= 0.42 {

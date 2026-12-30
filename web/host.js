@@ -193,6 +193,27 @@ async function boot() {
     } finally { staging.destroy(); }
   }
 
+  const west = $('elev-west'), east = $('elev-east');
+  const coast = west.textContent, alpine = east.textContent;
+  function metres(x) {
+    const elevation = 2400 * Math.max(0, Math.min(1023, x)) / 1023;
+    return Math.round(elevation / 50) * 50;
+  }
+  const approximate = height => `≈ ${height.toLocaleString('en-US')} m`;
+  let lastWest, lastEast;
+  function updateElevation() {
+    const f = floats(frameOut, 20), [origin, , scale] = floats(placementOut, 3);
+    // Match the blit's crop of the virtual canvas on tall and wide screens.
+    const worldX = pixel => f[18] + (f[0] + (pixel - origin) / scale - WIDTH / 2) / f[2];
+    const left = worldX(0), right = worldX(canvas.width);
+    const overview = left <= 25 && right >= 998;
+    const low = overview ? null : metres(left), high = overview ? null : metres(right);
+    if (low !== lastWest) west.textContent = overview ? coast : approximate(low);
+    if (high !== lastEast) east.textContent = overview ? alpine : approximate(high);
+    lastWest = low;
+    lastEast = high;
+  }
+
   let lastEcoTime = 0;
   function draw(now) {
     ecoFrame[0] = Math.max(0, Math.min(1, (now - lastEcoTime) / 100));
@@ -337,6 +358,7 @@ async function boot() {
   let stream, debounce, upload, wave, prefetched;
   let session = new AbortController(), pending = Promise.resolve();
   let living = false, available = true, ready = false, burning = false;
+  let rivers = false;
   let seeded = false;
   let simBusy = false;
   const wind = () => Number($('wind').ariaPressed === 'true');
@@ -354,6 +376,7 @@ async function boot() {
   function stopSession() {
     session.abort();
     clearTimeout(debounce);
+    rivers = false;
     seeded = false;
     ready = false;
     cancel();
@@ -534,9 +557,18 @@ async function boot() {
     if (count > COUNT || count !== words(patchSummary, 1)[0]) throw new Error('Invalid garden patch');
     return count;
   }
-  async function spring(x, y, signal) {
-    const { data, headers } = await post(`/api/spring?x=${x}&y=${y}`, signal);
+  async function riverUpdate(url, signal) {
+    const { data, headers } = await post(url, signal);
     publishPatch(parsePatch(data), headers, 1);
+    rivers = Number(headers.get('X-Rivers')) > 0;
+    if (headers.get('X-Ground-Sync') === '1') {
+      const { data: ground } = await post('/api/ground', signal);
+      if (ground.byteLength !== groundField.size) throw new Error('Incomplete ground field');
+      device.queue.writeBuffer(groundField, 0, ground);
+    }
+  }
+  function spring(point, signal) {
+    return riverUpdate(`/api/spring?x=${point.x}&y=${point.y}`, signal);
   }
   function breed(x, y, radius) {
     closePlate();
@@ -564,7 +596,7 @@ async function boot() {
       wasm.bg_queue_flight(...uiState, words(clockOut, 1)[0] + 3, param || 6, x, y);
       return;
     }
-    if (kind === 2) return enqueue(signal => spring(x, y, signal));
+    if (kind === 2) return enqueue(signal => spring({ x, y }, signal));
     if (kind === 3) return breed(x, y, param);
     if (kind === 4) {
       climate.value = (param - 10) / 10;
@@ -602,6 +634,7 @@ async function boot() {
     if (!shouldRun()) return;
     await enqueue(async () => {
       if ((flags & 2) && burning) await fireUpdate(`/api/fire/step?dt=0.05&windX=${1.1*wind()}&windY=${0.18*wind()}`, signal);
+      if ((flags & 2) && rivers) await riverUpdate('/api/river/step?dt=0.05', signal);
       if ((flags & 4) && ready && available) await ecosystem(signal);
     }, signal);
   }
@@ -773,6 +806,7 @@ async function boot() {
     const dt = (time - (previous ?? time)) / 1000;
     previous = time;
     const flags = wasm.bg_tick(...state, dt, time / 1000, frameOut, frameLen, placementOut, 4, eventOut, eventLen);
+    updateElevation();
     draw(time);
     if (flags & 8) {
       wave?.resolve();

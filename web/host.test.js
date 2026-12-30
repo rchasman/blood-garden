@@ -267,28 +267,54 @@ test('early Spring takes priority over growth and keeps the channel open through
   const { post, destroy } = await createWasmEngine();
   try {
     const initial = post('/api/grow/start?mode=wetland_surge&seed=1051');
-    const channel = [];
+    const channel = new Set();
     function checkChannel(garden) {
       const records = new Uint8Array(garden.data);
-      expect(channel.find(slot => records[slot * 16 + 1] !== 7 || records[slot * 16 + 15] !== 0)).toBeUndefined();
+      for (const slot of channel) {
+        expect(records[slot * 16 + 1]).toBe(7);
+        if (records[slot * 16 + 3] < 4) expect(records[slot * 16 + 15]).toBe(0);
+      }
     }
-    for (const [steps, x, y] of [[200,512,256], [300,790,410]]) {
+    for (const [steps, x, y] of [[200,512,256], [300,790,40]]) {
       const growth = post(`/api/grow/step?steps=${steps}&final=0`);
       // Queue the first Spring alongside growth and the second after dispatch.
       if (steps === 300) await Promise.resolve();
       const spring = post(`/api/spring?x=${x}&y=${y}`);
       const first = await Promise.race([growth, spring]);
       const soil = new Uint8Array((await initial).data);
-      const patch = new DataView(first.data);
-      expect(patch.getUint32(0, true)).toBe(0x54504742);
       if (steps === 200) expect(first.headers.get('X-Step')).toBe('0');
-      const before = channel.length;
-      for (let i = 0; i < patch.getUint32(4, true); i++) {
-        const at = 16 + 20 * i, slot = patch.getUint32(at, true);
-        if (soil[slot * 16 + 1] < 6 && patch.getUint8(at + 5) === 7 && patch.getUint8(at + 19) === 0) channel.push(slot);
+      expect(first.headers.get('X-Rivers')).toBe('1');
+      expect(first.headers.get('X-Ground-Sync')).toBe('1');
+      const before = channel.size;
+      let coast = false;
+      function collect({ data }) {
+        const patch = new DataView(data);
+        expect(patch.getUint32(0, true)).toBe(0x54504742);
+        for (let i = 0; i < patch.getUint32(4, true); i++) {
+          const at = 16 + 20 * i, slot = patch.getUint32(at, true);
+          if (patch.getUint8(at + 5) !== 7) continue;
+          if (slot % 1024 === 0) coast = true;
+          if (soil[slot * 16 + 1] < 6) channel.add(slot);
+        }
       }
-      expect(channel.length - before).toBeGreaterThan(100);
+      collect(first);
+      expect(coast).toBe(false);
+      expect(channel.size).toBeGreaterThan(before);
+      const step = () => post('/api/river/step?dt=0.05');
+      let result = await step();
       checkChannel(await growth);
+      collect(result);
+      for (let tick = 1; tick < 600 && result.headers.get('X-Rivers') !== '0'; tick++) {
+        result = await step();
+        collect(result);
+      }
+      expect(result.headers.get('X-Rivers')).toBe('0');
+      expect(result.headers.get('X-Ground-Sync')).toBe('1');
+      expect(coast).toBe(true);
+      expect(channel.size - before).toBeGreaterThan(100);
+      const ground = new Uint8Array((await post('/api/ground')).data);
+      expect(ground.byteLength).toBe(2097152);
+      expect(ground.some((byte, i) => i % 4 >= 2 && byte !== 128)).toBe(true);
     }
     checkChannel(await post('/api/grow/step?steps=500&final=1'));
   } finally { destroy(); }
@@ -798,10 +824,10 @@ async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, 
     stage.unmap();
     return pixels;
   }
-  function habitat({ elev = 2, moist = 4, canopy = 7, ash = 0 } = {}) {
+  function habitat({ elev = 2, moist = 4, canopy = 7, ash = 0, flowX = 0 } = {}) {
     // Soil 0 and light 1 keep the meadow substrate below ink 2.
     write(2,new Uint32Array(cells*4).fill(elev | moist << 8 | 1 << 24));
-    write(16,new Uint32Array(cells).fill(canopy | 210 << 8 | 0x80800000));
+    write(16,new Uint32Array(cells).fill(canopy | 210 << 8 | (128 + flowX*64) << 16 | 128 << 24));
     write(14,new Uint32Array(cells).fill(ash << 8));
   }
   habitat();
@@ -860,5 +886,14 @@ async function checkTurf({ device, buffers, buf, write, makeResolve, assert, B, 
     habitat(scene);
     assert.deepEqual(await strip(32),await strip(32,0,bare),JSON.stringify(scene));
   }
+  habitat({ moist: 7, flowX: -0.25 });
+  const delta = await strip(24);
+  assert.deepEqual(new Set(delta),new Set([1,7]),'quiet blue delta without foam');
+  f[4] += 0.25;
+  assert.notDeepEqual(await strip(24),delta,'drifting delta ripples');
+  habitat({ moist: 7, flowX: -1.75 });
+  const rapids = await strip(24);
+  const foam = rapids.filter(ink => ink === 24).length;
+  assert(foam > rapids.length * 0.03 && foam < rapids.length * 0.4,'whitewater highlights over blue rapids');
   stage.destroy();
 }
