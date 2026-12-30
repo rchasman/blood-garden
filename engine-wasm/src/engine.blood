@@ -70,22 +70,44 @@ pub fn eng_train_steps(corpus: [u8], num_docs: u32, start_step: u32, num_steps: 
         total, mut weights, mut adam_m, mut adam_v)
 }
 
+@export("eng_decoder_new")
+pub fn eng_decoder_new(weights: [f32]) -> u64 {
+    std.hot.box_new(garden_core.Decoder.new(garden_core.Layout.new(garden_core.VOCAB_SIZE), weights, garden_core.TRIE_LIMIT))
+}
+
+@export("eng_decoder_drop")
+pub fn eng_decoder_drop(handle: u64) { std.hot.box_drop<garden_core.Decoder>(handle) }
+
 @export("eng_decode_chunk")
-pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32, count: u32,
+pub fn eng_decode_chunk(handle: u64, masks: [u16], overrides: [u8], start_slot: u32, count: u32,
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
     let conditions = garden_core.Conditions {
         climate_shift_c: climate_c, canopy_shade: canopy.to_u64(), generation: generation.to_u8(),
         drift_seed: drift_seed.to_u64(), enforce_masks: enforce_masks != 0, bare_if_illegal: bare_if_illegal != 0,
     }
-    let result = garden_core.decode_range(garden_core.Layout.new(garden_core.VOCAB_SIZE), weights, masks, conditions, overrides,
-        start_slot.to_u64(), mut out_garden[..count.to_u64() * 16])
+    let decoder = std.hot.box_take<garden_core.Decoder>(handle)
+    let result = decoder.decode_range(masks, conditions, overrides, start_slot.to_u64(), mut out_garden[..count.to_u64() * 16])
+    std.hot.box_put(handle, move decoder)
     result.1.to_u32()
 }
 
 @export("eng_settle_canopy")
-pub fn eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32) {
-    garden_core.settle_canopy(mut garden, overrides, weights, masks, generation.to_u8(), seed.to_u64())
+pub fn eng_settle_canopy(mut garden: [u8], overrides: [u8], generation: u32, seed: u32, shrub: u32,
+                         mut plan: [u8], mut lights: [u8]) -> u32 {
+    if garden_core.canopy_snapshot(mut garden, overrides, generation.to_u8(), seed.to_u64(), shrub != 0,
+                                   mut plan, mut lights) { 1 } else { 0 }
+}
+
+@export("eng_settle_range")
+pub fn eng_settle_range(handle: u64, masks: [u16], overrides: [u8], start_slot: u32, generation: u32, seed: u32,
+                        shrub: u32, mut garden: [u8], mut plan: [u8], lights: [u8]) {
+    let first = start_slot.to_u64()
+    let local = overrides[first * 4..]
+    if shrub != 0 { garden_core.plan_shrubs(first, garden, local, mut plan) }
+    let decoder = std.hot.box_take<garden_core.Decoder>(handle)
+    garden_core.settle_range(mut decoder, masks, first, mut garden, local, plan, lights, shrub != 0, generation.to_u8(), seed.to_u64())
+    std.hot.box_put(handle, move decoder)
 }
 
 @export("eng_breed_patch")

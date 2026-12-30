@@ -75,6 +75,28 @@ test "microgpt masked mean scores genus through EOS and skips direct prefix grad
     }
 }
 
+test "masked training leaves dead prefix outputs untouched and matches a full trace" {
+    let fast = gpt_test_trained()
+    let full = gpt_test_trained()
+    for step in 24..36u64 {
+        for i in 0..FORCED_PREFIX * VOCAB_SIZE { fast.logits[i] = 123.0; fast.probs[i] = 456.0 }
+        let loss = fast.step_botanical(GPT_PLATE, step, 100)
+        for i in 0..FORCED_PREFIX * VOCAB_SIZE { assert fast.logits[i] == 123.0 && fast.probs[i] == 456.0 }
+        let expected = 0.0f32
+        for pos in 0..BLOCK_SIZE {
+            full.forward(GPT_PLATE[pos], pos)
+            let start = pos * VOCAB_SIZE
+            softmax(full.logits.view_of()[start..start + VOCAB_SIZE], mut full.probs.slice_mut(start, start + VOCAB_SIZE))
+            if pos >= FORCED_PREFIX { expected -= (full.probs[start + GPT_PLATE[pos + 1]] + 1e-30).ln() }
+        }
+        assert loss == expected / (BLOCK_SIZE - FORCED_PREFIX).to_f32()
+        full.backward_masked(GPT_PLATE, FORCED_PREFIX)
+        full.clip_grads()
+        full.adam_step(step, 3e-3 * 0.5 * (1.0 + (std.f32.PI * (step.to_f32() / 100.0)).cos()))
+        assert fast.weights == full.weights
+    }
+}
+
 test "microgpt masking the whole sequence gives zero loss and gradients" {
     let t = gpt_test_trained()
     assert t.loss_masked(GPT_PLATE, BLOCK_SIZE) == 0.0
@@ -286,6 +308,35 @@ test "microgpt trained generation matches full forward trace from BOS through st
                 trace.sample_masked_u(mut logits, 1.25, draws.uniform().to_f32(), 0, 16, 21845, true)
             }
             assert record[pos].to_u64() == token
+        }
+    }
+}
+
+test "full-depth trie and capped fallback match direct gardens and RNG draws" {
+    let t = gpt_test_trained()
+    let masks = build_genus_masks()
+    let pool = [0u64, 1, 2, 33, 55, 70, 111]
+    let expected = Vec.filled<u8>(4096 * 16, 0)
+    let actual = Vec.filled<u8>(4096 * 16, 0)
+    for masked in [false, true] {
+        for cap in [3u64, 131072] {
+            let direct = Decoder.new(t.layout, t.weights)
+            let cached = Decoder.new(t.layout, t.weights, cap)
+            let a = Rng.new(723)
+            let b = Rng.new(723)
+            for i in 0..4096u64 {
+                let h = [(i % 4).to_u8(), 3u8, 5u8, (i % 8).to_u8()]
+                let neighbours = [(16 + i % 3).to_u8(), 17u8, 17, 17, 49, 127]
+                let u = (i % 113).to_f32() / 112.0
+                if i % 512 == 0 { a = Rng.new(733); b = Rng.new(733) }
+                let at = i * 16
+                let ok = direct.generate_plant(h, masks, INV_TEMP, u, mut a, masked, 4, mut expected.slice_mut(at, at + 16), .Some(pool[..]), .Some(neighbours))
+                assert cached.generate_plant(h, masks, INV_TEMP, u, mut b, masked, 4, mut actual.slice_mut(at, at + 16), .Some(pool[..]), .Some(neighbours)) == ok
+            }
+            assert expected == actual && a.next() == b.next()
+            assert cached.trie.nodes.len() <= cap
+            if cap == 3 { assert cached.trie.nodes.len() == 3 }
+            else { assert cached.trie.nodes.len() > 10 && cached.trie.nodes.len() < 40960 }
         }
     }
 }

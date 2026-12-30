@@ -117,7 +117,12 @@ priv fn genus_neighbours(chunk: [u8], i: u64, x: u64) -> [u8; 6] {
 
 pub fn decode_range(layout: Layout, weights: [f32], masks: [u16], c: Conditions, overrides: [u8],
                 first_slot: u64, mut chunk: [u8]) -> (u64, u64) {
-    let decoder = Decoder.new(layout, weights)
+    let decoder = Decoder.new(layout, weights, std.num.min(TRIE_LIMIT, chunk.len() / 16 * NUM_TRAITS))
+    decoder.decode_range(masks, c, overrides, first_slot, mut chunk)
+}
+
+pub fn Decoder.decode_range(mut decoder: Decoder, masks: [u16], c: Conditions, overrides: [u8],
+                            first_slot: u64, mut chunk: [u8]) -> (u64, u64) {
     let legal_count = 0u64
     let alive = 0u64
     for local_i in 0..chunk.len() / 16 {

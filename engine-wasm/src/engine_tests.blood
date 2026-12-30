@@ -74,11 +74,13 @@ test "worker boundaries reset masked neighbours and preserve unmasked slot seeds
     let whole = [0u8; 128]
     let part = [0u8; 64]
     eng_init_masks(mut masks)
-    assert eng_decode_chunk(weights, masks, terrain, 0, 8, 0.0, 0, 3, 42, 1, 0, mut whole) == 8
-    assert eng_decode_chunk(weights, masks, terrain, 4, 4, 0.0, 0, 3, 42, 1, 0, mut part) == 4
+    let handle = eng_decoder_new(weights)
+    defer eng_decoder_drop(handle)
+    assert eng_decode_chunk(handle, masks, terrain, 0, 8, 0.0, 0, 3, 42, 1, 0, mut whole) == 8
+    assert eng_decode_chunk(handle, masks, terrain, 4, 4, 0.0, 0, 3, 42, 1, 0, mut part) == 4
     assert part[4] != whole[68]
-    assert eng_decode_chunk(weights, masks, terrain, 0, 8, 0.0, 0, 3, 42, 0, 0, mut whole) == 8
-    assert eng_decode_chunk(weights, masks, terrain, 4, 4, 0.0, 0, 3, 42, 0, 0, mut part) == 4
+    assert eng_decode_chunk(handle, masks, terrain, 0, 8, 0.0, 0, 3, 42, 0, 0, mut whole) == 8
+    assert eng_decode_chunk(handle, masks, terrain, 4, 4, 0.0, 0, 3, 42, 0, 0, mut part) == 4
     for i in 0..64u64 { assert part[i] == whole[i + 64] }
 }
 
@@ -465,7 +467,14 @@ test "settlement and immigration keep crowns in groves more than two cells apart
     for y in 100..126u64 {
         for x in 250..350u64 { oak(mut w.garden, y * garden_core.WORLD_W + x, 15) }
     }
-    eng_settle_canopy(mut w.garden, w.terrain, w.weights, w.masks, 1, 57)
+    let handle = eng_decoder_new(w.weights)
+    defer eng_decoder_drop(handle)
+    let plan = Vec.filled<u8>(garden_core.PLANT_COUNT, 0)
+    let lights = Vec.filled<u8>(garden_core.PLANT_COUNT, 0)
+    for shrub in [1u32, 0] {
+        assert eng_settle_canopy(mut w.garden, w.terrain, 1, 57, shrub, mut plan, mut lights) == 1
+        eng_settle_range(handle, w.masks, w.terrain, 0, 1, 57, shrub, mut w.garden, mut plan, lights)
+    }
     eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 57)
     let trees = 0u64
     let shade = 0u64

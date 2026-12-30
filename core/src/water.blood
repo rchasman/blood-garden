@@ -50,7 +50,7 @@ fn DecodePools.at(p: DecodePools, h: [u8; 4], overrides: [u8], slot: u64, masked
         if riverside_candidate(overrides, slot) { return p.alder[..] }
         if !masked { return p.land[..] }
     }
-    let key = h[1].to_u64() * 512 + h[0].to_u64() * 64 + h[2].to_u64() * 8 + h[3].to_u64()
+    let key = habitat_key(h)
     if p.habitats[key].is_empty() { return p.land[..] }
     p.habitats[key][..]
 }

@@ -6,8 +6,9 @@ Call `__wasm_call_ctors()` once, then allocate each disjoint buffer with
 `blood_free(ptr, bytes)`. Refresh typed views after calls that can grow memory.
 Every slice expands to two i32 arguments: byte address and **element count**.
 Pass finite f32 values and unsigned i32 scalars. Read u32 results with `>>> 0`.
-A short buffer or an invalid record can trap. No mutable engine state survives a call
-outside the caller's buffers.
+Use JavaScript `BigInt` for the opaque u64 decoder handle.
+A short buffer or an invalid record can trap. The private decoder cache belongs
+to one instance. All other mutable state stays in the caller's buffers.
 
 ## Buffers
 
@@ -21,6 +22,7 @@ outside the caller's buffers.
 | overrides | 2097152 u8 | 2097152 | elevation, moisture, soil, light per slot; 255 means absent |
 | fire_buf | 2621440 u8 | 2621440 | heat, ash, steam, fuel, stage per slot; initially zero |
 | garden | 8388608 u8 | 8388608 | 1024 × 512 row-major records: 15 tokens and generation (0 means bare) |
+| plan, lights | one u8 per slot each | 524288 each for the full garden | replacement requests and light levels, sliced locally for each range |
 | out_garden | 16 × count u8 | 16 × count | local chunk, starting at byte zero |
 | drain | 524288 u8 | 524288 | D8 direction clockwise from east, 8 at x = 0 |
 | river | 196752 f32 | 787008 | header plus eight front slots |
@@ -55,11 +57,17 @@ eng_breed_corpus(garden: [u8], cx: f32, cy: f32, radius: f32, seed: u32, num_doc
 eng_train_steps(corpus: [u8], num_docs: u32, start_step: u32, num_steps: u32, total_steps: u32,
                        mut weights: [f32], mut adam_m: [f32], mut adam_v: [f32]) -> f32
 
-eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slot: u32, count: u32,
+eng_decoder_new(weights: [f32]) -> u64
+eng_decoder_drop(handle: u64)
+
+eng_decode_chunk(handle: u64, masks: [u16], overrides: [u8], start_slot: u32, count: u32,
                         climate_c: f32, canopy: u32, generation: u32, drift_seed: u32, enforce_masks: u32,
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32
 
-eng_settle_canopy(mut garden: [u8], overrides: [u8], weights: [f32], masks: [u16], generation: u32, seed: u32)
+eng_settle_canopy(mut garden: [u8], overrides: [u8], generation: u32, seed: u32, shrub: u32,
+                  mut plan: [u8], mut lights: [u8]) -> u32
+eng_settle_range(handle: u64, masks: [u16], overrides: [u8], start_slot: u32, generation: u32, seed: u32,
+                 shrub: u32, mut garden: [u8], mut plan: [u8], lights: [u8])
 
 eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32, weights: [f32], masks: [u16],
                 overrides: [u8], mut ground_field: [u8], fire_buf: [u8], mut pollen_buf: [u32],
@@ -106,20 +114,29 @@ Loss excludes the four habitat targets. Its exponential mean starts with the
 first pair in each call (smoothing factor 1/128); an empty batch returns zero.
 Keep all three float buffers between calls.
 
+Create one decoder with `eng_decoder_new` per worker. Reuse it across requests
+with the same weights. Call `eng_decoder_drop` before replacing it. Masks are
+fixed at worker initialization. The cache contains raw habitat logits and at most
+131072 trait distributions. A full cache falls back to direct evaluation.
+
 Decode with `start_slot + count <= 524288`, generation 1 through 255, and
 0/1 flags. Copy the local result to byte `16 * start_slot` in the full garden.
 The return value counts visible records. `eng_unmasked_legality` returns a
 percentage for the unmodified transect (zero for zero samples).
 
-After joining the chunks, call `eng_settle_canopy` (10 scalar arguments) on the
-full garden before `eng_init_world`. Use its updated records for display and
-simulation. The 40- and 13-cell noise layers define grove interiors, shrub
+After joining all chunks, call `eng_settle_canopy` on the full garden with
+`shrub=1`. This thins trees in seed order and computes the first light plane.
+A zero result skips both passes. Otherwise, run `eng_settle_range` with
+`shrub=1` on each local garden, plan and light slice, with full overrides.
+Join the gardens, call `eng_settle_canopy` with `shrub=0` for fresh light,
+then run `eng_settle_range` with `shrub=0` on the same local gardens and plans.
+Join the gardens again before `eng_init_world`. The 40- and 13-cell noise layers define grove interiors, shrub
 borders and open meadows. Genus 52 can also grow outside groves on carved M4/M5 banks at elevation bands 2 through 4. Shuffled candidates
 must be more than two cells from all accepted trees. The decoder fills rejected
 sites and the shaded understory after the woody layer settles.
 
 For Breed, generate 16,000 rows with `eng_breed_corpus` and train separate
-weights and moments for 8,000 steps. Keep the valley model and corpus intact.
+weights and moments for 3,200 steps. Keep the valley model and corpus intact.
 Call `eng_breed_patch` (27 scalar arguments) with the local weights and live
 simulation buffers. Use a radius of 36 by default, clamped to 8 through 64.
 The return value is the byte length of a `BGPT` patch. The feathered ellipse

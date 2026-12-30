@@ -284,7 +284,7 @@ fn Trainer.from_state(layout: Layout, move weights: Vec<f32>, move adam_m: Vec<f
     }
 }
 
-pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64) {
+fn Trainer.forward(mut t: Trainer, token: u64, pos: u64, kv_only: bool = false) {
     let l = t.layout
     let w = t.weights.view_of()
     let x: [f32; 16] = [0.0; 16]
@@ -302,7 +302,6 @@ pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64) {
 
         let k: [f32; 16] = [0.0; 16]
         let v: [f32; 16] = [0.0; 16]
-        matvec(w[p.wq..], a.xn_attn, mut a.q)
         matvec(w[p.wk..], a.xn_attn, mut k)
         matvec(w[p.wv..], a.xn_attn, mut v)
         let base = li * BLOCK_SIZE * N_EMBD
@@ -311,6 +310,11 @@ pub fn Trainer.forward(mut t: Trainer, token: u64, pos: u64) {
             t.vals[base + pos * N_EMBD + i] = v[i]
         }
 
+        if N_LAYER == 1 && kv_only {
+            t.layer_acts[pos] = a
+            return
+        }
+        matvec(w[p.wq..], a.xn_attn, mut a.q)
         for h in 0..N_HEAD {
             let hs = h * HEAD_DIM
             let row = h * BLOCK_SIZE
@@ -360,13 +364,11 @@ pub fn Trainer.loss_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64) -> f
     let vocab = t.layout.vocab
     let total: f32 = 0.0
     for pos in 0..n {
-        t.forward(tokens[pos], pos)
-        // Retain probabilities for the whole trace, independent of the loss mask.
+        t.forward(tokens[pos], pos, pos < skip_prefix)
+        if pos < skip_prefix { continue }
         let from = pos * vocab
         softmax(t.logits.view_of()[from..from + vocab], mut t.probs.slice_mut(from, from + vocab))
-        if pos >= skip_prefix {
-            total -= (t.probs[from + tokens[pos + 1]] + 1e-30).ln()
-        }
+        total -= (t.probs[from + tokens[pos + 1]] + 1e-30).ln()
     }
     if skip_prefix >= n { return 0.0 }
     total / (n - skip_prefix).to_f32()
@@ -387,10 +389,7 @@ pub fn Trainer.backward_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64)
         let pos = n - 1 - back
         let at: view PosActs = t.pos_acts[pos]
         let dx: [f32; 16] = [0.0; 16]
-        if pos < skip_prefix {
-            // No output-head gradient. Do propagate later positions' d_keys/d_vals.
-            for g in mut t.d_logits { g = 0.0 }
-        } else {
+        if pos >= skip_prefix {
             for i in 0..l.vocab {
                 let hit: f32 = if i == tokens[pos + 1] { 1.0 } else { 0.0 }
                 t.d_logits[i] = (t.probs[pos * l.vocab + i] - hit) * inv_n
@@ -403,44 +402,46 @@ pub fn Trainer.backward_masked(mut t: Trainer, tokens: [u64], skip_prefix: u64)
             let p = l.layer(li)
             let a: view LayerActs = t.layer_acts[pos * N_LAYER + li]
 
-            let d_h: [f32; 64] = [0.0; 64]
-            matvec_bwd(w, mut t.grads, p.fc2, a.mlp_post, dx, mut d_h)
-            for i in 0..MLP_DIM {
-                let h = a.mlp_pre[i]
-                d_h[i] = if h > 0.0 { 2.0 * h * d_h[i] } else { 0.0 }
-            }
-            let d_xn: [f32; 16] = [0.0; 16]
-            matvec_bwd(w, mut t.grads, p.fc1, a.xn_mlp, d_h, mut d_xn)
-            rmsnorm_bwd(a.x_mid, a.scale_mlp, d_xn, mut dx)
-
-            let d_ao: [f32; 16] = [0.0; 16]
-            matvec_bwd(w, mut t.grads, p.wo, a.attn_out, dx, mut d_ao)
-
-            let d_q: [f32; 16] = [0.0; 16]
             let base = li * BLOCK_SIZE * N_EMBD
-            for h in 0..N_HEAD {
-                let hs = h * HEAD_DIM
-                let row = h * BLOCK_SIZE
-                let d_aw: [f32; 16] = [0.0; 16]
-                let dot: f32 = 0.0
-                for i in 0..=pos {
-                    let kv = base + i * N_EMBD + hs
-                    d_aw[i] = dot4(d_ao, hs, t.vals, kv)
-                    dot += d_aw[i] * a.aw[row + i]
-                    axpy(mut t.d_vals, kv, a.aw[row + i], d_ao, hs, HEAD_DIM)
-                }
-                for i in 0..=pos {
-                    let kv = base + i * N_EMBD + hs
-                    // Use the smooth softmax derivative for the fast_exp approximation.
-                    let d_score = a.aw[row + i] * (d_aw[i] - dot) * ATTN_SCALE
-                    axpy(mut d_q, hs, d_score, t.keys, kv, HEAD_DIM)
-                    axpy(mut t.d_keys, kv, d_score, a.q, hs, HEAD_DIM)
-                }
-            }
-
-            let here = base + pos * N_EMBD
             let d_xa: [f32; 16] = [0.0; 16]
-            matvec_bwd(w, mut t.grads, p.wq, a.xn_attn, d_q, mut d_xa)
+            if N_LAYER != 1 || pos >= skip_prefix {
+                let d_h: [f32; 64] = [0.0; 64]
+                matvec_bwd(w, mut t.grads, p.fc2, a.mlp_post, dx, mut d_h)
+                for i in 0..MLP_DIM {
+                    let h = a.mlp_pre[i]
+                    d_h[i] = if h > 0.0 { 2.0 * h * d_h[i] } else { 0.0 }
+                }
+                let d_xn: [f32; 16] = [0.0; 16]
+                matvec_bwd(w, mut t.grads, p.fc1, a.xn_mlp, d_h, mut d_xn)
+                rmsnorm_bwd(a.x_mid, a.scale_mlp, d_xn, mut dx)
+
+                let d_ao: [f32; 16] = [0.0; 16]
+                matvec_bwd(w, mut t.grads, p.wo, a.attn_out, dx, mut d_ao)
+
+                let d_q: [f32; 16] = [0.0; 16]
+                for h in 0..N_HEAD {
+                    let hs = h * HEAD_DIM
+                    let row = h * BLOCK_SIZE
+                    let d_aw: [f32; 16] = [0.0; 16]
+                    let dot: f32 = 0.0
+                    for i in 0..=pos {
+                        let kv = base + i * N_EMBD + hs
+                        d_aw[i] = dot4(d_ao, hs, t.vals, kv)
+                        dot += d_aw[i] * a.aw[row + i]
+                        axpy(mut t.d_vals, kv, a.aw[row + i], d_ao, hs, HEAD_DIM)
+                    }
+                    for i in 0..=pos {
+                        let kv = base + i * N_EMBD + hs
+                        // Use the smooth softmax derivative for the fast_exp approximation.
+                        let d_score = a.aw[row + i] * (d_aw[i] - dot) * ATTN_SCALE
+                        axpy(mut d_q, hs, d_score, t.keys, kv, HEAD_DIM)
+                        axpy(mut t.d_keys, kv, d_score, a.q, hs, HEAD_DIM)
+                    }
+                }
+
+                matvec_bwd(w, mut t.grads, p.wq, a.xn_attn, d_q, mut d_xa)
+            }
+            let here = base + pos * N_EMBD
             matvec_bwd(w, mut t.grads, p.wk, a.xn_attn, t.d_keys.view_of()[here..here + 16], mut d_xa)
             matvec_bwd(w, mut t.grads, p.wv, a.xn_attn, t.d_vals.view_of()[here..here + 16], mut d_xa)
             rmsnorm_bwd(a.x_in, a.scale_attn, d_xa, mut dx)
@@ -606,8 +607,47 @@ pub struct PackedLayer { wo: Tile, fc1: [Tile; 4], fc2: [Tile; 4], wq: Tile, wk:
     Prefix { x_in: x, q: p.wq.mul(xn), k: p.wk.mul(xn), v: p.wv.mul(xn) }
 }
 
+@inline(always) fn habitat_key(h: [u8; 4]) -> u64 {
+    h[1].to_u64() * 512 + h[0].to_u64() * 64 + h[2].to_u64() * 8 + h[3].to_u64()
+}
+
+priv struct GenusRow {
+    raw: [f32; 112] = [0.0; 112]
+    children: [u32; 112] = [0; 112]
+}
+
+priv struct TraitNode {
+    cum: [f32; 16] = [0.0; 16]
+    total: f32
+    inv_t: f32
+    support: u32
+    last_tok: u8 = 0
+    children: [u32; 16] = [0; 16]
+}
+
+@inline(always) priv fn TraitNode.draw(node: TraitNode, u: f32) -> u64 {
+    let cut = std.simd.f32x4.splat(u * node.total)
+    let bits = std.simd.boolx4.bitmask(load4(node.cum, 0) <= cut)
+        | (std.simd.boolx4.bitmask(load4(node.cum, 4) <= cut) << 4)
+        | (std.simd.boolx4.bitmask(load4(node.cum, 8) <= cut) << 8)
+        | (std.simd.boolx4.bitmask(load4(node.cum, 12) <= cut) << 12)
+    let count = bits.popcount()
+    if count == 16 { node.last_tok.to_u64() } else { count.to_u64() }
+}
+
+// One-based links leave zero for a cold prefix. Only visited habitats need a row.
+priv struct PrefixTrie {
+    rows: Vec<GenusRow> = []
+    index: Vec<u32>
+    nodes: Vec<TraitNode>
+    cap: u64
+}
+
+pub const TRIE_LIMIT: u64 = 131072
+
 pub struct Decoder {
     vocab: u64
+    priv trie: PrefixTrie
     priv layers: Vec<PackedLayer>
     priv lm_head: Vec<Strip>
     priv prefixes: Vec<Prefix>
@@ -615,7 +655,7 @@ pub struct Decoder {
     priv vals: Vec<V16>
 }
 
-pub fn Decoder.new(l: Layout, w: [f32]) -> Decoder
+pub fn Decoder.new(l: Layout, w: [f32], node_limit: u64 = 0) -> Decoder
     requires l.vocab > 0 && l.vocab <= VOCAB_SIZE && w.len() >= l.total {
     let layers: Vec<PackedLayer> = []
     for li in 0..N_LAYER {
@@ -664,7 +704,12 @@ pub fn Decoder.new(l: Layout, w: [f32]) -> Decoder
             prefixes.push(layers[0].prefix(V16.of(x).rmsnorm()))
         }
     }
+    let cap = if N_LAYER == 1 { std.num.min(node_limit, TRIE_LIMIT) } else { 0u64 }
     Decoder {
+        trie: PrefixTrie {
+            cap, index: Vec.filled<u32>(if cap == 0 { 0 } else { 4096 }, 0),
+            nodes: Vec.with_capacity<TraitNode>(cap),
+        },
         vocab: l.vocab,
         layers: move layers,
         lm_head: move lm_head,
@@ -789,6 +834,22 @@ pub fn Decoder.sample_masked_u(m: Decoder, mut logits: Logits, inv_t: f32, u: f3
     min_tok: u64, max_tok_excl: u64, bitmask: u16, use_mask: bool) -> u64
     requires min_tok < max_tok_excl && max_tok_excl <= m.vocab && inv_t >= 0.0
         && (!use_mask || max_tok_excl <= GENUS_OFFSET) {
+    let total = logits.weights(inv_t, min_tok, max_tok_excl, bitmask, use_mask)
+    let threshold = u * total
+    let cum: f32 = 0.0
+    let last = min_tok
+    for i in min_tok..max_tok_excl {
+        let p = logits.vals[i]
+        cum += p
+        if threshold < cum { return i }
+        if p > 0.0 { last = i }
+    }
+    // A uniform rounded to 1.0 must not select a trailing masked token.
+    // Empty support falls back to min_tok; generate_plant then reports false.
+    last
+}
+
+priv fn Logits.weights(mut logits: Logits, inv_t: f32, min_tok: u64, max_tok_excl: u64, bitmask: u16, use_mask: bool) -> f32 {
     let total: f32 = 0.0
     if use_mask {
         let mx = std.f32.NEG_INFINITY
@@ -825,18 +886,20 @@ pub fn Decoder.sample_masked_u(m: Decoder, mut logits: Logits, inv_t: f32, u: f3
             total += logits.vals[tail]
         }
     }
-    let threshold = u * total
-    let cum: f32 = 0.0
-    let last = min_tok
-    for i in min_tok..max_tok_excl {
-        let p = logits.vals[i]
-        cum += p
-        if threshold < cum { return i }
-        if p > 0.0 { last = i }
+    total
+}
+
+priv fn TraitNode.new(mut logits: Logits, inv_t: f32, mask: u16, masked: bool, support: u32) -> TraitNode {
+    // The unmasked SIMD reduction and the sequential CDF can round differently.
+    let total = logits.weights(inv_t, 0, GENUS_OFFSET, mask, masked)
+    let node = TraitNode { total, inv_t, support }
+    let running = 0.0f32
+    for i in 0..GENUS_OFFSET {
+        running += logits.vals[i]
+        node.cum[i] = running
+        if logits.vals[i] > 0.0 { node.last_tok = i.to_u8() }
     }
-    // A uniform rounded to 1.0 must not select a trailing masked token.
-    // Empty support falls back to min_tok; generate_plant then reports false.
-    last
+    node
 }
 
 // Accumulate repeated genera before the softmax temperature scales their logits.
@@ -856,20 +919,39 @@ priv fn Logits.janzen_connell(mut logits: Logits, neighbours: [u8; 6]) {
     }
 }
 
+@inline priv fn Decoder.fill_keys(mut m: Decoder, record: [u8], start: u64, stop: u64, mut logits: Logits) {
+    for pos in start..stop {
+        let token = if pos == 0 { BOS } else { record[pos - 1].to_u64() }
+        m.forward_strips(token, pos, 0, 0, mut logits)
+    }
+}
+
 pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], inv_t: f32,
     u_genus: f32, mut rng: Rng, enforce_masks: bool, generation: u8, mut out16: [u8],
     allowed_genera: Option<[u64]> = .None, neighbours: Option<[u8; 6]> = .None) -> bool
     requires m.vocab == VOCAB_SIZE && masks.len() >= NUM_GENERA * NUM_TRAITS && out16.len() >= 16 {
     let logits = Logits {}
-    let prev = BOS
     for pos in 0..FORCED_PREFIX {
         assert habitat[pos] < 8
-        m.forward_strips(prev, pos, 0, 0, mut logits)
         out16[pos] = habitat[pos]
-        prev = habitat[pos].to_u64()
     }
-    // Position 4 consumes the last habitat symbol and predicts the genus.
-    m.forward_strips(prev, FORCED_PREFIX, GENUS_OFFSET / 4, BOS / 4, mut logits)
+    let key = habitat_key(habitat)
+    let row = if m.trie.cap == 0 { 0u32 } else { m.trie.index[key] }
+    let ready = 0u64
+    if row == 0 {
+        m.fill_keys(out16, 0, FORCED_PREFIX, mut logits)
+        m.forward_strips(habitat[3].to_u64(), FORCED_PREFIX, GENUS_OFFSET / 4, BOS / 4, mut logits)
+        ready = FORCED_PREFIX + 1
+        if m.trie.cap != 0 {
+            let entry = GenusRow {}
+            let _ = std.slice.copy_from(mut entry.raw, logits.vals[GENUS_OFFSET..BOS])
+            m.trie.rows.push(move entry)
+            row = m.trie.rows.len().to_u32()
+            m.trie.index[key] = row
+        }
+    } else {
+        let _ = std.slice.copy_from(mut logits.vals[GENUS_OFFSET..BOS], m.trie.rows[row.to_u64() - 1].raw)
+    }
     let genus = if allowed_genera is .Some(genera) {
         if neighbours is .Some(tokens) { logits.janzen_connell(tokens) }
         let allowed = Logits {}
@@ -879,14 +961,39 @@ pub fn Decoder.generate_plant(mut m: Decoder, habitat: [u8; 4], masks: [u16], in
         m.sample_masked_u(mut logits, inv_t, u_genus, GENUS_OFFSET, BOS, 0, false)
     }
     out16[FORCED_PREFIX] = genus.to_u8()
-    prev = genus
-    let base = (genus - GENUS_OFFSET) * NUM_TRAITS
+    let genus_id = genus - GENUS_OFFSET
+    let base = genus_id * NUM_TRAITS
+    let parent = 0u64
+    let prev = genus
     let legal = true
     for k in 0..NUM_TRAITS {
         let pos = FORCED_PREFIX + 1 + k
-        m.forward_strips(prev, pos, 0, GENUS_OFFSET / 4, mut logits)
         let mask = masks[base + k]
-        prev = m.sample_masked_u(mut logits, inv_t, rng.uniform().to_f32(), 0, GENUS_OFFSET, mask, enforce_masks)
+        let support = if enforce_masks { mask.to_u32() } else { 65536u32 }
+        let u = rng.uniform().to_f32()
+        let id = 0u64
+        if parent != 0 { id = m.trie.nodes[parent - 1].children[prev].to_u64() }
+        else if k == 0 && row != 0 { id = m.trie.rows[row.to_u64() - 1].children[genus_id].to_u64() }
+        let cached = id != 0 && m.trie.nodes[id - 1].support == support && m.trie.nodes[id - 1].inv_t == inv_t
+        if !cached {
+            // A cached prefix skipped K/V writes. Replay just those writes on the first miss.
+            m.fill_keys(out16, ready, pos, mut logits)
+            m.forward_strips(prev, pos, 0, GENUS_OFFSET / 4, mut logits)
+            ready = pos + 1
+            if id == 0 && m.trie.nodes.len() < m.trie.cap {
+                m.trie.nodes.push(TraitNode.new(mut logits, inv_t, mask, enforce_masks, support))
+                id = m.trie.nodes.len()
+                cached = true
+                if k == 0 { m.trie.rows[row.to_u64() - 1].children[genus_id] = id.to_u32() }
+                else { m.trie.nodes[parent - 1].children[prev] = id.to_u32() }
+            }
+        }
+        prev = if cached {
+            m.trie.nodes[id - 1].draw(u)
+        } else {
+            m.sample_masked_u(mut logits, inv_t, u, 0, GENUS_OFFSET, mask, enforce_masks)
+        }
+        parent = id
         out16[pos] = prev.to_u8()
         if !permits_trait(mask, prev) { legal = false }
     }

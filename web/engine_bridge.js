@@ -43,8 +43,18 @@ export async function createWasmEngine() {
         if (growing) await drainTools();
       } while (version !== springVersion);
       const decodeMs = performance.now() - start;
-      const buffers = chunks.map(chunk => chunk.buffer);
-      result = await sim('settle', { buffers, decodeMs, enforce: result.decode.enforce }, buffers);
+      let buffers = chunks.map(chunk => chunk.buffer);
+      // Join every range before the next light snapshot. Keep each plan on its decoder.
+      for (const shrub of [1, 0]) {
+        const phase = await sim('settle', { buffers, shrub }, buffers);
+        if (!phase.data) { buffers = []; break; }
+        chunks = await Promise.all(decoders.map((call, i) => {
+          const part = phase.data[i];
+          return call('layer', { part, shrub, generation: phase.generation, seed: phase.seed }, [part.buffer]);
+        }));
+        buffers = chunks.map(chunk => chunk.buffer);
+      }
+      result = await sim('finish', { buffers, decodeMs, enforce: result.decode.enforce }, buffers);
     }
     if (result.overrides) {
       await Promise.all(decoders.map(call => call('set_static', { overrides: result.overrides })));

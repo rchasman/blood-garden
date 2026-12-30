@@ -90,9 +90,9 @@ test "ecology parallel decode matches sequential records across a chunk boundary
     }
     let sequential = Vec.filled<u8>(bytes.len(), 0)
     let boundary = garden_core.CHUNK_PLANTS * 16
-    garden_core.decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
-        0, mut sequential.slice_mut(0, boundary))
-    garden_core.decode_range(model.layout, model.weights, model.masks, conditions, model.terrain_override,
+    let direct = garden_core.Decoder.new(model.layout, model.weights)
+    direct.decode_range(model.masks, conditions, model.terrain_override, 0, mut sequential.slice_mut(0, boundary))
+    direct.decode_range(model.masks, conditions, model.terrain_override,
         garden_core.CHUNK_PLANTS, mut sequential.slice_mut(boundary, bytes.len()))
     assert bytes == sequential
     assert bytes[1023 * 16 + 15] == 17

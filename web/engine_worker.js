@@ -1,7 +1,7 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const url = new URL('./blood_engine.wasm?v=14', import.meta.url);
+  const url = new URL('./blood_engine.wasm?v=15', import.meta.url);
   if (url.protocol === 'file:') url.search = '';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
@@ -25,7 +25,17 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
   const rules = () => new Uint16Array(wasm.memory.buffer, ...masks);
   const overrides = alloc(SLOTS * 4);
   if (role === 'decode') {
-    const outChunk = alloc(count * 16);
+    const outChunk = alloc(count * 16), plan = alloc(count), lights = alloc(count);
+    let handle;
+    function setWeights(next) {
+      // Masks are fixed at init. Compare every weight bit, including signed zero.
+      const current = new Uint32Array(wasm.memory.buffer, ...weights);
+      const incoming = new Uint32Array(next.buffer, next.byteOffset, next.length);
+      if (handle && current.every((word, i) => word === incoming[i])) return;
+      if (handle) wasm.eng_decoder_drop(handle);
+      model().set(next);
+      handle = wasm.eng_decoder_new(...weights);
+    }
     return {
       init(data) { rules().set(data.masks); return {}; },
       set_static(data) {
@@ -34,12 +44,21 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
       },
       decode(data) {
         const { climate, generation, drift, enforce } = data;
-        model().set(data.weights);
+        setWeights(data.weights);
         if (data.overrides) bytes(overrides).set(data.overrides);
-        wasm.eng_decode_chunk(...weights, ...masks, ...overrides, startSlot, count,
+        wasm.eng_decode_chunk(handle, ...masks, ...overrides, startSlot, count,
           climate, 0, generation, drift, enforce, 1 - enforce, ...outChunk);
-        const buffer = bytes(outChunk).slice(0, count * 16).buffer;
-        return { buffer };
+        return { buffer: bytes(outChunk).slice().buffer };
+      },
+      layer({ part, shrub, generation, seed }) {
+        bytes(lights).set(part.subarray(0, count));
+        if (shrub) {
+          bytes(plan).set(part.subarray(count, count * 2));
+          bytes(outChunk).set(part.subarray(count * 2));
+        }
+        wasm.eng_settle_range(handle, ...masks, ...overrides, startSlot, generation, seed, shrub,
+          ...outChunk, ...plan, ...lights);
+        return { buffer: bytes(outChunk).slice().buffer };
       },
     };
   }
@@ -49,6 +68,7 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
   const localWeights = alloc(7456, Float32Array);
   const localM = alloc(7456, Float32Array), localV = alloc(7456, Float32Array);
   const localDocs = 16000, localSteps = 3200, localCorpus = alloc(localDocs * 15);
+  const plan = alloc(SLOTS), lights = alloc(SLOTS);
   const groundField = alloc(SLOTS * 4), pollenBuf = alloc(SLOTS * 2, Uint32Array);
   const parentageBuf = alloc(SLOTS, Uint32Array), faunaBuf = alloc(4096 * 8, Float32Array);
   const seedsBuf = alloc(4096 * 8, Float32Array);
@@ -172,6 +192,9 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
     const [startSlot, count] = words(slice);
     return { startSlot, count };
   });
+  function join(buffers) {
+    for (const [i, buffer] of buffers.entries()) bytes(garden).set(new Uint8Array(buffer), slices[i].startSlot * 16);
+  }
   return {
     init() {
       wasm.eng_init_masks(...masks);
@@ -180,9 +203,23 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
       return { masks: rules().slice(), slices };
     },
     route,
-    settle({ buffers, decodeMs, enforce }) {
-      for (const [i, buffer] of buffers.entries()) bytes(garden).set(new Uint8Array(buffer), slices[i].startSlot * 16);
-      wasm.eng_settle_canopy(...garden, ...overrides, ...weights, ...masks, generation(), seed());
+    settle({ buffers, shrub }) {
+      join(buffers);
+      if (!wasm.eng_settle_canopy(...garden, ...overrides, generation(), seed(), shrub, ...plan, ...lights)) return {};
+      const data = slices.map(({ startSlot, count }) => {
+        const end = startSlot + count;
+        const part = new Uint8Array(count * (shrub ? 18 : 1));
+        part.set(bytes(lights).subarray(startSlot, end));
+        if (shrub) {
+          part.set(bytes(plan).subarray(startSlot, end), count);
+          part.set(bytes(garden).subarray(startSlot * 16, end * 16), count * 2);
+        }
+        return part;
+      });
+      return { data, generation: generation(), seed: seed() };
+    },
+    finish({ buffers, decodeMs, enforce }) {
+      join(buffers);
       bytes(fireBuf).fill(0);
       wasm.eng_init_world(...garden, ...groundField, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, seed());
       groundDirty = true;

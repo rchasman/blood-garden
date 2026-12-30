@@ -39,7 +39,9 @@ test "natural lagoons and spring channels keep floating pads and clear shoreline
         e.garden_buf[at + 4] = 67
         e.garden_buf[at + 15] = 1
     }
-    settle_canopy(mut e.garden_buf, e.terrain_override, e.weights, e.masks, 1, 57)
+    provide { std.tasks.PoolTasks } {
+        settle_canopy(mut e.garden_buf, e.terrain_override, e.weights, e.masks, 1, 57)
+    }
     check_water_cells(e.garden_buf, e.terrain_override, true)
 }
 
