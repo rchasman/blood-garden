@@ -72,7 +72,7 @@ export async function createWasmEngine() {
   }
   function post(url, signal) {
     const path = url.split('?')[0];
-    const interactive = ['/api/spring', '/api/fire/ignite', '/api/fire/step'].includes(path);
+    const interactive = ['/api/spring', '/api/river/step', '/api/ground', '/api/fire/ignite', '/api/fire/step'].includes(path);
     const growing = path === '/api/grow/step';
     const queue = growing ? growth : foreground;
     return new Promise((resolve, reject) => {

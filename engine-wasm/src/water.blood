@@ -1,18 +1,28 @@
 namespace blood_engine
 
-const SPRING_LIMIT: u64 = 28000
 const AQUATIC: [u64; 2] = [72, 104]
-// Iris, Salicornia, Typha and Eriophorum, with wood fern and horsetail.
-const WET_BANK: [u64; 6] = [30, 45, 73, 74, 60, 63]
+const RIVER_TREE: u64 = 55
+const RIVER_POINTS: u64 = 3072
+const FRONT_SIZE: u64 = 16 + RIVER_POINTS * 8
+const RIVER_SIZE: u64 = 16 + FRONT_SIZE * 8
 
 fn is_water_habitat(h: [u8; 4]) -> bool {
     h[1] >= 7 || (h[1] >= 6 && h[0] <= 1)
 }
 
+fn wet_bank(h: [u8; 4], overridden: bool) -> bool {
+    h[1] == 6 && (h[0] >= 2 || overridden)
+}
+
+fn open_water(h: [u8; 4], x: u64, y: u64, overridden: bool) -> bool {
+    if h[0] > 2 || h[3] < 4 { return true }
+    let cover = if h[1] == 6 && overridden { 55u64 } else { 9u64 }
+    flora_hash(x, y, 0x57a7e2) % 100 >= cover
+}
+
 fn land_genus(genus: u64) -> bool {
     for g in AQUATIC { if genus == g { return false } }
-    for i in 0..4u64 { if genus == WET_BANK[i] { return false } }
-    true
+    genus != 30 && genus != 45 && genus != 73 && genus != 74
 }
 
 fn land_genera() -> Vec<u64> {
@@ -21,96 +31,493 @@ fn land_genera() -> Vec<u64> {
     pool
 }
 
-fn terrain_height(x: f32, y: f32) -> f32 {
-    let t = x / 1023.0
-    let valley = (0.016 * x + 0.031 * y).sin() + 0.4 * (0.036 * x - 0.053 * y).sin()
-    2400.0 * t + t * (1.0 - t) * 245.0 * valley
+fn wet_pool(species: [SpeciesSpec], h: [u8; 4]) -> Vec<u64> {
+    let high = [21u64, 68, 78, 7, 76, 64, 65, 74, 63, 71]
+    let middle = [30u64, 63, 60, 61, 21, 7, 3, 9]
+    let low = [73u64, 74, 45, 30, 63, 47]
+    let guild = if h[0] >= 5 { high[..] } else if h[0] >= 2 { middle[..] } else { low[..] }
+    let pool = Vec.new<u64>()
+    for genus in guild {
+        for sp in species {
+            if sp.genus_id == genus && matches_habitat(sp, h) { pool.push(genus); break }
+        }
+    }
+    if !pool.is_empty() { return pool }
+    if h[0] >= 5 { return [68, 76] }
+    if h[0] >= 2 { return [30, 63] }
+    [73, 30, 63]
 }
 
-struct Corridor { slots: Vec<u32>, bands: Vec<u8> }
+// D8 directions run clockwise from east. A half turn gives the parent direction.
+fn d8(slot: u64, direction: u8) -> u64 {
+    let dx = [1i32, 1, 0, -1, -1, -1, 0, 1]
+    let dy = [0i32, 1, 1, 1, 0, -1, -1, -1]
+    let x = (slot % WORLD_W).to_i32() + dx[direction.to_u64()]
+    let y = (slot / WORLD_W).to_i32() + dy[direction.to_u64()]
+    if x < 0 || x >= 1024 || y < 0 || y >= 512 { return PLANT_COUNT }
+    y.to_u64() * WORLD_W + x.to_u64()
+}
 
-// Resolve overlaps before changing terrain, so the flow only joins older channels.
-priv fn Corridor.mark(mut c: Corridor, x: f32, y: f32, r: f32, channel: [u8], vx: f32, vy: f32, mut ground: [u8]) {
-    let outer = r + 4.5
-    let x0 = (x - outer).max(0.0).to_u64()
-    let y0 = (y - outer).max(0.0).to_u64()
-    let x1 = (x + outer + 1.0).min(WORLD_W.to_f32()).to_u64()
-    let y1 = (y + outer + 1.0).min(WORLD_H.to_f32()).to_u64()
-    for row in y0..y1 {
-        for col in x0..x1 {
-            let slot = row * WORLD_W + col
-            if channel[slot * 4 + 1] == 7 { continue }
-            let dx = col.to_f32() - x
-            let dy = row.to_f32() - y
-            let d = (dx * dx + dy * dy).sqrt()
+priv const BUCKETS: u64 = 24576
+priv struct Flood {
+    head: Vec<u64> = Vec.filled<u64>(BUCKETS, PLANT_COUNT),
+    tail: Vec<u64> = Vec.filled<u64>(BUCKETS, PLANT_COUNT),
+    next: Vec<u64> = Vec.filled<u64>(PLANT_COUNT, PLANT_COUNT)
+}
+
+priv fn Flood.enqueue(mut q: Flood, slot: u64, level: u64) {
+    let x = slot % WORLD_W
+    let y = slot / WORLD_W
+    let edge = std.num.min(y, WORLD_H - 1 - y).to_f32()
+    let wall = 40.0 * (1.0 - std.f32.smoothstep(0.0, 16.0, edge))
+    let route = ((terrain_metres(x, y) + wall) * 10.0).round().to_u64()
+    let bucket = std.num.max(level, route)
+    if q.head[bucket] == PLANT_COUNT { q.head[bucket] = slot }
+    else { q.next[q.tail[bucket]] = slot }
+    q.tail[bucket] = slot
+}
+
+@export("eng_river_init")
+pub fn eng_river_init(mut drain: [u8]) {
+    let q = Flood {}
+    std.slice.fill(mut drain, 255u8)
+    for y in 0..WORLD_H {
+        drain[y * WORLD_W] = 8
+        q.enqueue(y * WORLD_W, 0)
+    }
+    for level in 0..BUCKETS {
+        while q.head[level] != PLANT_COUNT {
+            let cell = q.head[level]
+            q.head[level] = q.next[cell]
+            for direction in 0..8u8 {
+                let n = d8(cell, direction)
+                if n == PLANT_COUNT || drain[n] != 255 { continue }
+                drain[n] = (direction + 4) % 8
+                q.enqueue(n, level)
+            }
+        }
+    }
+}
+
+@export("eng_river_clear")
+pub fn eng_river_clear(mut river: [f32], mut river_owner: [u16]) {
+    std.slice.fill(mut river, 0.0f32)
+    std.slice.fill(mut river_owner, 0u16)
+    river[0] = 1.0
+}
+
+@derive(Copy)
+priv struct Valley {
+    x: f32, y: f32, z: f32 = 0.0, bed: f32 = 0.0, s: f32 = 0.0,
+    r: f32 = 1.2, energy: f32 = 0.0, ox: f32 = 0.0, oy: f32 = 0.0
+}
+
+priv fn length(dx: f32, dy: f32) -> f32 { (dx * dx + dy * dy).sqrt() }
+
+priv fn elevation(x: f32, y: f32) -> f32 {
+    terrain_metres(x.round().clamp(0.0, 1023.0).to_u64(), y.round().clamp(0.0, 511.0).to_u64())
+}
+
+priv fn smooth_path(path: [Valley], offsets: bool) -> Vec<Valley> {
+    let result = Vec.with_capacity<Valley>(path.len())
+    for i in 0..path.len() {
+        let p = path[i]
+        if i > 0 && i + 1 < path.len() {
+            let lo = std.num.max(i, 3u64) - 3
+            let hi = std.num.min(i + 4, path.len())
+            let x = 0.0f32
+            let y = 0.0f32
+            for j in lo..hi {
+                x += if offsets { path[j].ox } else { path[j].x }
+                y += if offsets { path[j].oy } else { path[j].y }
+            }
+            x /= (hi - lo).to_f32()
+            y /= (hi - lo).to_f32()
+            if offsets { p.x = (p.x + x).clamp(0.0, 1023.0); p.y = (p.y + y).clamp(0.0, 511.0) }
+            else { p.x = x; p.y = y }
+        }
+        result.push(p)
+    }
+    result
+}
+
+priv fn valley_path(source: u64, drain: [u8]) -> Vec<Valley> {
+    let chain = Vec.new<Valley>()
+    let slot = source
+    while true {
+        chain.push(Valley { x: (slot % WORLD_W).to_f32(), y: (slot / WORLD_W).to_f32() })
+        if drain[slot] == 8 { break }
+        slot = d8(slot, drain[slot])
+    }
+    let path = smooth_path(smooth_path(chain, false), false)
+    let bed = 2400.0f32
+    let s = 0.0f32
+    for i in 0..path.len() {
+        let p = path[i]
+        if i > 0 { s += length(p.x - path[i - 1].x, p.y - path[i - 1].y) }
+        let z = elevation(p.x, p.y)
+        bed = bed.min(z)
+        path[i].s = s
+        path[i].z = z
+        path[i].bed = bed
+    }
+    let phase = 0.0f32
+    for i in 0..path.len() {
+        let p = path[i]
+        let a = path[std.num.max(i, 12u64) - 12]
+        let b = path[std.num.min(i + 12, path.len() - 1)]
+        let slope = (a.bed - b.bed) / (b.s - a.s).max(1.0)
+        let energy = 0.70 * std.f32.smoothstep(300.0, 1650.0, p.z) + 0.30 * std.f32.smoothstep(1.2, 3.2, slope)
+        let r = 1.2 + 3.0 * (1.0 - energy) * (1.0 - energy).sqrt() * std.f32.smoothstep(0.0, 160.0, p.s)
+        path[i].energy = energy
+        path[i].r = r
+        if i == 0 || i + 1 == path.len() { continue }
+        phase += std.f32.TAU * (p.s - path[i - 1].s) / (22.0 * r)
+        let gate = std.f32.smoothstep(0.12, 0.30, energy) * (1.0 - std.f32.smoothstep(0.65, 0.85, energy))
+        let normal = 5.0 * r * gate * phase.sin() / length(b.x - a.x, b.y - a.y).max(0.001)
+        let ox = (a.y - b.y) * normal
+        let oy = (b.x - a.x) * normal
+        for _ in 0..3 {
+            if elevation(p.x + ox, p.y + oy) <= p.z + 18.0 { break }
+            ox *= 0.5
+            oy *= 0.5
+        }
+        path[i].ox = ox
+        path[i].oy = oy
+    }
+    smooth_path(path, true)
+}
+
+@derive(Copy)
+priv struct RiverPoint {
+    x: f32, y: f32, r: f32, energy: f32, arrival: f32,
+    vx: f32 = -1.0, vy: f32 = 0.0, arm: u64 = 0
+}
+
+// Sample by arc length, carrying the fractional interval across polyline vertices.
+priv fn sample_arm(path: [Valley], arm: u64, start: f32) -> Vec<RiverPoint> {
+    let points = Vec.new<RiverPoint>()
+    let first = path[0]
+    let scale = if arm == 0 { 1.0f32 } else { 0.65f32 }
+    let side = if arm == 1 { -1.0f32 } else if arm == 2 { 1.0f32 } else { 0.0f32 }
+    let previous = RiverPoint { x: first.x, y: first.y, r: scale * first.r, energy: first.energy, arrival: start, arm }
+    points.push(previous)
+    let gap = 0.999f32
+    let elapsed = start
+    for i in 1..path.len() {
+        let p = path[i]
+        let spread = (0.45 * (first.x - p.x)).clamp(0.0, 32.0)
+        let y = (p.y + side * spread).clamp(0.0, 511.0)
+        let dx = p.x - previous.x
+        let dy = y - previous.y
+        let ds = length(dx, dy)
+        let duration = ds / (0.6 + p.energy)
+        while gap < ds {
+            let t = gap / ds
+            points.push(RiverPoint { x: previous.x + t * dx, y: previous.y + t * dy,
+                r: previous.r + t * (scale * p.r - previous.r), energy: previous.energy + t * (p.energy - previous.energy),
+                arrival: elapsed + t * duration, arm })
+            gap += 0.999
+        }
+        gap -= ds
+        elapsed += duration
+        previous = RiverPoint { x: p.x, y, r: scale * p.r, energy: p.energy, arrival: elapsed, arm }
+    }
+    if path.len() > 1 { points.push(previous) }
+    for i in 0..points.len() {
+        let a = points[std.num.max(i, 1u64) - 1]
+        let b = points[std.num.min(i + 1, points.len() - 1)]
+        let ds = length(b.x - a.x, b.y - a.y)
+        if ds > 0.0001 {
+            points[i].vx = (b.x - a.x) / ds
+            points[i].vy = (b.y - a.y) / ds
+        }
+    }
+    points
+}
+
+fn plan_river(source: u64, drain: [u8], mut front: [f32], serial: u16) {
+    let path = valley_path(source, drain)
+    let points = sample_arm(path, 0, 0.0)
+    let last = points.len() - 1
+    let total = points[last].arrival
+    let apex = points.len()
+    if source % WORLD_W >= 130 {
+        for i in 0..points.len() {
+            if points[i].x < 90.0 { apex = i; break }
+        }
+        let delta = Vec.new<Valley>()
+        for i in apex..points.len() {
+            let p = points[i]
+            delta.push(Valley { x: p.x, y: p.y, r: p.r, energy: p.energy })
+        }
+        for arm in 1..3u64 {
+            let branch = sample_arm(delta, arm, points[apex].arrival)
+            total = total.max(branch[branch.len() - 1].arrival)
+            for i in 1..branch.len() { points.push(branch[i]) }
+        }
+        std.slice.sort_by_key(mut points[apex..]) { p => p.arrival.to_bits() }
+    }
+    let distance = 0.0f32
+    for i in 1..path.len() { distance += length(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y) }
+    let duration = (1.0 + distance / 600.0).clamp(1.5, 3.0)
+    let count = std.num.min(points.len(), RIVER_POINTS)
+    for i in 0..16u64 { front[i] = 0.0 }
+    front[0] = 1.0
+    front[1] = serial.to_f32()
+    front[3] = count.to_f32()
+    front[7] = apex.to_f32()
+    for i in 0..count {
+        let p = points[i]
+        let at = 16 + i * 8
+        front[at] = p.x
+        front[at + 1] = p.y
+        front[at + 2] = p.r
+        front[at + 3] = duration * p.arrival / total.max(0.001)
+        front[at + 4] = p.vx
+        front[at + 5] = p.vy
+        front[at + 6] = p.energy
+        front[at + 7] = p.arm.to_f32()
+    }
+}
+
+priv const WET_BUDGET: u64 = 4096
+priv const DECODE_BUDGET: u64 = 96
+
+// The index is local to this packet. Zero means absent, positive entries are one-based.
+priv struct RiverBatch {
+    x0: u64, y0: u64, width: u64, index: Vec<u16>,
+    slots: Vec<u64> = Vec.with_capacity<u64>(4192),
+    flow: Vec<[u8; 2]> = Vec.with_capacity<[u8; 2]>(WET_BUDGET),
+    decoded: u64 = 0
+}
+
+priv fn RiverBatch.new(river: [f32], first: u64, fronts: u64, dt: f32) -> RiverBatch {
+    let x0 = WORLD_W
+    let y0 = WORLD_H
+    let x1 = 0u64
+    let y1 = 0u64
+    for k in 0..fronts {
+        let base = 16 + ((first + k) % 8) * FRONT_SIZE
+        if river[base] == 0.0 { continue }
+        let end = river[base + 2] + dt + 0.00001
+        let start = river[base + 5].min(river[base + 6]).to_u64()
+        for i in start..river[base + 3].to_u64() {
+            let at = base + 16 + i * 8
+            if river[at + 3] > end { break }
+            let box = neighbours(cell_at(river[at].round(), river[at + 1].round()), 10)
+            x0 = std.num.min(x0, box.0)
+            x1 = std.num.max(x1, box.1)
+            y0 = std.num.min(y0, box.2)
+            y1 = std.num.max(y1, box.3)
+        }
+    }
+    let width = std.num.max(x1, x0) - x0
+    let height = std.num.max(y1, y0) - y0
+    RiverBatch { x0, y0, width, index: Vec.filled<u16>(width * height, 0) }
+}
+
+priv fn RiverBatch.record(mut batch: RiverBatch, slot: u64) -> u64 {
+    let key = (slot / WORLD_W - batch.y0) * batch.width + (slot % WORLD_W - batch.x0)
+    if batch.index[key] == 0 {
+        batch.slots.push(slot)
+        batch.index[key] = batch.slots.len().to_u16()
+    }
+    batch.index[key].to_u64() - 1
+}
+
+priv fn river_band(h: [u8; 4], d: f32, r: f32) -> u8 {
+    if h[0] >= 2 {
+        if d <= r { return 7 }
+        if d <= r + 1.0 { return 6 }
+        if d <= r + 2.5 { return 5 }
+    } else {
+        if d <= r - 1.0 { return 7 }
+        if d <= r { return 6 }
+        if d <= r + 2.0 { return 5 }
+    }
+    std.num.clamp(h[1] + 1, 4u8, 5u8)
+}
+
+priv fn flow_byte(direction: f32, scale: f32) -> u8 {
+    (128.0 + (direction * scale).round().clamp(-127.0, 127.0)).to_u8()
+}
+
+priv fn RiverBatch.wet(mut batch: RiverBatch, point: [f32], serial: u16, mut owner: [u16],
+                       mut overrides: [u8], mut garden: [u8]) -> bool {
+    let r = point[2]
+    let energy = point[6]
+    let outer = r + 3.0 + 2.0 * (1.0 - energy)
+    let box = neighbours(cell_at(point[0].round(), point[1].round()), outer.ceil().to_u64())
+    // Reserve an entire disk before processing it. A paused cursor always points at a complete disk.
+    if batch.slots.len() + (box.1 - box.0) * (box.3 - box.2) > WET_BUDGET { return false }
+    let calm = elevation(point[0], point[1]) < 900.0 && energy < 0.35
+    for y in box.2..box.3 {
+        for x in box.0..box.1 {
+            let d = length(x.to_f32() - point[0], y.to_f32() - point[1])
             if d > outer { continue }
-            let band = if d <= r { 7u8 } else if d <= r + 1.0 { 6u8 } else if d <= r + 2.5 { 5u8 } else { 4u8 }
-            if c.bands[slot] == 0 {
-                if c.slots.len() == SPRING_LIMIT { return }
-                c.slots.push(slot.to_u32())
+            let slot = y * WORLD_W + x
+            if owner[slot] != 0 && owner[slot] != serial { continue }
+            let at = slot * 4
+            let h = transect_habitat(x, y, 0.0, 0)
+            let band = river_band(h, d, r)
+            let prior = if overrides[at] == 255 { 0u8 } else { overrides[at + 1] }
+            if owner[slot] == serial && prior >= band && !living_tree(garden, slot) { continue }
+            h[1] = std.num.max(std.num.max(band, h[1]), std.num.max(prior, garden[slot * 16 + 1]))
+            let water = is_water_habitat(h)
+            if water { h[3] = if calm { 6 } else { 3 } }
+            owner[slot] = serial
+            for k in 0..4u64 {
+                overrides[at + k] = h[k]
+                garden[slot * 16 + k] = h[k]
             }
-            if band <= c.bands[slot] { continue }
-            c.bands[slot] = band
-            if !ground.is_empty() && band >= 5 {
-                let scale = if band == 7 { 64.0f32 } else { (band - 4).to_f32() * 12.0 }
-                ground[slot * 4 + 2] = (128.0 + (vx * scale).round().clamp(-127.0, 127.0)).to_u8()
-                ground[slot * 4 + 3] = (128.0 + (vy * scale).round().clamp(-127.0, 127.0)).to_u8()
+            let index = batch.record(slot)
+            let scale = if water { (0.22 + 1.6 * energy) * 64.0 } else if h[1] == 6 { 24.0f32 } else { 12.0f32 }
+            let flow = [flow_byte(point[4], scale), flow_byte(point[5], scale)]
+            if index == batch.flow.len() { batch.flow.push(flow) } else { batch.flow[index] = flow }
+        }
+    }
+    true
+}
+
+priv fn RiverBatch.advance(mut batch: RiverBatch, dt: f32, mut f: [f32], mut owner: [u16],
+                           mut overrides: [u8], mut garden: [u8]) -> bool {
+    let serial = f[1].to_u16()
+    let end = f[2] + dt
+    let cursor = f[4].to_u64()
+    while cursor < f[3].to_u64() {
+        let at = 16 + cursor * 8
+        if f[at + 3] > end + 0.00001 { break }
+        let arm = f[at + 7].to_u64()
+        let other = owner[cell_at(f[at].round(), f[at + 1].round())]
+        if other != 0 && other != serial {
+            if arm == 0 && cursor <= f[7].to_u64() { f[3] = cursor.to_f32(); break }
+            f[8 + arm] = 1.0
+        }
+        if f[8 + arm] != 0.0 { f[at + 7] = -1.0 }
+        else if !batch.wet(f[at..at + 8], serial, mut owner, mut overrides, mut garden) { return false }
+        cursor += 1
+        f[4] = cursor.to_f32()
+    }
+    f[2] = end
+    true
+}
+
+priv fn RiverBatch.arrive(batch: RiverBatch, overrides: [u8], mut garden: [u8], mut fire: [u32],
+                          mut ground: [u8], mut pollen: [u64], mut parentage: [u32]) {
+    let crowns = Vec.new<u64>()
+    for i in 0..batch.slots.len() {
+        let slot = batch.slots[i]
+        let h = slot_habitat(overrides, slot)
+        let at = slot * 16
+        let water = is_water_habitat(h)
+        if h[1] >= 6 { quench(mut fire, slot) }
+        if water || (living_tree(garden, slot) && !dry_rooting(garden, overrides, slot)) || (h[1] == 6 && !living_tree(garden, slot)) {
+            if garden[at + 15] != 0 && life_form(garden[at..at + 16]) >= 2 { crowns.push(slot) }
+            garden[at + 15] = 0
+            pollen[slot] = 0
+            parentage[slot] = 0
+        }
+        ground[slot * 4] = compute_canopy_light(garden, slot)
+        ground[slot * 4 + 2] = batch.flow[i][0]
+        ground[slot * 4 + 3] = batch.flow[i][1]
+        if water { ground[slot * 4 + 1] = 96 }
+        else if h[0] <= 1 { ground[slot * 4 + 1] = 176 }
+    }
+    for slot in crowns { refresh_canopy(garden, slot, mut ground) }
+}
+
+// Rhizomes spread across contiguous cells of the same shallow-water habitat.
+priv fn extend_reeds(slot: u64, h: [u8; 4], owner: [u16], mut garden: [u8]) -> bool {
+    if h[0] > 1 || h[1] != 6 { return false }
+    for dir in 0..8u8 {
+        let other = d8(slot, dir)
+        if other == PLANT_COUNT || owner[other] != owner[slot] { continue }
+        let at = other * 16
+        if garden[at + 15] == 0 || garden[at] != h[0] || garden[at + 1] != 6 || garden[at + 2] != h[2] || garden[at + 3] != h[3] { continue }
+        for k in 4..16u64 { garden[slot * 16 + k] = garden[at + k] }
+        return true
+    }
+    false
+}
+
+priv fn RiverBatch.germinate(mut batch: RiverBatch, mut f: [f32], trees: bool, owner: [u16], overrides: [u8],
+                             mut garden: [u8], mut ground: [u8], mut pollen: [u64], mut parentage: [u32],
+                             mut decoder: Decoder, masks: [u16], species: [SpeciesSpec], generation: u8) {
+    let field = if trees { 5u64 } else { 6u64 }
+    let lag = if trees { 12u64 } else { 8u64 }
+    let wet = f[4].to_u64()
+    let end = if wet == f[3].to_u64() { wet } else { std.num.max(wet, lag) - lag }
+    let serial = f[1].to_u16()
+    for i in f[field].to_u64()..end {
+        let at = 16 + 8 * i
+        if f[at + 7] >= 0.0 {
+            let outer = f[at + 2] + 3.0 + 2.0 * (1.0 - f[at + 6])
+            let box = neighbours(cell_at(f[at].round(), f[at + 1].round()), outer.ceil().to_u64())
+            for y in box.2..box.3 {
+                for x in box.0..box.1 {
+                    let slot = y * WORLD_W + x
+                    if owner[slot] != serial || length(x.to_f32() - f[at], y.to_f32() - f[at + 1]) > outer { continue }
+                    let g = slot * 16
+                    let h = slot_habitat(overrides, slot)
+                    let hash = flora_hash(x, y, DRIFT_SEED)
+                    if trees {
+                        if !riverside_candidate(overrides, slot) || living_tree(garden, slot) || !crown_space(garden, overrides, slot) { continue }
+                    } else {
+                        if garden[g + 15] != 0 || (h[1] < 6 && hash % 12 != 0) { continue }
+                        if is_water_habitat(h) && open_water(h, x, y, true) { continue }
+                        if !is_water_habitat(h) { h[3] = light_for(garden, slot, 0) }
+                    }
+                    if batch.slots.len() == WET_BUDGET + DECODE_BUDGET { return }
+                    if !extend_reeds(slot, h, owner, mut garden) {
+                        if batch.decoded == DECODE_BUDGET { return }
+                        let pool: Vec<u64> = if trees { [RIVER_TREE] } else { site_genera(species, h, [0, 1]) }
+                        let rng = Rng.new(flora_hash(x, y, generation.to_u64()))
+                        let u = rng.uniform().to_f32()
+                        let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation,
+                            mut garden[g..g + 16], .Some(pool[..]))
+                        assert legal
+                        batch.decoded += 1
+                    }
+                    let _ = batch.record(slot)
+                    pollen[slot] = 0
+                    parentage[slot] = 0
+                    if trees { refresh_canopy(garden, slot, mut ground) }
+                }
             }
         }
+        f[field] = (i + 1).to_f32()
     }
 }
 
-fn trace_spring(cx: f32, cy: f32, channel: [u8], mut ground: [u8]) -> Corridor {
-    let c = Corridor { slots: Vec.with_capacity<u32>(SPRING_LIMIT), bands: Vec.filled<u8>(PLANT_COUNT, 0) }
-    let x = cx.clamp(0.0, WORLD_W.to_f32() - 1.0)
-    let y = cy.clamp(0.0, WORLD_H.to_f32() - 1.0)
-    let seed = (flora_hash(x.to_u64(), y.to_u64(), DRIFT_SEED) % 6283).to_f32() * 0.001
-    let vx = -1.0f32
-    let vy = 0.0f32
-    let forks = 0u64
-    let fork_age = 0u64
-    let side = 1.0f32
-    for step in 0..1200u64 {
-        let slot = y.round().to_u64() * WORLD_W + x.round().to_u64()
-        if channel[slot * 4 + 1] == 7 || c.slots.len() == SPRING_LIMIT { break }
-        let gx = (terrain_height(x - 1.0, y) - terrain_height(x + 1.0, y)) * 0.5
-        let gy = (terrain_height(x, y - 1.0) - terrain_height(x, y + 1.0)) * 0.5
-        let slope = (gx * gx + gy * gy).sqrt()
-        let phase = step.to_f32() * 0.055 + seed
-        let bend = phase.sin() * 0.35
-        let flat = 1.0 - std.f32.smoothstep(1.1, 2.55, slope)
-        let flow = std.f32.smoothstep(0.0, (cx - 24.0).max(1.0), cx - x)
-        let radius = 1.2 + 2.6 * flow + flat * (1.4 + 0.9 * phase.cos().abs())
-        c.mark(x, y, radius, channel, vx, vy, mut ground)
-        if x <= 24.0 { break }
-        // A side arm diverges on a flat reach and converges as the bar narrows.
-        if fork_age == 0 && forks < 2 && x < 570.0 - forks.to_f32() * 290.0 && x > 135.0 && flat > 0.38 {
-            fork_age = 1
-            forks += 1
-            side = if y < 32.0 || (y < 480.0 && gy < 0.0) { 1.0 } else { -1.0 }
-        }
-        if fork_age > 0 {
-            let spread = (fork_age.to_f32() * std.f32.PI / 110.0).sin()
-            let arm_y = (y + side * spread * spread * 16.0).clamp(0.0, WORLD_H.to_f32() - 1.0)
-            let arm_slot = arm_y.round().to_u64() * WORLD_W + x.round().to_u64()
-            if channel[arm_slot * 4 + 1] == 7 { fork_age = 0 } else {
-                let arm_vy = vy + side * (fork_age.to_f32() * std.f32.TAU / 110.0).sin() * (16.0 * std.f32.PI / 110.0)
-                c.mark(x, arm_y, radius * 0.6, channel, vx, arm_vy, mut ground)
-                fork_age = (fork_age + 1) % 110
-            }
-        }
-        let edge = (1.0 - std.f32.smoothstep(0.0, 24.0, y)) - std.f32.smoothstep(487.0, 511.0, y)
-        vx = 0.72 * vx + 0.28 * gx / slope
-        vy = 0.72 * vy + 0.28 * (gy / slope + bend + edge)
-        let speed = (vx * vx + vy * vy).sqrt()
-        vx /= speed
-        vy /= speed
-        x += vx
-        y = (y + vy).clamp(0.0, WORLD_H.to_f32() - 1.0)
+fn river_tick(dt: f32, first: u64, fronts: u64, generation: u32, weights: [f32], masks: [u16],
+              mut overrides: [u8], mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32],
+              mut garden: [u8], mut river: [f32], mut owner: [u16], mut packet: [u8], mut stats: [u32]) -> u32 {
+    let batch = RiverBatch.new(river, first, fronts, dt)
+    for k in 0..fronts {
+        let base = 16 + ((first + k) % 8) * FRONT_SIZE
+        if river[base] == 0.0 { continue }
+        if !batch.advance(dt, mut river[base..base + FRONT_SIZE], mut owner, mut overrides, mut garden) { break }
     }
-    c
-}
-
-fn is_open_water(x: u64, y: u64) -> bool {
-    flora_hash(x, y, 0x57a7e2) % 100 >= 9
+    batch.arrive(overrides, mut garden, mut fire, mut ground, mut pollen, mut parentage)
+    stats[3] = batch.slots.len().to_u32()
+    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
+    let species = flora_species()
+    for k in 0..fronts {
+        let base = 16 + ((first + k) % 8) * FRONT_SIZE
+        if river[base] == 0.0 { continue }
+        for trees in [true, false] {
+            batch.germinate(mut river[base..base + FRONT_SIZE], trees, owner, overrides, mut garden, mut ground,
+                mut pollen, mut parentage, mut decoder, masks, species, std.num.max(generation.to_u8(), 1u8))
+        }
+        if river[base + 5] == river[base + 3] && river[base + 6] == river[base + 3] {
+            river[base] = 0.0
+            river[2] -= 1.0
+        }
+    }
+    for i in 0..batch.slots.len() { patch_record(mut packet, i, batch.slots[i], garden) }
+    stats[0] = batch.slots.len().to_u32()
+    stats[1] = (batch.decoded * 15).to_u32()
+    stats[2] = river[2].to_u32()
+    patch_header(mut packet, batch.slots.len(), stats[1])
 }

@@ -84,6 +84,12 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
                         bare_if_illegal: u32, mut out_garden: [u8]) -> u32 {
     let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
     let land = land_genera()
+    let species = flora_species()
+    let banks = Vec.with_capacity<Vec<u64>>(512)
+    let alder = [RIVER_TREE]
+    for i in 0..512u64 {
+        banks.push(wet_pool(species, [(i / 64).to_u8(), 6, (i / 8 % 8).to_u8(), (i % 8).to_u8()]))
+    }
     let alive = 0u32
     for i in 0..count.to_u64() {
         let slot = start_slot.to_u64() + i
@@ -94,9 +100,12 @@ pub fn eng_decode_chunk(weights: [f32], masks: [u16], overrides: [u8], start_slo
         let u = spatial_genus_u(x, y, drift_seed.to_u64(), 0.72)
         let rng = Rng.new(flora_hash(x, y, drift_seed.to_u64()))
         let at = i * 16
+        let key = habitat[0].to_u64() * 64 + habitat[2].to_u64() * 8 + habitat[3].to_u64()
+        let pool = if wet_bank(habitat, overrides[slot * 4] != 255) { banks[key][..] }
+            else if water { AQUATIC[..] } else if riverside_candidate(overrides, slot) { alder[..] } else { land[..] }
         let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, enforce_masks != 0,
-            generation.to_u8(), mut out_garden[at..at + 16], if water { .Some(AQUATIC[..]) } else if habitat[1] == 6 { .Some(WET_BANK[..]) } else { .Some(land[..]) })
-        if (water && is_open_water(x, y)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
+            generation.to_u8(), mut out_garden[at..at + 16], .Some(pool))
+        if (water && open_water(habitat, x, y, overrides[slot * 4] != 255)) || (!legal && bare_if_illegal != 0) { out_garden[at + 15] = 0 }
         if out_garden[at + 15] != 0 { alive += 1 }
     }
     alive
@@ -129,7 +138,9 @@ pub fn eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32
         let x = slot % WORLD_W
         let y = slot / WORLD_W
         let form = if canopy_site(garden, overrides, slot) { 3u8 } else if grove_mask(x, y) == 0 { 1u8 } else { 2u8 }
-        let pool = site_genera(species, h, [0, form])
+        let pool: Vec<u64> = if riverside_candidate(overrides, slot) && crown_space(garden, overrides, slot) {
+            [RIVER_TREE]
+        } else { site_genera(species, h, [0, form]) }
         let u = rng.uniform().to_f32()
         let legal = decoder.generate_plant(h, masks, INV_TEMP, u, mut rng, true, generation.to_u8(),
             mut garden[at..at + 16], .Some(pool[..]))
@@ -151,7 +162,7 @@ pub fn eng_breed_patch(cx: f32, cy: f32, radius: f32, generation: u32, seed: u32
     stats_out[0] = count.to_u32()
     stats_out[1] = (count * 15).to_u32()
     stats_out[2] = alive
-    patch_header(mut patch_out, count)
+    patch_header(mut patch_out, count, stats_out[1])
 }
 
 @export("eng_unmasked_legality")
@@ -183,25 +194,44 @@ fn put_word(mut out: [u8], at: u64, value: u32) {
     for i in 0..4u64 { out[at + i] = ((value >> (8 * i).to_u32()) & 255).to_u8() }
 }
 
-@export("eng_spring")
-pub fn eng_spring(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
-                  weights: [f32], masks: [u16], mut overrides: [u8], mut fire_buf: [u8],
-                  mut garden: [u8], mut packet_out: [u8]) -> u32 {
-    let empty = Vec.new<u8>()
-    let stats = [0u32; 2]
-    carve(cx, cy, climate_c, canopy, generation, weights, masks, mut overrides, mut empty, mut fire_buf, mut garden, mut packet_out, mut stats)
-}
-
 @export("eng_spring_flow")
 pub fn eng_spring_flow(x: f32, y: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
-                       mut ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32 {
-    carve(x, y, 0.0, 0, generation, weights, masks, mut overrides, mut ground_field, mut fire_buf, mut garden, mut patch_out, mut stats_out)
+                       mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
+                       drain: [u8], mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32 {
+    let source = cell_at(x.round(), y.round())
+    if river_owner[source] == 0 && river[0] <= 65535.0 {
+        for i in 0..8u64 {
+            let base = 16 + i * FRONT_SIZE
+            if river[base] != 0.0 { continue }
+            let serial = std.num.max(river[0].to_u16(), 1u16)
+            plan_river(source, drain, mut river[base..base + FRONT_SIZE], serial)
+            river[0] = serial.to_f32() + 1.0
+            river[2] += 1.0
+            return river_tick(0.0, i, 1, generation, weights, masks, mut overrides, mut ground, mut fire, mut pollen,
+                mut parentage, mut garden, mut river, mut river_owner, mut patch_out, mut stats)
+        }
+    }
+    stats[0] = 0
+    stats[1] = 0
+    stats[2] = river[2].to_u32()
+    stats[3] = 0
+    patch_header(mut patch_out, 0, 0)
 }
 
-fn patch_header(mut packet: [u8], count: u64) -> u32 {
+@export("eng_river_step")
+pub fn eng_river_step(dt: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
+                      mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
+                      mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32 {
+    let first = river[1].to_u64()
+    river[1] = ((first + 1) % 8).to_f32()
+    river_tick(dt.clamp(0.0, 0.05), first, 8, generation, weights, masks, mut overrides, mut ground, mut fire,
+        mut pollen, mut parentage, mut garden, mut river, mut river_owner, mut patch_out, mut stats)
+}
+
+fn patch_header(mut packet: [u8], count: u64, tokens: u32) -> u32 {
     put_word(mut packet, 0, 0x54504742)
     put_word(mut packet, 4, count.to_u32())
-    put_word(mut packet, 8, (count * 15).to_u32())
+    put_word(mut packet, 8, tokens)
     put_word(mut packet, 12, 1)
     (16 + count * 20).to_u32()
 }
@@ -210,63 +240,6 @@ fn patch_record(mut packet: [u8], index: u64, slot: u64, garden: [u8]) {
     let offset = 16 + index * 20
     put_word(mut packet, offset, slot.to_u32())
     for k in 0..16u64 { packet[offset + 4 + k] = garden[slot * 16 + k] }
-}
-
-priv fn carve(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
-              weights: [f32], masks: [u16], mut overrides: [u8], mut ground: [u8], mut fire_buf: [u8],
-              mut garden: [u8], mut packet_out: [u8], mut stats: [u32]) -> u32 {
-    let c = trace_spring(cx, cy, overrides, mut ground)
-    let count = c.slots.len()
-    stats[0] = count.to_u32()
-    stats[1] = (count * 15).to_u32()
-    let decoder = Decoder.new(Layout.new(VOCAB_SIZE), weights)
-    let species = flora_species()
-    for i in 0..count {
-        let slot = c.slots[i].to_u64()
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let habitat = effective_habitat(x, y, climate_c, canopy.to_u64(), overrides)
-        let at = slot * 16
-        if !ground.is_empty() && garden[at + 15] != 0 && overrides[slot * 4] == 255 {
-            for k in 0..3u64 { habitat[k] = garden[at + k] }
-        }
-        habitat[1] = std.num.max(c.bands[slot], std.num.max(habitat[1], garden[at + 1]))
-        for k in 0..4u64 { overrides[slot * 4 + k] = habitat[k] }
-    }
-    // Resolve the whole shoreline before selecting any new canopy sites.
-    for i in 0..count {
-        let slot = c.slots[i].to_u64()
-        let x = slot % WORLD_W
-        let y = slot / WORLD_W
-        let at = slot * 16
-        let habitat = slot_habitat(overrides, slot)
-        let water = is_water_habitat(habitat)
-        if habitat[1] >= 6 { quench(mut fire_buf, slot) }
-        if water {
-            habitat[3] = 6
-            if !ground.is_empty() { ground[slot * 4 + 1] -= std.num.min(ground[slot * 4 + 1], 12u8) }
-        } else {
-            habitat[3] = light_for(garden, slot, 0)
-        }
-        overrides[slot * 4 + 3] = habitat[3]
-        let rng = Rng.new(flora_hash(x, y, generation.to_u64()))
-        let u = rng.uniform().to_f32()
-        let trees = c.bands[slot] < 6 && canopy_site(garden, overrides, slot)
-        let pool = site_genera(species, habitat, [0, if trees { 3 } else { 2 }])
-        let legal = decoder.generate_plant(habitat, masks, INV_TEMP, u, mut rng, true,
-            std.num.max(generation.to_u8(), 1u8), mut garden[at..at + 16], .Some(pool[..]))
-        assert legal
-        if water && is_open_water(x, y) { garden[at + 15] = 0 }
-        if fire_buf[slot * 5 + 4] == 2 {
-            fire_buf[slot * 5 + 4] = 3
-            fire_buf[slot * 5] = 0
-        }
-        patch_record(mut packet_out, i, slot, garden)
-    }
-    if !ground.is_empty() {
-        for id in c.slots { refresh_canopy(garden, id.to_u64(), mut ground) }
-    }
-    patch_header(mut packet_out, count)
 }
 
 @export("eng_fire_ignite")

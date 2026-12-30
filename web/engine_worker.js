@@ -1,7 +1,7 @@
 const SLOTS = 524288, DOCS = 44000;
 
 async function loadEngine() {
-  const url = new URL('./blood_engine.wasm?v=10', import.meta.url);
+  const url = new URL('./blood_engine.wasm?v=11', import.meta.url);
   if (url.protocol === 'file:') url.search = '';
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Blood engine: HTTP ${response.status}`);
@@ -52,13 +52,21 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
   const groundField = alloc(SLOTS * 4), pollenBuf = alloc(SLOTS * 2, Uint32Array);
   const parentageBuf = alloc(SLOTS, Uint32Array), faunaBuf = alloc(4096 * 8, Float32Array);
   const seedsBuf = alloc(4096 * 8, Float32Array);
-  const ecoStats = alloc(5, Uint32Array), ecoPatch = alloc(2576);
+  const ecoStats = alloc(6, Uint32Array), ecoPatch = alloc(2576);
   const floats = slice => new Float32Array(wasm.memory.buffer, ...slice).slice();
   const words = slice => new Uint32Array(wasm.memory.buffer, ...slice);
-  let groundDirty = false;
-  const packetOut = alloc(16 + Math.max(28000, 16384) * 20), focusOut = alloc(16), tokensOut = alloc(1, Uint32Array);
+  const drain = alloc(SLOTS), river = alloc(16 + 8 * (16 + 3072 * 8), Float32Array);
+  const riverOwner = alloc(SLOTS, Uint16Array), riverStats = alloc(4, Uint32Array);
+  // The river ABI addresses the shared fire and pollen storage in 32- and 64-bit words.
+  const riverFire = [fireBuf[0], fireBuf[1] / 4], riverPollen = [pollenBuf[0], SLOTS];
+  let groundDirty = false, activeRivers = 0;
+  const packetOut = alloc(16 + 16384 * 20), focusOut = alloc(16), tokensOut = alloc(1, Uint32Array);
   const packet = size => bytes(packetOut).slice(0, size >>> 0).buffer;
-  const clear = () => wasm.eng_clear_sim(...overrides, ...fireBuf);
+  function clear() {
+    wasm.eng_clear_sim(...overrides, ...fireBuf);
+    wasm.eng_river_clear(...river, ...riverOwner);
+    activeRivers = 0;
+  }
   function aliveCount() {
     const records = bytes(garden);
     let alive = 0;
@@ -112,11 +120,12 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
         return decode(d, false);
       case 5: return decode(1, false);
       case 6: {
+        words(ecoStats)[5] = activeRivers;
         const size = wasm.eng_eco_step(a, x, y, b, z, w, c, ...weights, ...masks, ...overrides, ...groundField,
           ...fireBuf, ...pollenBuf, ...parentageBuf, ...faunaBuf, ...seedsBuf, ...garden, ...ecoPatch, ...ecoStats);
         const ground = groundDirty || a % 10 === 0 ? bytes(groundField).slice() : undefined;
         groundDirty = false;
-        const stats = [...words(ecoStats)];
+        const stats = [...words(ecoStats).subarray(0, 5)];
         wasm.eng_bridge_record_patch(...br, stats[4], alive());
         return reply({ patch: bytes(ecoPatch).slice(0, size), fauna: floats(faunaBuf), seeds: floats(seedsBuf), ground, stats });
       }
@@ -132,20 +141,19 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
         groundDirty = true;
         return reply(packet(size), length);
       }
-      case 9: {
-        const size = wasm.eng_spring_flow(x, y, a, ...weights, ...masks, ...overrides, ...groundField,
-          ...fireBuf, ...garden, ...packetOut, ecoStats[0], 2);
-        const [count, tokens] = words(ecoStats), patch = words([packetOut[0], size / 4]);
-        const parents = words(parentageBuf), pollen = words(pollenBuf);
-        for (let i = 0; i < count; i++) {
-          const slot = patch[4 + 5 * i];
-          parents[slot] = 0;
-          pollen.fill(0, slot * 2, slot * 2 + 2);
-        }
-        groundDirty = true;
-        wasm.eng_bridge_record_patch(...br, tokens, aliveCount());
-        return { ...reply(packet(size)), overrides: bytes(overrides).slice() };
+      case 9: case 12: {
+        const world = [...weights, ...masks, ...overrides, ...groundField, ...riverFire, ...riverPollen, ...parentageBuf, ...garden];
+        const state = [...river, ...riverOwner, ...packetOut, ...riverStats];
+        const size = id === 9
+          ? wasm.eng_spring_flow(x, y, a, ...world, ...drain, ...state)
+          : wasm.eng_river_step(x, a, ...world, ...state);
+        const [, tokens, active, wet] = words(riverStats);
+        activeRivers = active;
+        if (wet) groundDirty = true;
+        wasm.eng_bridge_record_river(...br, tokens, aliveCount(), active);
+        return { ...reply(packet(size)), overrides: wet ? bytes(overrides).slice() : undefined };
       }
+      case 13: return reply(bytes(groundField).slice().buffer);
       case 10: return afterFire(wasm.eng_fire_ignite(x, y, z, ...fireBuf, ...garden, ...packetOut), 0);
       case 11: {
         const size = wasm.eng_fire_step(x, y, z, a, ...weights, ...masks, ...overrides, ...groundField,
@@ -164,6 +172,7 @@ function allocate(wasm, { role, startSlot, count, workerCount }) {
   return {
     init() {
       wasm.eng_init_masks(...masks);
+      wasm.eng_river_init(...drain);
       clear();
       return { masks: rules().slice(), slices };
     },

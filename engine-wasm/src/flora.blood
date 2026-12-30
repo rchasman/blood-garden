@@ -565,15 +565,25 @@ fn flora_noise(x: u64, y: u64, period: u64, seed: u64) -> f32 {
 
 fn flora_band(value: f32) -> u8 { value.clamp(0.0, 7.0).to_u8() }
 
+fn terrain_fold(a: f32, b: f32) -> f32 {
+    (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
+}
+
+fn terrain_metres(x: u64, y: u64) -> f32 {
+    let t = x.to_f32() / 1023.0
+    let relief = flora_noise(x, y, 16, 173)
+    let fold = terrain_fold(x.to_f32(), y.to_f32())
+    2400.0 * t + t * (1.0 - t) * (245.0 * fold + 100.0 * relief)
+}
+
 pub fn transect_habitat(x: u64, y: u64, climate_shift_c: f32, canopy_shade: u64) -> [u8; 4] {
     let a = x.to_f32()
     let b = y.to_f32()
-    let t = a / 1023.0
     let relief = flora_noise(x, y, 16, 173)
-    let fold = (0.016 * a + 0.031 * b).sin() + 0.4 * (0.083 * a - 0.053 * b).sin()
+    let fold = terrain_fold(a, b)
     // Relief vanishes at the two fixed termini. Apply the lapse rate before
     // quantising, so fractions of a degree still move the ecotones.
-    let metres = 2400.0 * t + t * (1.0 - t) * (245.0 * fold + 100.0 * relief)
+    let metres = terrain_metres(x, y)
     let elev = flora_band((metres - 154.0 * climate_shift_c) / 300.0)
 
     let coast = 1.0 - std.f32.smoothstep(95.0, 170.0, a)

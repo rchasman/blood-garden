@@ -139,21 +139,37 @@ test "fire advances one fixed tick and regrows without changing soil" {
     assert garden[2] == 3 && garden[3] == 7 && garden[15] == 2 && tokens[0] == 15
 }
 
-test "spring vectors run downstream faster than the banks" {
-    let fire = Vec.filled<u8>(PLANT_COUNT * 5, 0)
-    let garden = Vec.filled<u8>(PLANT_COUNT * 16, 0)
-    let ground = Vec.filled<u8>(PLANT_COUNT * 4, 128)
-    let terrain = Vec.filled<u8>(PLANT_COUNT * 4, 255)
-    let packet = Vec.filled<u8>(560016, 0)
-    let stats = [0u32; 2]
-    let masks = build_genus_masks()
-    let weights = Vec.filled<f32>(7456, 0.0)
-    let size = eng_spring_flow(42.0, 50.0, 1, weights, masks, mut terrain, mut ground, mut fire, mut garden, mut packet, mut stats)
-    assert stats[0] > 100 && size == 16 + stats[0] * 20
-    let source = (50u64 * WORLD_W + 42) * 4
-    assert terrain[source + 1] == 7 && ground[source + 2] == 64 && ground[source + 3] == 128
-    assert garden[source * 4 + 1] == 7 && garden[source * 4 + 81] >= 4
-    assert ground[source + 14] > 100 && ground[source + 14] < 128 && ground[source + 22] == 128
+struct RiverTest {
+    drain: Vec<u8> = Vec.filled<u8>(PLANT_COUNT, 0),
+    river: Vec<f32> = Vec.filled<f32>(RIVER_SIZE, 0.0),
+    owner: Vec<u16> = Vec.filled<u16>(PLANT_COUNT, 0),
+    fire: Vec<u32> = Vec.filled<u32>(655360, 0),
+    pollen: Vec<u64> = Vec.filled<u64>(PLANT_COUNT, 0),
+    patch: Vec<u8> = Vec.filled<u8>(83856, 0),
+    stats: [u32; 4] = [0; 4]
+}
+
+test "spring head flows immediately with a fast channel and directional banks" {
+    let w = HabitatTest {}
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    let size = eng_spring_flow(990.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+    assert r.stats[0] > 20 && size == 16 + r.stats[0] * 20 && r.stats[2] == 1 && r.stats[1] == 0
+    let source = 250 * WORLD_W + 990
+    assert w.terrain[source * 4 + 1] == 7 && w.terrain[source * 4 + 3] == 3
+    assert w.garden[source * 16 + 1] == 7 && w.garden[source * 16 + 15] == 0
+    assert w.terrain[(source - 20) * 4] == 255
+    for i in 0..4u64 {
+        let at = (source + i) * 4
+        let vx = w.ground[at + 2].to_f32() - 128.0
+        let vy = w.ground[at + 3].to_f32() - 128.0
+        let speed = (vx * vx + vy * vy).sqrt()
+        if i < 2 { assert speed > 80.0 && vx < 0.0 }
+        else if i == 2 { assert (speed - 24.0).abs() < 1.0 }
+        else { assert (speed - 12.0).abs() < 1.0 }
+    }
 }
 
 test "canopy responds to a living tree and preserves the river" {
@@ -196,7 +212,7 @@ test "bee pollen reaches an upwind mother, flies feed traps and ash grows a lega
     let lineage = Vec.filled<u32>(PLANT_COUNT, 0)
     let fauna = Vec.filled<f32>(32768, 0.0)
     let seeds = Vec.filled<f32>(32768, 0.0)
-    let stats = [0u32; 5]
+    let stats = [0u32; 6]
     let packet = [0u8; 2576]
     let weights = Vec.filled<f32>(7456, 0.0)
     let masks = build_genus_masks()
@@ -261,23 +277,22 @@ test "river recruits travel downstream and unsuitable mothers yield immigrants" 
     let lineage = Vec.filled<u32>(PLANT_COUNT, 0)
     let fauna = Vec.filled<f32>(32768, 0.0)
     let seeds = Vec.filled<f32>(32768, 0.0)
-    let stats = [0u32; 5]
+    let stats = [0u32; 6]
     let packet = [0u8; 2576]
     let weights = Vec.filled<f32>(7456, 0.0)
     let masks = build_genus_masks()
     let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
-    for k in 0..16u64 { garden[208 + k] = plant[k] }
+    for k in 0..16u64 { garden[336 + k] = plant[k] }
     for k in 0..4u64 { terrain[40 + k] = plant[k] }
     eng_init_world(garden, mut ground, mut pollen, mut lineage, mut fauna, mut seeds, 42)
-    ground[42] = 64
-    ground[54] = 64
+    for x in 10..22u64 { ground[x * 4 + 2] = 64 }
     for tick in 0..9u32 {
         let size = eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, weights, masks, terrain, mut ground, mut fire,
             mut pollen, mut lineage, mut fauna, mut seeds, mut garden, mut packet, mut stats)
-        if tick == 0 { assert size == 16 && seeds[2] == 13.0 && seeds[4] == 10.0 && seeds[7] == 3.0 }
+        if tick == 0 { assert size == 16 && seeds[2] == 21.0 && seeds[4] == 10.0 && seeds[7] == 3.0 }
     }
-    assert lineage[10] == 0x03030010
-    seeds[2] = 13.0
+    assert lineage[10] == 0x030b0010
+    seeds[2] = 21.0
     seeds[3] = 0.0
     seeds[4] = 11.0
     seeds[5] = 0.0
@@ -300,15 +315,17 @@ struct HabitatTest {
     weights: Vec<f32> = Vec.filled<f32>(7456, 0.0),
     masks: Vec<u16> = build_genus_masks(),
     packet: [u8; 2576] = [0; 2576],
-    stats: [u32; 5] = [0; 5]
+    stats: [u32; 6] = [0; 6]
 }
 
 test "a spring admits one frog per tick and frogs eat flies across bucket boundaries" {
     let w = HabitatTest {}
     eng_init_world(w.garden, mut w.ground, mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, 72)
-    let patch = Vec.filled<u8>(560016, 0)
-    assert eng_spring_flow(42.0, 50.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut w.fire,
-        mut w.garden, mut patch, mut w.stats) > 16
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    assert eng_spring_flow(42.0, 50.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
     for tick in 0..3u32 {
         assert eng_eco_step(tick, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
             mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats) >= 16
@@ -637,21 +654,31 @@ test "closed broadleaf forest burns at most ten percent of meadow area in still 
     assert meadow[2] > 100 && forest[2] * 100 <= meadow[2] * 10
 }
 
-test "a dry spring bank gains three moisture levels and a marsh never loses water" {
+test "river arrival preserves a marsh and quenches only when the front reaches the fire" {
     let w = HabitatTest {}
-    let packet = Vec.filled<u8>(560016, 0)
-    let source = 50 * WORLD_W + 42
-    for i in 0..8u64 { w.garden[(source + i) * 16 + 15] = 1 }
-    w.garden[(source + 5) * 16 + 1] = 6
-    w.fire[(source + 2) * 5] = 205
-    w.fire[(source + 2) * 5 + 4] = 1
-    assert eng_spring_flow(42.0, 50.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut w.fire,
-        mut w.garden, mut packet, mut w.stats) > 16
-    let expected = [7u8, 7, 6, 5, 4, 6]
-    for i in 0..expected.len() {
-        assert w.terrain[(source + i) * 4 + 1] == expected[i] && w.garden[(source + i) * 16 + 1] == expected[i]
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    let source = 250 * WORLD_W + 900
+    w.garden[(source + 4) * 16 + 1] = 6
+    assert eng_spring_flow(900.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
+    assert w.terrain[(source + 4) * 4 + 1] == 6 && w.garden[(source + 4) * 16 + 1] == 6
+    let point = 32u64 + 100 * 8
+    let slot = cell_at(r.river[point].round(), r.river[point + 1].round())
+    let at = slot * 5 / 4
+    let shift = slot * 5 % 4 * 8
+    r.fire[at] = 205u32 << shift.to_u32()
+    r.fire[at + 1] = 1u32 << shift.to_u32()
+    assert eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16 && r.fire[at] != 0
+    for _ in 0..60 {
+        if w.garden[slot * 16 + 1] >= 6 { break }
+        assert eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
     }
-    assert w.fire[(source + 2) * 5 + 4] == 4 && w.fire[(source + 2) * 5 + 2] > 0
+    let record = (r.fire[at].to_u64() | (r.fire[at + 1].to_u64() << 32)) >> shift
+    assert record == (4u64 << 32) | (230u64 << 16)
 }
 
 test "life form determines fuel before altitude and saturated banks steam" {
@@ -771,6 +798,10 @@ test "bridge routes ecosystem, lineage, breeding, spring and fire" {
     eng_bridge_record_patch(mut br, 45, 3)
     assert eng_bridge_route(mut br, "/api/spring?x=32&y=4.5", mut ints, mut floats) == 9
     assert ints[0] == 2 && floats[0] == 32.0 && floats[1] == 4.5
+    assert eng_bridge_route(mut br, "/api/river/step?dt=0.8", mut ints, mut floats) == 12
+    assert ints[0] == 2 && floats[0] == 0.05
+    assert eng_bridge_route(mut br, "/api/river/step?dt=0", mut ints, mut floats) == 0
+    assert eng_bridge_route(mut br, "/api/ground", mut ints, mut floats) == 13
     assert eng_bridge_route(mut br, "/api/fire/ignite?x=-1&y=520", mut ints, mut floats) == 10
     assert floats[0] == -1.0 && floats[1] == 520.0 && floats[2] == 6.0
     assert eng_bridge_route(mut br, "/api/fire/ignite?x=17&y=5&radius=10", mut ints, mut floats) == 10 && floats[2] == 10.0
@@ -801,9 +832,16 @@ test "bridge rejects invalid controls without committing a new garden" {
 
 test "natural lagoons and spring channels keep floating pads and clear shorelines" {
     let w = HabitatTest {}
-    let packet = Vec.filled<u8>(560016, 0)
-    assert eng_spring_flow(500.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut w.fire,
-        mut w.garden, mut packet, mut w.stats) > 16
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    assert eng_spring_flow(500.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
+    for _ in 0..100 {
+        if r.stats[2] == 0 { break }
+        assert eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats) >= 16
+    }
     let _ = eng_decode_chunk(w.weights, w.masks, w.terrain, 0, 8 * 1024, 0.0, 0, 1, 42, 1, 0, mut w.garden)
     check_water_cells(w.garden, w.terrain, false)
     for slot in 0..PLANT_COUNT {
@@ -832,7 +870,7 @@ fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
             totals[kind] += 1
             if garden[at + 15] == 0 { bare[kind] += 1 }
         }
-        if garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
+        if (kind == 0 || moist == 7) && garden[at + 15] != 0 { assert garden[at + 4] == 88 || garden[at + 4] == 120 }
         if !settled { continue }
         assert !living_tree(garden, slot)
         if slot % WORLD_W > 0 { assert !living_tree(garden, slot - 1) }
@@ -844,4 +882,317 @@ fn check_water_cells(garden: [u8], terrain: [u8], settled: bool) {
     for i in 0..2u64 {
         assert totals[i] > 100 && bare[i] < totals[i] && bare[i] * 100 >= totals[i] * 85
     }
+}
+
+test "terrain preserves every transect byte across the unshifted map and a shaded warm climate" {
+    let digest = 0u64
+    for y in 0..WORLD_H {
+        for x in 0..WORLD_W {
+            for h in [transect_habitat(x, y, 0.0, 0), transect_habitat(x, y, 1.75, 3)] {
+                for band in h { digest = digest.wrapping_mul(1099511628211) ^ band.to_u64() }
+            }
+        }
+    }
+    assert digest == 16512112057693013309
+    assert terrain_metres(0, 511) == 0.0 && terrain_metres(1023, 0) == 2400.0
+}
+
+test "D8 flood drains every cell to the coast without cycles" {
+    let drain = Vec.filled<u8>(PLANT_COUNT, 0)
+    eng_river_init(mut drain)
+    let visit = Vec.filled<u8>(PLANT_COUNT, 0)
+    let chain = Vec.new<u64>()
+    for start in 0..PLANT_COUNT {
+        let slot = start
+        chain.clear()
+        while visit[slot] == 0 {
+            visit[slot] = 1
+            chain.push(slot)
+            if slot % WORLD_W == 0 { assert drain[slot] == 8; break }
+            assert drain[slot] < 8
+            let next = d8(slot, drain[slot])
+            assert next < PLANT_COUNT && visit[next] != 1
+            slot = next
+        }
+        for cell in chain { visit[cell] = 2 }
+    }
+    assert std.slice.all(visit[..]) { mark => mark == 2 }
+}
+
+test "256 springs including corners and pits stay connected to the coast and form three mouths" {
+    let drain = Vec.filled<u8>(PLANT_COUNT, 0)
+    eng_river_init(mut drain)
+    let front = Vec.filled<f32>(FRONT_SIZE, 0.0)
+    let pits = Vec.new<u64>()
+    for slot in 1..PLANT_COUNT {
+        if slot % WORLD_W == 0 { continue }
+        let z = terrain_metres(slot % WORLD_W, slot / WORLD_W)
+        let pit = true
+        for dir in 0..8u8 {
+            let n = d8(slot, dir)
+            if n < PLANT_COUNT && terrain_metres(n % WORLD_W, n / WORLD_W) <= z { pit = false; break }
+        }
+        if pit { pits.push(slot) }
+        if pits.len() == 8 { break }
+    }
+    assert !pits.is_empty()
+    let corners = [0u64, 1023, PLANT_COUNT - WORLD_W, PLANT_COUNT - 1]
+    for trial in 0..256u64 {
+        let slot = if trial < 4 { corners[trial] } else if trial < 4 + pits.len() { pits[trial - 4] }
+            else { flora_hash(trial, 7, 42) % PLANT_COUNT }
+        plan_river(slot, drain, mut front, 1)
+        let count = front[3].to_u64()
+        assert count > 0 && count <= 3072
+        assert front[16] == (slot % WORLD_W).to_f32() && front[17] == (slot / WORLD_W).to_f32()
+        let mouths = [-1.0f32; 3]
+        let last = [0u64; 3]
+        let arrival = 0.0f32
+        for i in 0..count {
+            let at = 16 + i * 8
+            let arm = front[at + 7].to_u64()
+            assert front[at + 3] >= arrival && front[at + 3] <= 3.00001
+            arrival = front[at + 3]
+            assert front[at] >= 0.0 && front[at] <= 1023.0 && front[at + 1] >= 0.0 && front[at + 1] <= 511.0
+            if arm == 0 && i == front[7].to_u64() { last[1] = at; last[2] = at }
+            if i > 0 {
+                let dx = front[at] - front[last[arm]]
+                let dy = front[at + 1] - front[last[arm] + 1]
+                assert dx * dx + dy * dy <= 1.0001
+            }
+            last[arm] = at
+            if front[at] == 0.0 { mouths[arm] = front[at + 1] }
+        }
+        assert mouths[0] >= 0.0
+        if slot % WORLD_W >= 130 {
+            assert mouths[1] >= 0.0 && mouths[2] >= 0.0
+            assert mouths[1] < mouths[0] && mouths[2] > mouths[0]
+        }
+    }
+}
+
+fn check_river_patch(r: RiverTest, w: HabitatTest, size: u32) {
+    assert packet_word(r.patch, 0) == 0x54504742 && packet_word(r.patch, 4) == r.stats[0]
+    assert packet_word(r.patch, 8) == r.stats[1] && r.stats[1] % 15 == 0 && size == 16 + 20 * r.stats[0]
+    assert r.stats[0] <= 4192 && r.stats[3] <= 4096 && r.stats[1] <= 96 * 15
+    let seen = Set.new<u64>()
+    for i in 0..r.stats[0].to_u64() {
+        let at = 16 + i * 20
+        let slot = packet_word(r.patch, at).to_u64()
+        assert seen.insert(slot)
+        for k in 0..16u64 { assert r.patch[at + 4 + k] == w.garden[slot * 16 + k] }
+    }
+}
+
+test "a self-meandering alpine river takes 30 to 60 ticks, widens and repopulates by zone" {
+    let w = HabitatTest {}
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    let head = eng_spring_flow(960.0, 240.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+    check_river_patch(r, w, head)
+    let ticks = 0u64
+    while r.stats[2] != 0 && ticks < 150 {
+        let size = eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+        check_river_patch(r, w, size)
+        ticks += 1
+    }
+    assert ticks <= 60
+    assert ticks >= 30 && r.stats[2] == 0
+    let trunk = 0u64
+    let coast = 0u64
+    for i in 0..r.river[19].to_u64() {
+        let at = 32 + i * 8
+        let slot = cell_at(r.river[at].round(), r.river[at + 1].round())
+        assert r.owner[slot] == 1 && w.terrain[slot * 4 + 1] >= 6
+        if r.river[at + 7] != 0.0 { continue }
+        trunk += 1
+        if r.river[at] > 900.0 { assert r.river[at + 2] < 1.8 }
+        if r.river[at] < 90.0 && r.river[at + 2] > 3.0 { coast += 1 }
+    }
+    assert trunk > 1060 && coast > 40
+    let banks = [0u64; 3]
+    let pads = 0u64
+    let calm = 0u64
+    let trees = 0u64
+    for slot in 0..PLANT_COUNT {
+        if r.owner[slot] == 0 { continue }
+        let h = slot_habitat(w.terrain, slot)
+        let alive = w.garden[slot * 16 + 15] != 0
+        if h[1] == 7 {
+            if h[0] > 2 || h[3] < 4 { assert !alive }
+            else { calm += 1; if alive { pads += 1 } }
+        }
+        if h[1] == 6 && alive {
+            let zone = if h[0] >= 5 { 2u64 } else if h[0] >= 2 { 1u64 } else { 0u64 }
+            banks[zone] += 1
+        }
+        if living_tree(w.garden, slot) {
+            assert w.garden[slot * 16 + 4] == 71 && dry_rooting(w.garden, w.terrain, slot) && crowns_near(w.garden, slot, 4) == 0
+            trees += 1
+        }
+    }
+    assert calm > 100 && pads * 100 >= calm * 6 && pads * 100 <= calm * 12
+    assert banks[0] > 10 && banks[1] > 10 && banks[2] > 10 && trees > 10
+    assert eng_spring_flow(960.0, 240.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) == 16
+    assert r.stats[0] == 0 && r.stats[1] == 0 && r.stats[2] == 0 && r.stats[3] == 0
+}
+
+
+test "eight concurrent springs share one bounded packet and the ninth waits for a free front" {
+    let r = RiverTest {}
+    let w = HabitatTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    for i in 0..8u64 {
+        let y = (30 + 63 * i).to_f32()
+        let size = eng_spring_flow(1010.0, y, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+        assert size > 16 && r.stats[2] == (i + 1).to_u32()
+    }
+    assert eng_spring_flow(600.0, 150.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) == 16
+    assert r.stats[2] == 8 && r.stats[3] == 0 && r.owner[150 * WORLD_W + 600] == 0
+    let merged = false
+    let ocean = false
+    for tick in 0..500u64 {
+        let size = eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+        check_river_patch(r, w, size)
+        if tick == 7 {
+            for i in 0..8u64 { assert r.river[20 + i * FRONT_SIZE] > 1.0 }
+        }
+        if r.stats[2] == 0 { break }
+    }
+    assert r.stats[2] == 0
+    for i in 0..8u64 {
+        let base = 16 + i * FRONT_SIZE
+        if r.river[base + 3] < r.river[base + 7] { merged = true }
+    }
+    for y in 0..WORLD_H { if r.owner[y * WORLD_W] != 0 { ocean = true } }
+    assert merged && ocean
+    eng_river_clear(mut r.river, mut r.owner)
+    assert r.river[0] == 1.0 && r.river[2] == 0.0 && r.owner[30 * WORLD_W + 1010] == 0
+}
+
+test "a confluence leaves the older river intact and ends the incoming trunk before its delta" {
+    let w = HabitatTest {}
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    for source in [[512.0f32, 256.0], [790.0f32, 410.0]] {
+        assert eng_spring_flow(source[0], source[1], 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+            mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
+        let original = r.river[19]
+        for _ in 0..100 {
+            if r.stats[2] == 0 { break }
+            let _ = eng_river_step(0.05, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+                mut w.lineage, mut w.garden, mut r.river, mut r.owner, mut r.patch, mut r.stats)
+        }
+        assert r.stats[2] == 0
+        if source[0] == 512.0 { assert r.river[19] == original }
+        else {
+            assert r.river[19] < r.river[23] && r.river[19] < original
+            let join = 32 + 8 * r.river[19].to_u64()
+            assert r.owner[cell_at(r.river[join].round(), r.river[join + 1].round())] == 1
+        }
+    }
+    assert r.owner[490 * WORLD_W] == 1 && r.owner[410 * WORLD_W + 790] == 2
+}
+
+test "tree rooting rejects each diagonal and axial neighbour and river arrival topples the wet crown" {
+    let w = HabitatTest {}
+    let slot = 250 * WORLD_W + 900
+    for dir in 0..8u8 {
+        let other = d8(slot, dir)
+        w.garden[other * 16 + 1] = 7
+        assert !dry_rooting(w.garden, w.terrain, slot)
+        w.garden[other * 16 + 1] = 0
+    }
+    assert dry_rooting(w.garden, w.terrain, slot)
+    let tree = slot + WORLD_W + 2
+    oak(mut w.garden, tree, 15)
+    let r = RiverTest {}
+    eng_river_init(mut r.drain)
+    eng_river_clear(mut r.river, mut r.owner)
+    r.pollen[tree] = 321
+    w.lineage[tree] = 222
+    assert eng_spring_flow(900.0, 250.0, 1, w.weights, w.masks, mut w.terrain, mut w.ground, mut r.fire, mut r.pollen,
+        mut w.lineage, mut w.garden, r.drain, mut r.river, mut r.owner, mut r.patch, mut r.stats) > 16
+    assert w.garden[tree * 16 + 15] == 0 && w.garden[tree * 16 + 1] != 7
+    assert r.pollen[tree] == 0 && w.lineage[tree] == 0
+}
+
+test "hydrochory follows a bend while active fronts defer empty-bank launches and silt moves four units" {
+    let w = HabitatTest {}
+    std.slice.fill(mut w.ground, 128u8)
+    let target = 2u64
+    let parent = WORLD_W * 15 + 13
+    for x in target..12u64 { w.ground[x * 4 + 2] = 104 }
+    for y in 0..16u64 { w.ground[(y * WORLD_W + 12) * 4 + 3] = 104 }
+    let plant = [2u8, 3, 4, 7, 16, 1, 4, 8, 0, 4, 13, 1, 9, 8, 7, 1]
+    for k in 0..16u64 { w.garden[parent * 16 + k] = plant[k] }
+    w.garden[3 * 16 + 1] = 7
+    assert upstream_parent(target, w.garden, w.ground, w.fire, 28) == parent
+    w.stats[5] = 1
+    let _ = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert w.ground[target * 4 + 1] == 132 && w.ground[3 * 4 + 1] == 124 && w.stats[1] == 0
+    w.stats[5] = 0
+    let _ = eng_eco_step(1, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert w.stats[1] > 0 && w.seeds[7] == 3.0 && w.seeds[2] == 13.0 && w.seeds[3] == 15.0
+}
+
+test "river headers sync ground at the head, every fourth step, and completion" {
+    let br = [0u8; 256]
+    let ints = [0u32; 8]
+    let floats = [0.0f32; 8]
+    let out = [0u8; 512]
+    eng_bridge_init(mut br, 2)
+    assert eng_bridge_route(mut br, "/api/grow/start", mut ints, mut floats) == 2
+    for i in 0..6u64 {
+        let url = if i == 0 { "/api/spring?x=512&y=256" } else { "/api/river/step?dt=0.05" }
+        assert eng_bridge_route(mut br, url, mut ints, mut floats) != 0
+        let active = if i == 5 { 0u32 } else { 1u32 }
+        eng_bridge_record_river(mut br, 15, 10, active)
+        let n = eng_bridge_headers(br, "", mut out).to_u64()
+        let text = std.bytes.to_str(out[..n])?
+        assert text.contains("X-Rivers: $active\n")
+        assert text.contains("X-Ground-Sync: 1\n") == (i == 0 || i == 4 || i == 5)
+    }
+    assert eng_bridge_route(mut br, "/api/ground", mut ints, mut floats) == 13
+    let n = eng_bridge_headers(br, "", mut out).to_u64()
+    assert !std.bytes.to_str(out[..n])?.contains("X-Rivers:")
+}
+
+
+test "chunk decode separates rapid, alpine, lily, emergent and elevated bank guilds" {
+    let w = HabitatTest {}
+    let plants = [0u64; 7]
+    let guilds: Vec<Vec<u8>> = [[89, 90, 61, 46, 79, 63], [46, 79, 76, 77, 37, 23, 19, 25],
+        [37, 84, 94, 23, 92, 80, 81, 90, 79, 87]]
+    let zones = [[2u8, 7, 4, 3], [3u8, 7, 4, 6], [1u8, 7, 4, 6], [0u8, 6, 4, 6],
+        [3u8, 6, 4, 6], [7u8, 6, 4, 6], [3u8, 5, 4, 5]]
+    for zone in 0..zones.len() {
+        for x in 0..WORLD_W {
+            for k in 0..4u64 { w.terrain[(zone * WORLD_W + x) * 4 + k] = zones[zone][k] }
+        }
+    }
+    let _ = eng_decode_chunk(w.weights, w.masks, w.terrain, 0, 7168, 0.0, 0, 1, 42, 1, 0, mut w.garden)
+    for slot in 0..7168u64 {
+        let zone = slot / WORLD_W
+        let at = slot * 16
+        if w.garden[at + 15] == 0 { continue }
+        let token = w.garden[at + 4]
+        if zone == 2 { assert token == 88 || token == 120 }
+        if zone >= 3 && zone <= 5 { assert guilds[zone - 3].contains(token) }
+        if zone != 6 || token == 71 { plants[zone] += 1 }
+    }
+    assert plants[0] == 0 && plants[1] == 0
+    assert plants[2] >= 62 && plants[2] <= 122 && plants[3] >= 500 && plants[3] <= 630
+    assert plants[4] == 1024 && plants[5] == 1024
+    assert plants[6] >= 280 && plants[6] <= 410
 }

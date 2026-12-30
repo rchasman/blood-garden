@@ -22,7 +22,10 @@ outside the caller's buffers.
 | fire_buf | 2621440 u8 | 2621440 | heat, ash, steam, fuel, stage per slot; initially zero |
 | garden | 8388608 u8 | 8388608 | 1024 × 512 row-major records: 15 tokens and generation (0 means bare) |
 | out_garden | 16 × count u8 | 16 × count | local chunk, starting at byte zero |
-| packet_out (spring) | 560016 u8 | 560016 | 16 + 28000 × 20 maximum |
+| drain | 524288 u8 | 524288 | D8 direction clockwise from east, 8 at x = 0 |
+| river | 196752 f32 | 787008 | header plus eight front slots |
+| river_owner | 524288 u16 | 1048576 | serial of the first wetting river, 0 when dry |
+| patch_out (river) | 83856 u8 | 83856 | 16 + 4192 × 20 maximum |
 | packet_out (fire) | 129296 u8 | 129296 | 16 + 16000 × 8 + 64 × 20 maximum |
 | tokens_out | 1 u32 | 4 | 15 per pioneer |
 | ground_field | 2097152 u8 | 2097152 | light, nutrients, flow X, flow Y per slot |
@@ -32,8 +35,8 @@ outside the caller's buffers.
 | patch_out (breed) | 327696 u8 | 327696 | 16 + 16384 × 20 maximum |
 | stats_out (breed) | 3 u32 | 12 | patch count, decoded tokens, total living plants |
 | patch_out (ecosystem) | 2576 u8 | 2576 | 16 + 128 × 20 maximum |
-| stats_out (ecosystem) | 5 u32 | 20 | patch count, active seeds, active bees, flies trapped this tick, decoded tokens |
-| stats_out (spring) | 2 u32 | 8 | patch count, decoded tokens |
+| stats_out (ecosystem) | 6 u32 | 24 | five outputs: patch count, active seeds, active bees, flies trapped this tick, decoded tokens. Word 5 is the input active river count |
+| stats (river) | 4 u32 | 16 | patch count, decoded tokens, active fronts, wet cells this tick |
 
 ## Exports
 
@@ -66,12 +69,16 @@ eng_unmasked_legality(weights: [f32], masks: [u16], samples: u32, seed: u32) -> 
 
 eng_clear_sim(mut overrides: [u8], mut fire_buf: [u8])
 
-eng_spring(cx: f32, cy: f32, climate_c: f32, canopy: u32, generation: u32,
-                  weights: [f32], masks: [u16], mut overrides: [u8], mut fire_buf: [u8],
-                  mut garden: [u8], mut packet_out: [u8]) -> u32
+eng_river_init(mut drain: [u8])
+eng_river_clear(mut river: [f32], mut river_owner: [u16])
 
 eng_spring_flow(x: f32, y: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
-                mut ground_field: [u8], mut fire_buf: [u8], mut garden: [u8], mut patch_out: [u8], mut stats_out: [u32]) -> u32
+                mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
+                drain: [u8], mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32
+
+eng_river_step(dt: f32, generation: u32, weights: [f32], masks: [u16], mut overrides: [u8],
+               mut ground: [u8], mut fire: [u32], mut pollen: [u64], mut parentage: [u32], mut garden: [u8],
+               mut river: [f32], mut river_owner: [u16], mut patch_out: [u8], mut stats: [u32]) -> u32
 
 eng_init_world(garden: [u8], mut ground_field: [u8], mut pollen_buf: [u32], mut parentage_buf: [u32],
                mut fauna_buf: [f32], mut seeds_buf: [f32], seed: u32)
@@ -107,7 +114,7 @@ percentage for the unmodified transect (zero for zero samples).
 After joining the chunks, call `eng_settle_canopy` (10 scalar arguments) on the
 full garden before `eng_init_world`. Use its updated records for display and
 simulation. The 40- and 13-cell noise layers define grove interiors, shrub
-borders and open meadows. Only grove interiors admit trees. Shuffled candidates
+borders and open meadows. Genus 52 can also grow outside groves on carved M4/M5 banks at elevation bands 2 through 4. Shuffled candidates
 must be more than two cells from all accepted trees. The decoder fills rejected
 sites and the shaded understory after the woody layer settles.
 
@@ -133,6 +140,7 @@ eng_bridge_route(mut br: [u8], url_utf8: [u8], mut ints_out: [u32], mut floats_o
 eng_bridge_record_decode(mut br: [u8], tokens: u32, decode_ms: f32, alive: u32, enforce_masks: u32, unmasked_pct: f32)
 eng_bridge_record_train(mut br: [u8], loss: f32, train_ms: f32, step: u32)
 eng_bridge_record_patch(mut br: [u8], tokens: u32, alive: u32)
+eng_bridge_record_river(mut br: [u8], tokens: u32, alive: u32, active: u32)
 eng_bridge_after_fire(mut br: [u8], packet: [u8], pioneer_tokens: u32)
 eng_bridge_headers(br: [u8], focus_utf8: [u8], mut out_utf8: [u8]) -> u32
 ```
@@ -160,6 +168,13 @@ the 32,000-step engine default.
 | 9 | `/api/spring` | generation | x, y |
 | 10 | `/api/fire/ignite` | | x, y, radius (default 6) |
 | 11 | `/api/fire/step` | generation | 0.05, windX, windY |
+| 12 | `/api/river/step` | generation | 0.05 (positive dt required) |
+| 13 | `/api/ground` | | |
+
+After a spring or river step, pass the decoded token count, absolute living
+count and active front count to `eng_bridge_record_river`. Both routes return
+`BGPT` and `X-Rivers`. `X-Ground-Sync: 1` marks the spring head, every fourth
+step and completion. Read `/api/ground` for the 2,097,152 raw ground bytes.
 
 Before the first grow or evolve request, only status, grow start and evolve
 are available. Grow resets the epoch and starts generation 1. Evolve requires training on the
@@ -179,13 +194,33 @@ A short destination or invalid focus returns zero. The token counter is u64.
 
 ## Simulation
 
-Use grid coordinates and radii in slots. Moisture 7 in an override identifies a
-channel. The flat ABI has no separate depth map. Spring and chunk decode use the
-same slot hash for open water across that channel. Spring draws use generation
-as the seed in place of native cumulative token telemetry. Channels widen on
-flat terrain. Overlapping banks retain the highest moisture in the garden or
-overrides: 7 in the channel, then 6, 5 and 4 over the next 4.5 cells. Moisture
-6 and 7 quench fire into steam, as do water lilies and lotus.
+Use grid coordinates and radii in slots. Call `eng_river_init` once per simulation
+worker. The priority flood uses 24,576 FIFO buckets at 0.1 metre intervals. The
+edge wall affects routing only. Call `eng_river_clear` with `eng_clear_sim` on
+startup and each new Grow. Keep drainage across resets. Both river exports take
+the same fire and pollen addresses as the ecosystem, with **element counts** of
+655360 u32 and 524288 u64 respectively. The underlying five-byte fire records
+and two-word pollen records use little-endian byte order throughout.
+
+`river` starts with 16 floats: next serial, rotating first front, active count,
+then reserved fields. Each front uses 16 floats of metadata followed by up to
+3072 records of eight floats: x, y, radius, arrival seconds, unit vx, unit vy,
+energy, arm. Metadata stores active, serial, elapsed seconds, point count, wet,
+tree and herb cursors, delta apex, then three closed-arm flags. A negative arm
+marks a skipped point after a confluence.
+
+A spring wets its head on the first call. A repeated source or a ninth concurrent
+spring returns an empty packet. Step at 20 Hz while `stats[2]` is positive. A
+step processes up to 4096 wet cells and 96 model decodes across all fronts.
+Each patch contains one final garden record per changed slot. Branches stop on
+contact with another serial. A trunk contact before the delta ends the front.
+
+Moisture 7 marks deep water. Moisture 6 marks shallow water at elevations 0 and
+1, or a saturated bank higher up. A wet cell keeps at least its natural or prior
+moisture. Water light is 3 for rapids and 6 for calm reaches. Fast or high water
+stays bare. The same slot hash selects 9% cover in calm lagoons and channels,
+and 55% emergent cover in carved shallows. Check all eight neighbours before
+rooting trees. Moisture 6 and 7 quench fire into steam.
 
 Fire stages: 0 inactive, 1 burning, 2 cooling, 3 regrown, 4 steam. Each call
 rebuilds active slots in grid order and seeds spread from their current state.
@@ -204,10 +239,13 @@ bit once to credit 24 nutrients. Soil type stays unchanged across burns.
 Zero `ground_field` for a new map. Call `eng_init_world` after canopy settlement.
 It preserves existing flow, sets still cells to (128, 128), sets
 nutrients to 128, computes canopy light (0 through 7), clears pollen, lineage
-and seeds, then initializes fauna and queues local succession seeds. Each flow byte
-is 128 plus the rounded component times 64, clamped to ±127 before addition.
-`eng_spring_flow` uses the spring packet capacity and writes currents and
-bank flow. Use `eng_spring` for callers without a ground buffer.
+and seeds, then initializes fauna and queues local succession seeds. Channel flow bytes are 128 plus the rounded unit component
+times speed times 64, clamped to ±127 before addition. The scale on banks is
+24 for M6 and 12 otherwise. Before each ecosystem call, set `stats_out[5]` to
+the active river count. This defers empty-bank launches until the last front
+finishes. Rolling visits move bank and channel nutrients by up to four units
+towards 176 and 96 respectively. Raft parents come from a walk of 8 to 48
+steps against the local flow.
 
 Call `eng_eco_step` at 10 Hz with a monotonically increasing tick. Keep the
 same garden, ground, fire, overrides, pollen, lineage, fauna and seed buffers.

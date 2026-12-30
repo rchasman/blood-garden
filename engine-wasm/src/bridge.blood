@@ -16,6 +16,11 @@ priv const SPEED: u64 = 48
 priv const UNMASKED: u64 = 52
 priv const TOKENS: u64 = 56
 priv const DRIFT: u64 = 64
+priv const ROUTE_ID: u64 = 68
+priv const RIVERS: u64 = 72
+priv const RIVER_TICK: u64 = 76
+priv const ROUTE_RIVER_STEP: u32 = 12
+priv const ROUTE_GROUND: u32 = 13
 priv const BRIDGE_STEPS: u32 = 20000
 
 fn packet_word(packet: [u8], at: u64) -> u32 { std.bytes.load_u32_le(packet, at) }
@@ -50,6 +55,14 @@ pub fn eng_bridge_record_patch(mut br: [u8], tokens: u32, alive: u32) {
     let total = std.bytes.load_u64_le(br, TOKENS) + tokens.to_u64()
     std.bytes.store_u64_le_slice(mut br, TOKENS, total)
     put_word(mut br, ALIVE, alive)
+}
+
+@export("eng_bridge_record_river")
+pub fn eng_bridge_record_river(mut br: [u8], tokens: u32, alive: u32, active: u32) {
+    eng_bridge_record_patch(mut br, tokens, alive)
+    put_word(mut br, RIVERS, active)
+    let tick = if packet_word(br, ROUTE_ID) == 9 { 0u32 } else { (packet_word(br, RIVER_TICK) + 1) % 4 }
+    put_word(mut br, RIVER_TICK, tick)
 }
 
 @export("eng_bridge_record_decode")
@@ -102,6 +115,12 @@ pub fn eng_bridge_headers(br: [u8], focus_utf8: [u8], mut out_utf8: [u8]) -> u32
     text.push("X-Tok-Per-Sec: ${decimal(br, SPEED)}\nX-Total-Tokens: ${std.bytes.load_u64_le(br, TOKENS)}\n")
     text.push("X-Alive-Plants: ${packet_word(br, ALIVE)}\nX-Params: $params\nX-Climate-Shift-C: ${decimal(br, CLIMATE)}\n")
     text.push("X-Selection-Mode: ${MODES[mode]}\nX-Unmasked-Legal-Pct: ${decimal(br, UNMASKED)}\nX-Masked-Legal-Pct: ${packet_word(br, MASKED)}\n")
+    let id = packet_word(br, ROUTE_ID)
+    if id == 9 || id == ROUTE_RIVER_STEP {
+        let active = packet_word(br, RIVERS)
+        text.push("X-Rivers: $active\n")
+        if id == 9 || active == 0 || packet_word(br, RIVER_TICK) == 0 { text.push("X-Ground-Sync: 1\n") }
+    }
     if !focus_utf8.is_empty() {
         let focus = std.bytes.to_str(focus_utf8) ?? { return 0 }
         if focus.contains("\n") || focus.contains("\r") { return 0 }
@@ -167,6 +186,8 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
             let raw = number(q, "seed", seed.to_f64() + 1009.0)?
             seed = raw.trunc().rem_euclid(4294967296.0).to_u32()
             put_word(mut br, EPOCH, 0)
+            put_word(mut br, RIVERS, 0)
+            put_word(mut br, RIVER_TICK, 0)
         } else if retrain == 1 { seed = seed.wrapping_add(1009) }
         if reset {
             put_word(mut br, LOSS, 4.64f32.to_bits())
@@ -191,6 +212,13 @@ priv fn route(mut br: [u8], path: str, q: Map<str, str>, mut ints: [u32], mut fl
         return 4
     }
     if generation == 0 { return 0 }
+    if path == "/api/ground" { return ROUTE_GROUND }
+    if path == "/api/river/step" {
+        if number(q, "dt", 0.0)? <= 0.0 { return 0 }
+        ints[0] = generation
+        floats[0] = 0.05
+        return ROUTE_RIVER_STEP
+    }
     if path == "/api/grow/step" {
         let steps = number(q, "steps", -1.0)?
         if steps < 0.0 || steps != steps.floor() { return 0 }
@@ -272,6 +300,6 @@ pub fn eng_bridge_route(mut br: [u8], url_utf8: [u8], mut ints_out: [u32], mut f
     let q = parameters(url[std.num.min(at + 1, end)..end])
     for i in 0..8u64 { ints_out[i] = 0; floats_out[i] = 0.0 }
     let id = route(mut br, url[..at], q, mut ints_out, mut floats_out) ?? 0
-    if id != 0 { put_word(mut br, TRAIN_MS, 0) }
+    if id != 0 { put_word(mut br, TRAIN_MS, 0); put_word(mut br, ROUTE_ID, id) }
     id
 }
