@@ -55,31 +55,13 @@ fn crowns_near(garden: [u8], slot: u64, limit: u64) -> u64 {
     count
 }
 
-priv fn dominated(garden: [u8], slot: u64) -> bool {
-    let box = neighbours(slot, 2)
-    let height = garden[slot * 16 + 14]
-    let rank = flora_hash(slot % WORLD_W, slot / WORLD_W, DRIFT_SEED)
-    for y in box.2..box.3 {
-        for x in box.0..box.1 {
-            let other = y * WORLD_W + x
-            if other == slot || !living_tree(garden, other) { continue }
-            let rival = garden[other * 16 + 14]
-            if rival > height || (rival == height && flora_hash(x, y, DRIFT_SEED) > rank) { return true }
-        }
-    }
-    false
-}
-
-priv fn self_thinning(garden: [u8], slot: u64) -> bool {
-    crowns_near(garden, slot, 8) >= 3 && dominated(garden, slot)
-}
-
-fn turnover_hit(garden: [u8], slot: u64, moist: u8, mut rng: Rng) -> bool {
+// Mature canopy trees persist indefinitely unless burned, washed out, or reset.
+fn turnover_hit(garden: [u8], slot: u64, _moist: u8, mut rng: Rng) -> bool {
     match life_form(garden[slot * 16..slot * 16 + 16]) {
         0 => true,
         1 => rng.next() % 10 < 3,
-        2 => rng.next() % 10 == 0,
-        _ => self_thinning(garden, slot) && rng.next() % (if moist <= 1 { 20u64 } else { 200u64 }) == 0,
+        2 => rng.next() % 40 == 0,
+        _ => false,
     }
 }
 
@@ -770,7 +752,7 @@ fn eco_step(active_rivers: u32, tick: u32, wind_x: f32, wind_y: f32, lantern_act
         seeds_buf[at + 1] = seeds_buf[at + 3] + t * dy
         pending[slot] = 1
         if t < 1.0 { continue }
-        if mother != slot && living_tree(garden, slot) && !self_thinning(garden, slot) {
+        if mother != slot && living_tree(garden, slot) {
             seeds_buf[at + 7] = 0.0
             free.push(at)
             continue

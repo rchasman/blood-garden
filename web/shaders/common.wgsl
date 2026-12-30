@@ -436,12 +436,12 @@ fn duff(q: vec2f, w: f32, kind: u32, seed: u32) -> vec2u {
 fn woodyDeath(v: View, P: vec2f, w: f32, kind: u32, seed: u32, air: bool) -> vec2u {
     let q = woodySource(v,P);
     if w>0.70 {
-        let rise = 125.-q.y;
-        let decay = smoothstep(0.70,0.99,w);
-        let edge = (1.-decay)*128.+5.*sin(q.x*0.21+f32(seed & 7u));
-        if rise<=edge {
+        let reach = length((q-vec2f(64.,125.))*vec2f(1.15,0.92));
+        let recede = smoothstep(0.76,0.99,w);
+        let limit = (1.-recede)*134.+4.*sin(q.x*0.23+f32(seed & 7u));
+        if reach<=limit {
             let snag = bareWood(loadPlate(v,q));
-            if snag!=0u { return vec2u(snag,select(LIVE,HUMUS,w>0.82 || rise>edge-14.)); }
+            if snag!=0u { return vec2u(snag,select(LIVE,HUMUS,w>0.80 || reach>limit-16.)); }
         }
         return duff(q,w,kind,seed);
     }

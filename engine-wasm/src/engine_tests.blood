@@ -437,12 +437,18 @@ test "a standing isolated tree rejects incoming seeds even in drought" {
     assert w.garden[9 * 16 + 4] == 67 && w.garden[9 * 16 + 15] == 1 && w.lineage[9] == 0
 }
 
-test "vacating a dominated crown uses the light below its neighbours" {
+test "living canopy trees resist landing seeds and cleared gaps use shade light" {
     let w = HabitatTest {}
     let slot = 10 * WORLD_W + 10
     oak(mut w.garden, slot, 14)
     for other in [slot - WORLD_W - 2, slot + WORLD_W + 2, slot - WORLD_W + 2] { oak(mut w.garden, other, 15) }
     w.ground[slot * 4] = 7
+    w.land(0, slot - 5, slot)
+    let blocked = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
+        mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
+    assert blocked == 16 && w.stats[0] == 0 && w.garden[slot * 16 + 4] == 67
+    // Once cleared by fire or water, the gap recruits at the shaded understory light below neighbouring crowns.
+    w.garden[slot * 16 + 15] = 0
     w.land(0, slot - 5, slot)
     let bytes = eng_eco_step(0, 1.0, 0.0, 0, 0.0, 0.0, 1, w.weights, w.masks, w.terrain, mut w.ground, mut w.fire,
         mut w.pollen, mut w.lineage, mut w.fauna, mut w.seeds, mut w.garden, mut w.packet, mut w.stats)
@@ -468,8 +474,7 @@ test "turnover follows life span and only thins crowded subordinate trees" {
         }
     }
     assert counts[0] == 40000 && counts[1] > 11400 && counts[1] < 12600
-    assert counts[2] > 3700 && counts[2] < 4300 && counts[3] > 140 && counts[3] < 260
-    assert counts[4] > 1800 && counts[4] < 2200
+    assert counts[2] > 800 && counts[2] < 1200 && counts[3] == 0 && counts[4] == 0
     garden[slot * 16 + 14] = 15
     for other in [slot - WORLD_W - 2, slot + WORLD_W + 2, slot - WORLD_W + 2] { garden[other * 16 + 14] = 14 }
     for _ in 0..2000 { assert !turnover_hit(garden, slot, 0, mut rng) }

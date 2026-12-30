@@ -335,8 +335,10 @@ fn overviewMat(kind: u32, w: f32) -> u32 {
 }
 fn barkInk(species: u32, density: f32, grain: f32, line: f32) -> u32 {
     if species==70u {
-        if density>0.78 { return select(3u,2u,grain<0.38); }
-        return select(12u,5u,density>0.18+0.42*grain);
+        if density>0.74 { return select(3u,2u,grain<0.42); }
+        if density>0.52 { return select(4u,3u,density>0.64+0.14*grain); }
+        if density<0.21 && grain<0.28 { return 12u; }
+        return select(5u,4u,density>0.34+0.18*grain);
     }
     if species==68u {
         if density<0.38 && grain>0.74 { return 15u; }

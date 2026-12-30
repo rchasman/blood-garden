@@ -745,16 +745,19 @@ fn needlePlate(q: vec2f, seed: u32) -> u32 {
 }
 
 fn magnolia(q: vec2f) -> u32 {
-    let t = (4.-q.y)/18.;
+    let t = (3.-q.y)/11.;
     if t<0. || t>1. { return 0u; }
-    let x = abs(q.x)-5.*t*t;
-    let rim = 18.*t*(1.-t);
+    let x = abs(q.x)-3.*t*t;
+    let rim = 11.*t*(1.-t);
     if abs(x)>rim && abs(q.x)>0.75*rim { return 0u; }
-    let blush = t<0.35 || abs(x)>rim*0.82;
-    return specimenInk(4u,select(1u,4u,blush),22.+104.*(1.-t)+12.*x);
+    let heart = t>0.58 && abs(x)<rim*0.42;
+    return specimenInk(4u,select(4u,1u,heart),46.+118.*(1.-t)+14.*x);
 }
 fn treeFruit(genus: u32, q: vec2f, seed: u32, h: Habit) -> u32 {
-    if genus==97u { return magnolia(q); }
+    if genus==97u {
+        if (seed & 1u)!=0u { return 0u; }
+        return magnolia(q);
+    }
     if genus==106u {
         let spray = spike(genus,q/vec2f(0.39,0.48+0.24*dna01(seed,2u)),h);
         if inkOrgan(spray)==1u { return specimenInk(2u,0u,133.); }
@@ -865,7 +868,7 @@ fn tree(g: vec4u, genus: u32, p: vec2f, h: Habit) -> u32 {
                 let v = q.y/drop;
                 let d = q.x-strand*8.-3.*v*v;
                 if abs(strand)<=1. && v>0. && v<1. {
-                    if abs(d)<h.pen && c.wood==0u { c.wood = specimenInk(1u,1u,116.+45.*d); }
+                    if abs(d)<h.pen && c.wood==0u { c.wood = specimenInk(1u,1u,178.+36.*d); }
                     if abs(d-2.*sign(sin(q.y*0.57)))+abs(fract(q.y/5.5)-0.5)*5.<2.9 {
                         c.leaves = specimenInk(2u,0u,119.+21.*d);
                     }

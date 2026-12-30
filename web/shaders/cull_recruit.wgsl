@@ -99,11 +99,17 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.growth = 0.;
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
-        } else if due && old!=0u && (changed || generation==0u) &&
-                  (landed || (woody && (wave || generation==0u)) ||
-                   (!woody && state.growth>=0.85 && (wave || state.age>=lifespan))) {
-            state.flags |= 2u;
-            state.age = 0.;
+        } else if due && old!=0u && (changed || generation==0u) {
+            if isCanopy(current) && wave && !landed && generation!=0u && (isCanopy(next) || state.growth<0.35) {
+                activeGenomes[slot] = next;
+                state.flags += 256u;
+                state.flags &= ~2u;
+                state.age = 0.;
+            } else if landed || (woody && (wave || generation==0u)) ||
+                      (!woody && state.growth>=0.85 && (wave || state.age>=lifespan)) {
+                state.flags |= 2u;
+                state.age = 0.;
+            }
         }
     }
     plantState[slot] = state;
