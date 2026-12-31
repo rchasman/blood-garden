@@ -91,7 +91,9 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
         let lifespan = 12.+f32(state.seed & 255u)*(48./255.);
         let replace = due && old!=0u && (changed || generation==0u);
         let wilting = (state.flags & 2u)!=0u;
-        if replace && (scour || (refine && !landed)) {
+        let sameWoody = woody && generation!=0u &&
+            isCanopy(current)==isCanopy(next) && isShrub(current)==isShrub(next);
+        if replace && (scour || (refine && !landed && woody && (sameWoody || state.growth<0.15))) {
             state.flags &= ~2u;
             if scour && generation==0u {
                 activeGenomes[slot] = vec4u(0u);
@@ -100,7 +102,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
                 state.flags += 256u;
             }
             state.age = 0.;
-            if scour || generation==0u || isCanopy(current)!=isCanopy(next) || isShrub(current)!=isShrub(next) {
+            if scour || generation==0u || !sameWoody {
                 state.growth = 0.;
             }
         } else if wilting {
@@ -116,7 +118,7 @@ fn cullRecruit(@builtin(global_invocation_id) id: vec3u) {
             state.growth = 0.;
             state.age = 0.;
             atomicAdd(&jobs.recruitedTotal, 1u);
-        } else if replace && (landed || climate || (woody && generation==0u) ||
+        } else if replace && (landed || wave || (woody && generation==0u) ||
                               (!woody && state.growth>=0.85 && state.age>=lifespan)) {
             state.flags |= 2u;
             state.age = 0.;
